@@ -1,0 +1,1710 @@
+"""레퍼런스 보드: 참고 이미지를 한 판에 자유롭게 늘어놓고 보는 화면(QGraphicsView 기반 무한 캔버스).
+
+- 항목 = 이미지·영상·시퀀스의 대표 프레임 스틸(원본 해상도 한 변 최대 4096). 클립보드·스냅샷은 메모리 이미지(저장 시 `<이름>_assets/` 에 PNG).
+- 표시는 단계별 축소본(256·512·1024·2048·4096) 캐시: 화면 배율에 맞는 단계만 백그라운드 스레드에서 만들고, 확대하면 원본(최대 4096)을 읽는다.
+- 모든 변경은 QUndoStack 명령으로 쌓는다(이동·크기·회전·뒤집기·순서·정렬·추가·삭제).
+- 저장 = `.cmvboard` JSON(항목별 경로·위치·크기·회전·뒤집기·z + 보기 상태 + 배경).
+Qt 객체는 화면 스레드에서만 만지고, 이미지 읽기는 QThreadPool 에서 QImage 로만 한다.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import sys
+import threading
+import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtGui import (
+    QBrush, QColor, QCursor, QFont, QGuiApplication, QImage, QImageReader, QPainter, QPen, QPixmap, QPolygonF,
+    QUndoCommand, QUndoStack,
+)
+from PySide6.QtWidgets import (
+    QComboBox, QFileDialog, QGraphicsItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QMessageBox,
+    QSlider, QStyleOptionGraphicsItem, QToolButton, QVBoxLayout, QWidget,
+)
+
+from .. import decoders
+from ..media import IMAGE_EXT, VIDEO_EXT, classify, detect_sequence, disp
+from . import actions as AC
+from . import theme, thumbs
+from .entries import Entry, list_entries
+from .i18n import tr
+
+CAP = 4096                                  # 원본 해상도 한 변 최대
+LEVELS = (256, 512, 1024, 2048, 4096)       # 표시용 축소본 단계(긴 변 px)
+QT_EXT = frozenset("jpg jpeg png bmp gif webp tif tiff tga ico".split())
+FILE_EXT = ".cmvboard"
+ROW_H = 360.0                               # 새 항목의 기본 높이(장면 단위)
+BG_COLORS = {"dark": "#2b2b2f", "black": "#000000", "gray": "#808080"}
+BG_ORDER = ("dark", "black", "gray")
+OPACITY_MIN, OPACITY_MAX = 20, 100
+ZOOM_MIN, ZOOM_MAX = 0.02, 32.0
+HANDLE = 9                                  # 모서리 핸들 크기(화면 px)
+RECENT_MAX = 10
+SCENE_HALF = 5_000_000.0
+
+try:
+    QImageReader.setAllocationLimit(0)      # 큰 이미지도 읽는다(기본 256MB 제한 해제)
+except Exception:  # noqa: BLE001
+    pass
+
+
+def level_for(px: float) -> int:
+    for lv in LEVELS:
+        if lv >= px:
+            return lv
+    return LEVELS[-1]
+
+
+def _cap(w: float, h: float) -> tuple[int, int]:
+    k = min(1.0, CAP / max(w, h, 1))
+    return max(1, round(w * k)), max(1, round(h * k))
+
+
+def _to_long(img: QImage, L: int) -> QImage:
+    if max(img.width(), img.height()) > L:
+        img = img.scaled(L, L, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    return img
+
+
+def _prep(img: QImage) -> QImage:
+    fmt = QImage.Format_ARGB32_Premultiplied if img.hasAlphaChannel() else QImage.Format_RGB32
+    return img if img.format() == fmt else img.convertToFormat(fmt)
+
+
+def _norm(deg: float) -> float:
+    d = math.fmod(deg, 360.0)
+    if d > 180:
+        d -= 360
+    elif d <= -180:
+        d += 360
+    return d
+
+
+# ================= 순수 배치 계산(Qt 무관) =================
+def flow_layout(sizes, max_w: float, gap: float = 10.0):
+    """새로 올린 항목을 왼쪽→오른쪽, 줄바꿈으로 늘어놓는다. [(x, y)] 와 전체 (폭, 높이)"""
+    out, x, y, rowh, wmax = [], 0.0, 0.0, 0.0, 0.0
+    for w, h in sizes:
+        if x > 0 and x + w > max_w:
+            x, y, rowh = 0.0, y + rowh + gap, 0.0
+        out.append((x, y))
+        x += w + gap
+        rowh = max(rowh, h)
+        wmax = max(wmax, x - gap)
+    return out, (wmax, y + rowh)
+
+
+def pack_layout(ratios, h0: float, aspect: float = 1.6):
+    """높이를 맞춰 줄 단위로 빈틈없이 채운다(마지막 줄 말고는 줄 끝을 같은 폭에 맞춘다).
+    ratios = 폭/높이. 반환 [(x, y, w, h)] (원점 0,0 기준)"""
+    n = len(ratios)
+    if n == 0:
+        return []
+    total = sum(ratios) * h0
+    wt = max(max(ratios) * h0, math.sqrt(total * h0 * aspect))
+    rows, cur, curw = [], [], 0.0
+    for i, r in enumerate(ratios):
+        w = r * h0
+        if cur and curw + w > wt and (curw + w - wt) >= (wt - curw):
+            rows.append(cur)
+            cur, curw = [], 0.0
+        cur.append(i)
+        curw += w
+    rows.append(cur)
+    out = [None] * n
+    y = 0.0
+    for ri, row in enumerate(rows):
+        sw = sum(ratios[i] for i in row)
+        h = wt / sw
+        if ri == len(rows) - 1 and h > h0 * 1.25:
+            h = h0
+        x = 0.0
+        for i in row:
+            w = ratios[i] * h
+            out[i] = (x, y, w, h)
+            x += w
+        y += h
+    return out
+
+
+def grid_layout(n: int, cell: float, gap: float = 12.0):
+    """n 개를 정사각 칸(cell)의 격자에. 반환 [(칸 중심 x, 칸 중심 y)] 와 열 수"""
+    cols = max(1, math.ceil(math.sqrt(n)))
+    return [((i % cols) * (cell + gap) + cell / 2, (i // cols) * (cell + gap) + cell / 2) for i in range(n)], cols
+
+
+# ================= 이미지 원천·읽기 =================
+@dataclass(eq=False)
+class Src:
+    key: str
+    path: Path | None
+    kind: str                       # image | video | seq
+    mem: QImage | None = None       # 클립보드·스냅샷(원본 파일 없음)
+
+
+def file_src(path: Path, kind: str) -> Src:
+    try:
+        mt = path.stat().st_mtime_ns
+    except OSError:
+        mt = 0
+    return Src(f"{path}|{mt}", path, kind)
+
+
+class PixCache:
+    """(원천 키, 단계) → QPixmap. 바이트 한도를 넘으면 오래 안 쓴 것부터 버린다."""
+
+    LIMIT = 700 * 1024 * 1024
+
+    def __init__(self):
+        self.d: OrderedDict = OrderedDict()
+        self.bytes = 0
+
+    def put(self, key, level, pm: QPixmap):
+        k = (key, level)
+        old = self.d.pop(k, None)
+        if old is not None:
+            self.bytes -= old.width() * old.height() * 4
+        self.d[k] = pm
+        self.bytes += pm.width() * pm.height() * 4
+        while self.bytes > self.LIMIT and len(self.d) > 1:
+            _k, v = self.d.popitem(last=False)
+            self.bytes -= v.width() * v.height() * 4
+
+    def best(self, key, want: int):
+        """(그림, 정확히 want 단계인가). 없으면 (None, False). want 이상 중 가장 작은 것, 없으면 가장 큰 것."""
+        pm = self.d.get((key, want))
+        if pm is not None:
+            self.d.move_to_end((key, want))
+            return pm, True
+        have = [lv for lv in LEVELS if (key, lv) in self.d]
+        if not have:
+            return None, False
+        up = [lv for lv in have if lv >= want]
+        lv = min(up) if up else max(have)
+        self.d.move_to_end((key, lv))
+        return self.d[(key, lv)], False
+
+    def has(self, key) -> bool:
+        return any((key, lv) in self.d for lv in LEVELS)
+
+    def clear(self):
+        self.d.clear()
+        self.bytes = 0
+
+
+class _Job(QRunnable):
+    def __init__(self, loader, src: Src, level: int):
+        super().__init__()
+        self.ld, self.src, self.level = loader, src, level
+
+    def run(self):
+        try:
+            img, nat = self.ld.decode(self.src, self.level)
+        except Exception:  # noqa: BLE001
+            img, nat = None, None
+        self.ld.done.emit(self.src.key, self.level, img, nat)
+
+
+class BoardLoader(QObject):
+    """백그라운드 이미지 읽기. request(src, level) → done(key, level, QImage|None, (원본 w, h)|None) 신호."""
+
+    done = Signal(str, int, object, object)
+
+    def __init__(self):
+        super().__init__()
+        self.pool = QThreadPool(self)
+        self.pool.setMaxThreadCount(3)
+        self._inflight: set = set()
+        self._full: OrderedDict = OrderedDict()
+        self._flock = threading.Lock()
+        self.stats = {"jobs": 0, "mpv": 0}
+        self.done.connect(self._finished)
+
+    def _finished(self, key, level, _img, _nat):
+        self._inflight.discard((key, level))
+
+    def request(self, src: Src, level: int):
+        k = (src.key, level)
+        if k in self._inflight:
+            return
+        self._inflight.add(k)
+        self.stats["jobs"] += 1
+        self.pool.start(_Job(self, src, level))
+
+    def pending(self) -> int:
+        return len(self._inflight)
+
+    # ---- 스레드에서 ----
+    def decode(self, src: Src, level: int):
+        if src.mem is not None:
+            m = src.mem
+            return _prep(_to_long(m, level)), (m.width(), m.height())
+        p = src.path
+        ext = p.suffix.lower().lstrip(".")
+        if ext in QT_EXT:
+            r = QImageReader(str(p))
+            r.setAutoTransform(True)
+            sz = r.size()
+            if sz.isValid() and sz.width() > 0 and sz.height() > 0:
+                w, h = sz.width(), sz.height()
+                long_ = max(w, h)
+                target = min(level, long_)
+                if target < long_:
+                    k = target / long_
+                    r.setScaledSize(QSize(max(1, round(w * k)), max(1, round(h * k))))
+                img = r.read()
+                if not img.isNull():
+                    if w != h and (img.width() > img.height()) != (w > h):
+                        w, h = h, w          # EXIF 회전으로 가로세로가 바뀐 그림
+                    return _prep(_to_long(img, target)), _cap(w, h)
+        full = self._get_full(src)
+        if full is None:
+            return None, None
+        return _prep(_to_long(full, level)), (full.width(), full.height())
+
+    def _get_full(self, src: Src) -> QImage | None:
+        """원본(최대 4096)을 한 번 풀어 둔다(Qt 가 못 여는 것: 영상·EXR·RAW·HEIC·PSD…). 최근 3장만 메모리에."""
+        with self._flock:
+            hit = self._full.get(src.key)
+            if hit is not None:
+                self._full.move_to_end(src.key)
+                return hit
+            p = src.path
+            ext = p.suffix.lower().lstrip(".")
+            q, img = p, None
+            if ext in decoders.RAW_EXT or ext in decoders.HEIC_EXT or ext in decoders.PSD_EXT or ext in decoders.SVG_EXT:
+                d = decoders.fallback_decode(p)
+                if d is not None:
+                    q = d
+            if q.suffix.lower() == ".png":
+                im = QImage(str(q))
+                img = None if im.isNull() else im
+            if img is None:
+                self.stats["mpv"] += 1
+                img = thumbs.grab_frame(q, "video" if src.kind == "video" else "image", CAP)
+            if img is None and q is p:
+                img = thumbs.decode_still(p, CAP)
+            if img is None:
+                return None
+            img = _to_long(img, CAP)
+            self._full[src.key] = img
+            while len(self._full) > 3:
+                self._full.popitem(last=False)
+            return img
+
+
+_loader: BoardLoader | None = None
+_cache = PixCache()
+
+
+def loader() -> BoardLoader:
+    global _loader
+    if _loader is None:
+        _loader = BoardLoader()
+    return _loader
+
+
+def probe_size(path: Path) -> tuple[int, int] | None:
+    """읽지 않고 크기만(Qt 리더·Pillow 헤더). 모르면 None(백그라운드 읽기에서 알게 된다)."""
+    try:
+        r = QImageReader(str(path))
+        r.setAutoTransform(True)
+        sz = r.size()
+        if sz.isValid() and sz.width() > 0:
+            w, h = sz.width(), sz.height()
+            return _cap(w, h)
+    except Exception:  # noqa: BLE001
+        pass
+    if path.suffix.lower() in (".heic", ".heif", ".psd", ".psb"):
+        try:
+            from PIL import Image
+
+            if path.suffix.lower() in (".heic", ".heif"):
+                import pillow_heif
+
+                pillow_heif.register_heif_opener()
+            with Image.open(path) as im:
+                return _cap(*im.size)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+# ================= 항목 =================
+class BoardItem(QGraphicsItem):
+    """보드의 그림 하나. 중심이 (0,0) 인 국소 좌표, pos = 중심, sc = 원본 대비 배율, 회전은 중심 기준."""
+
+    def __init__(self, board, src: Src, nat: tuple[int, int], name: str, known: bool = True):
+        super().__init__()
+        self.board = board
+        self.src = src
+        self.nat = (max(1, int(nat[0])), max(1, int(nat[1])))
+        self.nat_known = known
+        self.name = name
+        self.sc = 1.0
+        self.fx = False
+        self.fy = False
+        self.missing = False
+        self.kind = "image"                  # image | video | seq (seq 는 대표 프레임 한 장)
+        self.saved_path: str | None = None   # 없어진 파일의 원래 경로(저장 때 그대로 보존)
+        self.asset: str | None = None        # 보드 옆 assets 폴더 안의 파일 이름(메모리 이미지·불러온 에셋)
+        self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable)
+        self.set_height(ROW_H)
+
+    # ---- 크기 ----
+    def dims(self) -> tuple[float, float]:
+        return self.nat[0] * self.sc, self.nat[1] * self.sc
+
+    def set_height(self, h: float, max_w: float = 720.0):
+        self.prepareGeometryChange()
+        sc = h / self.nat[1]
+        if self.nat[0] * sc > max_w:
+            sc = max_w / self.nat[0]
+        self.sc = sc
+        self.update()
+
+    def set_nat(self, nat: tuple[int, int]):
+        """원본 크기를 뒤늦게 알았을 때: 보이는 높이는 그대로, 폭이 맞춰진다."""
+        h = self.dims()[1]
+        self.prepareGeometryChange()
+        self.nat = (max(1, int(nat[0])), max(1, int(nat[1])))
+        self.nat_known = True
+        self.sc = h / self.nat[1]
+        self.update()
+
+    def frame_rect(self) -> QRectF:
+        w, h = self.dims()
+        return QRectF(-w / 2, -h / 2, w, h)
+
+    def scene_rect(self) -> QRectF:
+        """회전까지 반영한 장면 좌표의 바깥 사각형(그리기 여백 없이)"""
+        return self.mapToScene(self.frame_rect()).boundingRect()
+
+    def boundingRect(self) -> QRectF:
+        return self.frame_rect().adjusted(-1, -1, 1, 1)
+
+    # ---- 상태(실행 취소용) ----
+    def snap(self) -> tuple:
+        return (round(self.pos().x(), 4), round(self.pos().y(), 4), round(self.sc, 6), round(self.rotation(), 4),
+                self.fx, self.fy, self.zValue())
+
+    def apply(self, st: tuple):
+        x, y, sc, rot, fx, fy, z = st
+        self.prepareGeometryChange()
+        self.setPos(x, y)
+        self.sc = sc
+        self.setRotation(rot)
+        self.fx, self.fy = fx, fy
+        self.setZValue(z)
+        self.update()
+
+    def scale_about(self, anchor: QPointF, c0: QPointF, sc0: float, k: float):
+        self.prepareGeometryChange()
+        self.sc = sc0 * k
+        self.setPos(anchor + (c0 - anchor) * k)
+        self.update()
+
+    # ---- 그리기 ----
+    def paint(self, p: QPainter, opt: QStyleOptionGraphicsItem, widget=None):
+        r = self.frame_rect()
+        if self.missing:
+            p.fillRect(r, QColor("#222226"))
+            pen = QPen(QColor("#9a5a4a"), 2, Qt.DashLine)
+            pen.setCosmetic(True)
+            p.setPen(pen)
+            p.drawRect(r)
+            self._label(p, r, tr("board.missing") + "\n" + self.name, QColor("#d49a8a"))
+            return
+        lod = opt.levelOfDetailFromTransform(p.worldTransform())
+        dpr = widget.devicePixelRatioF() if widget is not None else 1.0
+        pm = self.board.pixmap_for(self, max(r.width(), r.height()) * lod * dpr)
+        if pm is None:
+            p.fillRect(r, QColor("#2a2a2f"))
+            self._label(p, r, self.name, QColor(theme.FG_DIM))
+            return
+        p.save()
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        if self.fx or self.fy:
+            p.scale(-1.0 if self.fx else 1.0, -1.0 if self.fy else 1.0)
+        p.drawPixmap(r, pm, QRectF(pm.rect()))
+        p.restore()
+
+    def _label(self, p: QPainter, r: QRectF, text: str, col: QColor):
+        p.save()
+        f = QFont(p.font())
+        f.setPixelSize(max(8, int(min(r.width(), r.height()) / 9)))
+        p.setFont(f)
+        p.setPen(col)
+        p.drawText(r.adjusted(8, 8, -8, -8), Qt.AlignCenter | Qt.TextWordWrap, text)
+        p.restore()
+
+
+# ================= 실행 취소 명령 =================
+class StateCmd(QUndoCommand):
+    def __init__(self, text: str, rows: list):
+        super().__init__(text)
+        self.rows = rows            # [(item, before, after)]
+
+    def redo(self):
+        for it, _b, a in self.rows:
+            it.apply(a)
+
+    def undo(self):
+        for it, b, _a in self.rows:
+            it.apply(b)
+
+
+class AddCmd(QUndoCommand):
+    def __init__(self, board, items, text: str, remove: bool = False):
+        super().__init__(text)
+        self.b, self.items, self.remove = board, list(items), remove
+
+    def _add(self):
+        for it in self.items:
+            if it.scene() is None:
+                self.b.scene.addItem(it)
+        self.b.scene.clearSelection()
+        for it in self.items:
+            it.setSelected(True)
+        self.b._after_change()
+
+    def _del(self):
+        for it in self.items:
+            if it.scene() is not None:
+                self.b.scene.removeItem(it)
+        self.b._after_change()
+
+    def redo(self):
+        (self._del if self.remove else self._add)()
+
+    def undo(self):
+        (self._add if self.remove else self._del)()
+
+
+class CallCmd(QUndoCommand):
+    def __init__(self, text: str, redo, undo):
+        super().__init__(text)
+        self._r, self._u = redo, undo
+
+    def redo(self):
+        self._r()
+
+    def undo(self):
+        self._u()
+
+
+# ================= 보기 =================
+class BoardView(QGraphicsView):
+    def __init__(self, board: "Board"):
+        super().__init__(board.scene)
+        self.board = board
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setDragMode(QGraphicsView.RubberBandDrag)
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self.setFrameShape(QGraphicsView.NoFrame)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+        self.setContextMenuPolicy(Qt.DefaultContextMenu)
+        self.setSceneRect(-SCENE_HALF, -SCENE_HALF, 2 * SCENE_HALF, 2 * SCENE_HALF)
+        self.centerOn(0, 0)
+        self._space = False
+        self._pan = None
+        self._press: dict | None = None      # 이동 시작 때 선택 항목들의 상태
+        self._h: dict | None = None          # 핸들 끌기 상태
+
+    # ---- 확대·이동 ----
+    @property
+    def zoom(self) -> float:
+        return self.transform().m11()
+
+    def set_zoom(self, z: float, anchor: QPointF | None = None):
+        z = max(ZOOM_MIN, min(ZOOM_MAX, z))
+        f = z / self.zoom
+        if abs(f - 1) < 1e-9:
+            return
+        pos = (anchor if anchor is not None else QPointF(self.viewport().rect().center())).toPoint()
+        old = self.mapToScene(pos)
+        self.scale(f, f)
+        d = self.mapToScene(pos) - old
+        self.translate(d.x(), d.y())
+        self.board._view_changed()
+
+    def fit_rect(self, r: QRectF, margin: float = 0.84):
+        if r.isEmpty():
+            self.resetTransform()
+            self.centerOn(0, 0)
+        else:
+            vw, vh = max(1, self.viewport().width()), max(1, self.viewport().height())
+            z = max(ZOOM_MIN, min(ZOOM_MAX, min(vw / r.width(), vh / r.height()) * margin))
+            self.resetTransform()
+            self.scale(z, z)
+            self.centerOn(r.center())
+        self.board._view_changed()
+
+    def center_scene(self) -> QPointF:
+        return self.mapToScene(self.viewport().rect().center())
+
+    def wheelEvent(self, e):
+        dy = e.angleDelta().y() or e.pixelDelta().y()
+        if dy:
+            self.set_zoom(self.zoom * (1.0016 ** dy), e.position())
+        e.accept()
+
+    # ---- 핸들 ----
+    def _handles(self) -> dict[str, QPointF]:
+        sel = self.board.selected()
+        if not sel:
+            return {}
+        vt = self.viewportTransform()
+        if len(sel) == 1:
+            it = sel[0]
+            r = it.frame_rect()
+            pts = {"tl": r.topLeft(), "tr": r.topRight(), "br": r.bottomRight(), "bl": r.bottomLeft()}
+            out = {k: vt.map(it.mapToScene(v)) for k, v in pts.items()}
+            top = vt.map(it.mapToScene(QPointF(0, -r.height() / 2)))
+            ctr = vt.map(it.mapToScene(QPointF(0, 0)))
+            d = top - ctr
+            n = math.hypot(d.x(), d.y()) or 1.0
+            out["rot"] = top + QPointF(d.x() / n * 26, d.y() / n * 26)
+            return out
+        r = self.board.sel_rect(sel)
+        return {"tl": vt.map(r.topLeft()), "tr": vt.map(r.topRight()), "br": vt.map(r.bottomRight()),
+                "bl": vt.map(r.bottomLeft())}
+
+    def _hit_handle(self, pos: QPointF) -> str | None:
+        for name, pt in self._handles().items():
+            rad = HANDLE if name == "rot" else HANDLE * 0.8
+            if abs(pos.x() - pt.x()) <= rad and abs(pos.y() - pt.y()) <= rad:
+                return name
+        return None
+
+    _OPP = {"tl": "br", "br": "tl", "tr": "bl", "bl": "tr"}
+
+    def _begin_handle(self, name: str, pos: QPointF):
+        items = self.board.selected()
+        h = {"name": name, "items": items, "before": {i: i.snap() for i in items}}
+        if name == "rot":
+            it = items[0]
+            c = it.pos()
+            m = self.mapToScene(pos.toPoint())
+            h.update(c=c, a0=math.atan2(m.y() - c.y(), m.x() - c.x()), r0=it.rotation())
+        else:
+            if len(items) == 1:
+                it = items[0]
+                r = it.frame_rect()
+                loc = {"tl": r.topLeft(), "tr": r.topRight(), "br": r.bottomRight(), "bl": r.bottomLeft()}
+                a0, p0 = it.mapToScene(loc[self._OPP[name]]), it.mapToScene(loc[name])
+            else:
+                r = self.board.sel_rect(items)
+                loc = {"tl": r.topLeft(), "tr": r.topRight(), "br": r.bottomRight(), "bl": r.bottomLeft()}
+                a0, p0 = loc[self._OPP[name]], loc[name]
+            kmin = max(24.0 / max(max(i.dims()), 1.0) for i in items)
+            h.update(a0=a0, p0=p0, c0={i: QPointF(i.pos()) for i in items}, s0={i: i.sc for i in items}, kmin=kmin)
+        self._h = h
+
+    def _drag_handle(self, pos: QPointF, mods):
+        h = self._h
+        m = self.mapToScene(pos.toPoint())
+        if h["name"] == "rot":
+            it = h["items"][0]
+            ang = math.atan2(m.y() - h["c"].y(), m.x() - h["c"].x())
+            new = h["r0"] + math.degrees(ang - h["a0"])
+            if mods & Qt.ShiftModifier:
+                new = round(new / 15.0) * 15.0
+            it.setRotation(_norm(new))
+            it.update()
+        else:
+            a0, p0 = h["a0"], h["p0"]
+            v = p0 - a0
+            den = v.x() ** 2 + v.y() ** 2 or 1.0
+            k = max(h["kmin"], ((m.x() - a0.x()) * v.x() + (m.y() - a0.y()) * v.y()) / den)
+            for it in h["items"]:
+                it.scale_about(a0, h["c0"][it], h["s0"][it], k)
+        self.viewport().update()
+
+    def _end_handle(self):
+        h, self._h = self._h, None
+        rows = [(i, h["before"][i], i.snap()) for i in h["items"] if h["before"][i] != i.snap()]
+        if rows:
+            self.board.undo.push(StateCmd(tr("board.cmd.rotate" if h["name"] == "rot" else "board.cmd.resize"), rows))
+
+    # ---- 마우스 ----
+    def mousePressEvent(self, e):
+        self.setFocus()
+        pos = e.position()
+        if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and self._space):
+            self._pan = (pos, self.horizontalScrollBar().value(), self.verticalScrollBar().value())
+            self.viewport().setCursor(Qt.ClosedHandCursor)
+            e.accept()
+            return
+        if e.button() == Qt.LeftButton:
+            hn = self._hit_handle(pos)
+            if hn:
+                self._begin_handle(hn, pos)
+                e.accept()
+                return
+            it = self.itemAt(pos.toPoint())
+            if it is not None and (e.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier | Qt.MetaModifier)):
+                it.setSelected(not it.isSelected())
+                self._press = None
+                e.accept()
+                return
+            super().mousePressEvent(e)
+            self._press = {i: i.snap() for i in self.board.selected()} if it is not None else None
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        if self._pan is not None:
+            p0, hx, hy = self._pan
+            d = pos - p0
+            self.horizontalScrollBar().setValue(int(hx - d.x()))
+            self.verticalScrollBar().setValue(int(hy - d.y()))
+            self.board._view_changed()
+            e.accept()
+            return
+        if self._h is not None:
+            self._drag_handle(pos, e.modifiers())
+            e.accept()
+            return
+        if not e.buttons():
+            hn = self._hit_handle(pos)
+            cur = {"rot": Qt.PointingHandCursor, "tl": Qt.SizeFDiagCursor, "br": Qt.SizeFDiagCursor,
+                   "tr": Qt.SizeBDiagCursor, "bl": Qt.SizeBDiagCursor}.get(hn)
+            if cur is not None:
+                self.viewport().setCursor(cur)
+            elif self._space:
+                self.viewport().setCursor(Qt.OpenHandCursor)
+            else:
+                self.viewport().unsetCursor()
+        super().mouseMoveEvent(e)
+        self.viewport().update()
+
+    def mouseReleaseEvent(self, e):
+        if self._pan is not None:
+            self._pan = None
+            self.viewport().setCursor(Qt.OpenHandCursor if self._space else Qt.ArrowCursor)
+            e.accept()
+            return
+        if self._h is not None:
+            self._end_handle()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+        press, self._press = self._press, None
+        if press:
+            rows = [(i, b, i.snap()) for i, b in press.items() if i.scene() is not None and b != i.snap()]
+            if rows:
+                self.board.undo.push(StateCmd(tr("board.cmd.move"), rows))
+        self.viewport().update()
+
+    def mouseDoubleClickEvent(self, e):
+        it = self.itemAt(e.position().toPoint())
+        if e.button() == Qt.LeftButton and it is not None and self._hit_handle(e.position()) is None:
+            self.board.open_in_viewer(it)
+            e.accept()
+            return
+        super().mouseDoubleClickEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Space and not e.isAutoRepeat():
+            self._space = True
+            self.viewport().setCursor(Qt.OpenHandCursor)
+            e.accept()
+            return
+        e.ignore()      # 나머지는 메인 창의 단축키 처리로
+
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key_Space and not e.isAutoRepeat():
+            self._space = False
+            if self._pan is None:
+                self.viewport().unsetCursor()
+            e.accept()
+            return
+        e.ignore()
+
+    def focusOutEvent(self, e):
+        self._space = False
+        super().focusOutEvent(e)
+
+    # ---- 끌어다 놓기 ----
+    def dragEnterEvent(self, e):
+        md = e.mimeData()
+        if md.hasUrls() or md.hasImage():
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        md = e.mimeData()
+        at = self.mapToScene(e.position().toPoint())
+        if self.board.drop_mime(md, at):
+            e.acceptProposedAction()
+
+    def contextMenuEvent(self, e):
+        it = self.itemAt(e.pos())
+        if it is not None and not it.isSelected():
+            self.board.scene.clearSelection()
+            it.setSelected(True)
+        self.board.context_menu(self.mapToGlobal(e.pos()), it)
+
+    # ---- 위 덮개(선택 테두리·핸들·안내) ----
+    def drawForeground(self, p: QPainter, rect):
+        b = self.board
+        p.save()
+        p.resetTransform()
+        vt = self.viewportTransform()
+        sel = b.selected()
+        pen = QPen(QColor(theme.ACCENT), 1.5)
+        for it in sel:
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawPolygon(vt.map(it.mapToScene(it.frame_rect())))
+        hs = self._handles()
+        if len(sel) > 1:
+            r = b.sel_rect(sel)
+            p.setPen(QPen(QColor(theme.ACCENT), 1, Qt.DashLine))
+            p.drawPolygon(vt.map(QPolygonF(r)))
+        for name, pt in hs.items():
+            p.setPen(QPen(QColor(theme.ACCENT), 1.5))
+            p.setBrush(QBrush(QColor("#ffffff")))
+            if name == "rot":
+                p.drawEllipse(pt, 6, 6)
+            else:
+                p.drawRect(QRectF(pt.x() - HANDLE / 2, pt.y() - HANDLE / 2, HANDLE, HANDLE))
+        if len(sel) == 1 and "rot" in hs:
+            top = vt.map(sel[0].mapToScene(QPointF(0, -sel[0].frame_rect().height() / 2)))
+            p.setPen(QPen(QColor(theme.ACCENT), 1))
+            p.drawLine(top, hs["rot"])
+        if not b.scene.items():
+            f = QFont(p.font())
+            f.setPixelSize(15)
+            p.setFont(f)
+            p.setPen(QColor(255, 255, 255, 120))
+            key = "⌘V" if sys.platform == "darwin" else "Ctrl+V"
+            p.drawText(self.viewport().rect().adjusted(40, 40, -40, -40), Qt.AlignCenter | Qt.TextWordWrap,
+                       tr("board.hint", key=key))
+        p.restore()
+
+
+# ================= 보드 위젯 =================
+def _tb(text="", checkable=False) -> QToolButton:
+    b = QToolButton()
+    b.setObjectName("textbtn")
+    b.setText(text)
+    b.setCheckable(checkable)
+    b.setFocusPolicy(Qt.NoFocus)
+    b.setFixedHeight(24)
+    return b
+
+
+class Board(QWidget):
+    openRequested = Signal(object)          # BoardItem (더블클릭·「뷰어로 열기」)
+    compareRequested = Signal(list)         # [BoardItem] 2~4
+    changed = Signal()                      # 제목·변경 표시가 바뀜
+    message = Signal(str)
+    opacityChanged = Signal(int)
+    topToggled = Signal(bool)
+
+    def __init__(self, cfg=None, parent=None):
+        super().__init__(parent)
+        self.setObjectName("board")
+        self.cfg = cfg
+        self.scene = QGraphicsScene(self)
+        self.undo = QUndoStack(self)
+        self.view = BoardView(self)
+        self.loader = loader()
+        self.cache = _cache
+        self.path: Path | None = None
+        self.bg = "dark"
+        self._batches: list[dict] = []
+        self.ask_save = self._ask_save
+        self.loader.done.connect(self._on_loaded)
+        self.scene.selectionChanged.connect(self._sel_changed)
+        self.undo.cleanChanged.connect(lambda _c: self.changed.emit())
+        self.undo.indexChanged.connect(lambda _i: self._after_change())
+
+        # ---- 조작 줄 ----
+        self.b_add, self.b_pack, self.b_grid = _tb(), _tb(), _tb()
+        self.b_same_h, self.b_same_w = _tb(), _tb()
+        self.b_fit, self.b_fit_sel, self.b_actual = _tb(), _tb(), _tb()
+        self.combo_bg = QComboBox()
+        self.combo_bg.setFocusPolicy(Qt.NoFocus)
+        self.lbl_op = QLabel()
+        self.slider_op = QSlider(Qt.Horizontal)
+        self.slider_op.setRange(OPACITY_MIN, OPACITY_MAX)
+        self.slider_op.setValue(OPACITY_MAX)
+        self.slider_op.setFixedWidth(110)
+        self.slider_op.setFocusPolicy(Qt.NoFocus)
+        self.lbl_op_val = QLabel("100%")
+        self.lbl_op_val.setMinimumWidth(34)
+        self.b_top = _tb(checkable=True)
+        self.b_open, self.b_compare = _tb(), _tb()
+        self.lbl_stats = QLabel()
+        self.lbl_stats.setObjectName("brcount")
+        self.b_add.clicked.connect(self.add_dialog)
+        self.b_pack.clicked.connect(self.arrange_pack)
+        self.b_grid.clicked.connect(self.arrange_grid)
+        self.b_same_h.clicked.connect(self.same_height)
+        self.b_same_w.clicked.connect(self.same_width)
+        self.b_fit.clicked.connect(self.fit_all)
+        self.b_fit_sel.clicked.connect(self.fit_selection)
+        self.b_actual.clicked.connect(self.actual_size)
+        self.combo_bg.activated.connect(lambda _i: self.set_bg(self.combo_bg.currentData()))
+        self.slider_op.valueChanged.connect(self._opacity_moved)
+        self.b_top.toggled.connect(self.topToggled)
+        self.b_open.clicked.connect(self.open_selected)
+        self.b_compare.clicked.connect(self.send_compare)
+        row1 = QHBoxLayout()
+        row1.setContentsMargins(10, 6, 10, 0)
+        row1.setSpacing(2)
+        for w in (self.b_add, self.b_pack, self.b_grid, self.b_same_h, self.b_same_w):
+            row1.addWidget(w)
+        row1.addSpacing(10)
+        for w in (self.b_fit, self.b_fit_sel, self.b_actual):
+            row1.addWidget(w)
+        row1.addStretch(1)
+        row1.addWidget(self.b_open)
+        row1.addWidget(self.b_compare)
+        row2 = QHBoxLayout()
+        row2.setContentsMargins(10, 2, 10, 6)
+        row2.setSpacing(6)
+        row2.addWidget(self.combo_bg)
+        row2.addSpacing(8)
+        row2.addWidget(self.lbl_op)
+        row2.addWidget(self.slider_op)
+        row2.addWidget(self.lbl_op_val)
+        row2.addSpacing(8)
+        row2.addWidget(self.b_top)
+        row2.addStretch(1)
+        row2.addWidget(self.lbl_stats)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addLayout(row1)
+        v.addLayout(row2)
+        v.addWidget(self.view, 1)
+        self.set_bg("dark")
+        self.retranslate()
+
+    # ================= 글·풍선 =================
+    def retranslate(self):
+        T = AC.tip
+        for b, k, t in ((self.b_add, "board_add", "board.add"), (self.b_pack, "board_pack", "board.pack"),
+                        (self.b_grid, "board_grid", "board.grid"), (self.b_same_h, "board_same_h", "board.same_h"),
+                        (self.b_same_w, "board_same_w", "board.same_w"), (self.b_fit, "board_fit", "board.fit"),
+                        (self.b_fit_sel, "board_fit_sel", "board.fit_sel"),
+                        (self.b_actual, "board_actual", "board.actual"),
+                        (self.b_open, "board_open_viewer", "board.to_viewer"),
+                        (self.b_compare, "board_compare", "board.compare"), (self.b_top, "ontop", "board.ontop")):
+            b.setText(tr(t))
+            b.setToolTip(T(k))
+        cur = self.bg
+        self.combo_bg.blockSignals(True)
+        self.combo_bg.clear()
+        for k in BG_ORDER:
+            self.combo_bg.addItem(tr(f"board.bg.{k}"), k)
+        self.combo_bg.setCurrentIndex(BG_ORDER.index(cur))
+        self.combo_bg.blockSignals(False)
+        self.combo_bg.setToolTip(T("board_bg"))
+        self.lbl_op.setText(tr("board.opacity"))
+        self.lbl_op.setToolTip(T("board_opacity"))
+        self.slider_op.setToolTip(T("board_opacity"))
+        self.lbl_op_val.setToolTip(T("board_opacity"))
+        self.lbl_stats.setToolTip(T("board_stats"))
+        self._stats()
+        self.view.viewport().update()
+
+    def _stats(self):
+        n = len(self.items())
+        m = len(self.selected())
+        self.lbl_stats.setText(tr("board.stats", n=n, m=m, z=round(self.view.zoom * 100)))
+        self.b_open.setEnabled(m >= 1)
+        self.b_compare.setEnabled(2 <= m <= 4)
+        for b in (self.b_pack, self.b_grid, self.b_same_h, self.b_same_w, self.b_fit):
+            b.setEnabled(n > 0)
+        self.b_fit_sel.setEnabled(m >= 1)
+
+    # ================= 상태 질의 =================
+    def items(self) -> list[BoardItem]:
+        return sorted((i for i in self.scene.items() if isinstance(i, BoardItem)), key=lambda i: i.zValue())
+
+    def selected(self) -> list[BoardItem]:
+        return sorted((i for i in self.scene.selectedItems() if isinstance(i, BoardItem)), key=lambda i: i.zValue())
+
+    def targets(self) -> list[BoardItem]:
+        """선택 항목, 없으면 전체"""
+        return self.selected() or self.items()
+
+    @staticmethod
+    def sel_rect(items) -> QRectF:
+        r = QRectF()
+        for i in items:
+            r = r.united(i.scene_rect())
+        return r
+
+    @property
+    def dirty(self) -> bool:
+        return not self.undo.isClean()
+
+    def title(self) -> str:
+        n = self.path.stem if self.path else tr("board.untitled")
+        return disp(n) + (" *" if self.dirty else "")
+
+    def _after_change(self):
+        self._stats()
+        self.view.viewport().update()
+        self.changed.emit()
+
+    def _sel_changed(self):
+        self._stats()
+        self.view.viewport().update()
+
+    def _view_changed(self):
+        self._stats()
+        self.view.viewport().update()
+
+    def say(self, msg: str):
+        self.message.emit(msg)
+
+    # ================= 그림 요청·읽기 완료 =================
+    def pixmap_for(self, item: BoardItem, need_px: float):
+        src = item.src
+        nat_long = max(item.nat)
+        want = level_for(min(max(need_px, 1.0), nat_long))
+        pm, exact = self.cache.best(src.key, want)
+        if not exact and not self._failed(src.key):
+            self.loader.request(src, want)
+        return pm
+
+    _bad: set = set()
+
+    def _failed(self, key) -> bool:
+        return key in Board._bad
+
+    def _on_loaded(self, key, level, img, nat):
+        its = [i for i in self.scene.items() if isinstance(i, BoardItem) and i.src.key == key]
+        if img is None or (isinstance(img, QImage) and img.isNull()):
+            Board._bad.add(key)
+            for i in its:
+                i.missing = True
+                i.update()
+        else:
+            self.cache.put(key, level, QPixmap.fromImage(img))
+            for i in its:
+                if not i.nat_known and nat:
+                    i.set_nat(nat)
+                i.update()
+        self._batch_check()
+        self.view.viewport().update()
+
+    def loading(self) -> int:
+        """아직 그림이 하나도 없는 항목 수(없어진 파일 제외)"""
+        return sum(1 for i in self.items() if not i.missing and not self.cache.has(i.src.key))
+
+    # ================= 추가 =================
+    def _free_z(self) -> float:
+        z = [i.zValue() for i in self.scene.items() if isinstance(i, BoardItem)]
+        return (max(z) + 1) if z else 1.0
+
+    def _add_items(self, items: list[BoardItem], at: QPointF | None, text: str):
+        if not items:
+            return
+        first = not self.items()
+        z = self._free_z()
+        for k, it in enumerate(items):
+            it.setZValue(z + k)
+        center = at if at is not None else self.view.center_scene()
+        for it in items:
+            it.setPos(center)
+        self.undo.push(AddCmd(self, items, text))
+        unknown = [i for i in items if not i.nat_known]
+        if unknown:
+            self._batches.append({"items": items, "at": center, "first": first, "t": 0})
+            QTimer.singleShot(20000, self._batch_check)
+        else:
+            self._place(items, center, first)
+        for it in items:
+            self.loader.request(it.src, 256)
+
+    def _batch_check(self):
+        for b in list(self._batches):
+            if all(i.nat_known or i.missing or i.scene() is None for i in b["items"]):
+                self._batches.remove(b)
+                self._place([i for i in b["items"] if i.scene() is not None], b["at"], b["first"])
+
+    def _place(self, items, at: QPointF, first: bool):
+        """새로 올린 항목을 줄바꿈으로 늘어놓고 올린 곳에 가운데를 맞춘다(실행 취소는 추가와 한 묶음)."""
+        if not items:
+            return
+        if len(items) > 1:
+            vw = self.view.viewport().width() / max(self.view.zoom, 1e-6)
+            pos, (bw, bh) = flow_layout([i.dims() for i in items], max(1200.0, vw * 0.9))
+            for i, (x, y) in zip(items, pos):
+                w, h = i.dims()
+                i.setPos(at.x() - bw / 2 + x + w / 2, at.y() - bh / 2 + y + h / 2)
+        else:
+            items[0].setPos(at)
+        if first:
+            self.fit_all()          # 처음 올릴 때는 그리기 전에 맞춰 두어 불필요하게 큰 단계를 읽지 않는다
+        self._after_change()
+
+    def pending_batches(self) -> int:
+        return len(self._batches)
+
+    def add_paths(self, paths, at: QPointF | None = None) -> list[BoardItem]:
+        """파일·폴더를 올린다. 파일은 낱장 그대로, 폴더는 안의 시퀀스를 한 항목(대표 프레임)으로 묶는다."""
+        targets: list[tuple[Path, str]] = []
+        skipped = 0
+        for raw in paths:
+            p = Path(raw)
+            if p.is_dir():
+                for e in list_entries(p):
+                    t = self._entry_target(e)
+                    if t:
+                        targets.append(t)
+            elif p.is_file() and classify(p) in ("image", "video"):
+                targets.append((p, classify(p)))
+            else:
+                skipped += 1
+        items = [self._make_item(p, k) for p, k in targets]
+        self._add_items(items, at, tr("board.cmd.add"))
+        if items:
+            self.say(tr("say.board_added", n=len(items)))
+        if skipped:
+            self.say(tr("say.board_skipped", n=skipped))
+        return items
+
+    def add_entries(self, entries, at: QPointF | None = None) -> list[BoardItem]:
+        """썸네일 브라우저의 Entry(낱장·영상·시퀀스)를 올린다."""
+        items = []
+        for e in entries:
+            t = self._entry_target(e)
+            if t:
+                items.append(self._make_item(*t))
+        self._add_items(items, at, tr("board.cmd.add"))
+        if items:
+            self.say(tr("say.board_added", n=len(items)))
+        return items
+
+    @staticmethod
+    def _entry_target(e: Entry) -> tuple[Path, str] | None:
+        if e.seq is not None:
+            nums = e.seq.numbers
+            return e.seq.path_for(nums[len(nums) // 2]), "seq"
+        if e.kind in ("image", "video"):
+            return e.path, e.kind
+        return None
+
+    def _make_item(self, path: Path, kind: str) -> BoardItem:
+        src = file_src(path, "video" if kind == "video" else "image")
+        nat = probe_size(path) if kind != "video" else None
+        it = BoardItem(self, src, nat or (1600, 900), disp(path.name), known=nat is not None)
+        it.kind = kind
+        return it
+
+    def add_image(self, img: QImage, name: str | None = None, at: QPointF | None = None) -> BoardItem | None:
+        if img is None or img.isNull():
+            return None
+        img = _to_long(img, CAP)
+        src = Src(f"mem:{uuid.uuid4().hex}", None, "image", img)
+        it = BoardItem(self, src, (img.width(), img.height()), name or tr("board.pasted"))
+        it.kind = "image"
+        self._add_items([it], at, tr("board.cmd.add"))
+        self.say(tr("say.board_added", n=1))
+        return it
+
+    def drop_mime(self, md, at: QPointF) -> bool:
+        paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()] if md.hasUrls() else []
+        if paths:
+            return bool(self.add_paths(paths, at))
+        if md.hasImage():
+            img = QImage(md.imageData()) if not isinstance(md.imageData(), QImage) else md.imageData()
+            return self.add_image(img, tr("board.pasted"), at) is not None
+        return False
+
+    def paste(self):
+        """클립보드: 파일 경로(파인더에서 복사·경로 글자)와 이미지 데이터 둘 다"""
+        cb = QGuiApplication.clipboard()
+        md = cb.mimeData()
+        if md is None:
+            return
+        paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()] if md.hasUrls() else []
+        if not paths and md.hasText() and not md.hasImage():
+            for line in md.text().splitlines():
+                t = line.strip().strip('"').strip("'")
+                if t.startswith("file://"):
+                    from urllib.parse import unquote, urlparse
+
+                    t = unquote(urlparse(t).path)
+                if t and os.path.exists(t):
+                    paths.append(t)
+        if paths:
+            self.add_paths(paths)
+            return
+        if md.hasImage():
+            self.add_image(cb.image(), tr("board.pasted"))
+
+    def add_dialog(self):
+        exts = " ".join(f"*.{e}" for e in sorted(IMAGE_EXT | VIDEO_EXT))
+        files, _ = QFileDialog.getOpenFileNames(self, tr("board.dlg.add"), self._dir(),
+                                                f"{tr('filter.media')} ({exts});;{tr('filter.all')} (*)")
+        if files:
+            self.add_paths(files)
+
+    def _dir(self) -> str:
+        if self.path:
+            return str(self.path.parent)
+        return str(self.cfg.value("last_dir", str(Path.home()))) if self.cfg is not None else str(Path.home())
+
+    # ================= 항목 조작 =================
+    def _change(self, items, fn, text: str):
+        """fn(items) 로 상태를 바꾸고 달라졌으면 실행 취소 명령 하나로 쌓는다."""
+        before = [i.snap() for i in items]
+        fn(items)
+        rows = [(i, b, i.snap()) for i, b in zip(items, before) if b != i.snap()]
+        if rows:
+            self.undo.push(StateCmd(text, rows))
+        self.view.viewport().update()
+
+    def select_all(self):
+        for i in self.items():
+            i.setSelected(True)
+
+    def clear_selection(self):
+        self.scene.clearSelection()
+
+    def delete_selected(self):
+        sel = self.selected()
+        if sel:
+            self.undo.push(AddCmd(self, sel, tr("board.cmd.delete"), remove=True))
+
+    def duplicate(self):
+        sel = self.selected()
+        if not sel:
+            return
+        new = []
+        z = self._free_z()
+        for k, i in enumerate(sel):
+            n = BoardItem(self, i.src, i.nat, i.name, i.nat_known)
+            n.kind = getattr(i, "kind", "image")
+            n.sc, n.fx, n.fy, n.missing = i.sc, i.fx, i.fy, i.missing
+            n.saved_path, n.asset = i.saved_path, i.asset
+            n.setRotation(i.rotation())
+            n.setPos(i.pos() + QPointF(28, 28))
+            n.setZValue(z + k)
+            new.append(n)
+        self.undo.push(AddCmd(self, new, tr("board.cmd.dup")))
+
+    def to_front(self):
+        sel = self.selected()
+        if sel:
+            z = max(i.zValue() for i in self.items())
+            self._change(sel, lambda its: [i.setZValue(z + 1 + k) for k, i in enumerate(its)], tr("board.cmd.order"))
+
+    def to_back(self):
+        sel = self.selected()
+        if sel:
+            z = min(i.zValue() for i in self.items())
+            self._change(sel, lambda its: [i.setZValue(z - len(its) + k) for k, i in enumerate(its)],
+                         tr("board.cmd.order"))
+
+    def flip(self, horizontal: bool):
+        sel = self.selected()
+        if not sel:
+            return
+        c = self.sel_rect(sel).center()
+
+        def fn(its):
+            for i in its:
+                if horizontal:
+                    i.setPos(2 * c.x() - i.pos().x(), i.pos().y())
+                    i.fx = not i.fx
+                else:
+                    i.setPos(i.pos().x(), 2 * c.y() - i.pos().y())
+                    i.fy = not i.fy
+                i.setRotation(_norm(-i.rotation()))
+                i.update()
+        self._change(sel, fn, tr("board.cmd.flip"))
+
+    def rotate_by(self, deg: float):
+        sel = self.selected()
+        if not sel:
+            return
+        c = self.sel_rect(sel).center()
+        a = math.radians(deg)
+        ca, sa = math.cos(a), math.sin(a)
+
+        def fn(its):
+            for i in its:
+                d = i.pos() - c
+                i.setPos(c.x() + d.x() * ca - d.y() * sa, c.y() + d.x() * sa + d.y() * ca)
+                i.setRotation(_norm(i.rotation() + deg))
+        self._change(sel, fn, tr("board.cmd.rotate"))
+
+    def rotate_reset(self):
+        sel = self.selected()
+        if sel:
+            self._change(sel, lambda its: [i.setRotation(0) for i in its], tr("board.cmd.rotate"))
+
+    def set_pos_size(self, item: BoardItem, center: QPointF | None = None, sc: float | None = None, rot: float | None = None):
+        """프로그램·점검용: 항목 하나의 위치·배율·회전을 바꾸고 실행 취소에 쌓는다."""
+        def fn(its):
+            i = its[0]
+            i.prepareGeometryChange()
+            if center is not None:
+                i.setPos(center)
+            if sc is not None:
+                i.sc = sc
+            if rot is not None:
+                i.setRotation(_norm(rot))
+            i.update()
+        self._change([item], fn, tr("board.cmd.move"))
+
+    # ================= 정렬 =================
+    def _ordered(self, items):
+        hs = sorted(i.dims()[1] for i in items)
+        band = max(1.0, hs[len(hs) // 2] * 0.5)
+        return sorted(items, key=lambda i: (math.floor(i.pos().y() / band), i.pos().x()))
+
+    def arrange_pack(self):
+        """선택 항목(없으면 전체)을 높이를 맞춰 줄 단위로 빈틈없이 채운다(회전은 0 으로)"""
+        its = self.targets()
+        if not its:
+            return
+        its = self._ordered(its)
+        org = self.sel_rect(its).topLeft()
+        hs = sorted(i.dims()[1] for i in its)
+        h0 = max(40.0, hs[len(hs) // 2])
+        lay = pack_layout([i.nat[0] / i.nat[1] for i in its], h0)
+
+        def fn(items):
+            for i, (x, y, w, h) in zip(items, lay):
+                i.prepareGeometryChange()
+                i.setRotation(0)
+                i.sc = h / i.nat[1]
+                i.setPos(org.x() + x + w / 2, org.y() + y + h / 2)
+        self._change(its, fn, tr("board.cmd.arrange"))
+        self._fit_after_arrange()
+
+    def arrange_grid(self):
+        its = self.targets()
+        if not its:
+            return
+        its = self._ordered(its)
+        org = self.sel_rect(its).topLeft()
+        hs = sorted(max(i.dims()) for i in its)
+        cell = max(60.0, hs[len(hs) // 2])
+        cen, _cols = grid_layout(len(its), cell)
+
+        def fn(items):
+            for i, (cx, cy) in zip(items, cen):
+                i.prepareGeometryChange()
+                i.setRotation(0)
+                i.sc = cell / max(i.nat)
+                i.setPos(org.x() + cx, org.y() + cy)
+        self._change(its, fn, tr("board.cmd.arrange"))
+        self._fit_after_arrange()
+
+    def _fit_after_arrange(self):
+        self.view.viewport().update()
+
+    def same_height(self):
+        its = self.targets()
+        if len(its) < 2:
+            return
+        hs = sorted(i.dims()[1] for i in its)
+        t = hs[len(hs) // 2]
+
+        def fn(items):
+            for i in items:
+                i.prepareGeometryChange()
+                i.sc = t / i.nat[1]
+        self._change(its, fn, tr("board.cmd.arrange"))
+
+    def same_width(self):
+        its = self.targets()
+        if len(its) < 2:
+            return
+        ws = sorted(i.dims()[0] for i in its)
+        t = ws[len(ws) // 2]
+
+        def fn(items):
+            for i in items:
+                i.prepareGeometryChange()
+                i.sc = t / i.nat[0]
+        self._change(its, fn, tr("board.cmd.arrange"))
+
+    # ================= 캔버스 보기 =================
+    def fit_all(self):
+        its = self.items()
+        self.view.fit_rect(self.sel_rect(its) if its else QRectF())
+
+    def fit_selection(self):
+        sel = self.selected()
+        if sel:
+            self.view.fit_rect(self.sel_rect(sel))
+
+    def actual_size(self):
+        """100%: 선택 항목(없으면 지금 가운데)을 원본 크기(1픽셀=1화면 픽셀)로"""
+        sel = self.selected()
+        c = self.sel_rect(sel).center() if sel else self.view.center_scene()
+        dpr = self.devicePixelRatioF()
+        z = 1.0 / dpr
+        if len(sel) == 1:
+            z = 1.0 / (sel[0].sc * dpr)
+        self.view.resetTransform()
+        self.view.scale(z, z)
+        self.view.centerOn(c)
+        self._view_changed()
+
+    def zoom_by(self, f: float):
+        self.view.set_zoom(self.view.zoom * f)
+
+    def set_bg(self, name: str):
+        if name not in BG_COLORS:
+            name = "dark"
+        self.bg = name
+        self.view.setBackgroundBrush(QBrush(QColor(BG_COLORS[name])))
+        i = BG_ORDER.index(name)
+        if self.combo_bg.currentIndex() != i:
+            self.combo_bg.blockSignals(True)
+            self.combo_bg.setCurrentIndex(i)
+            self.combo_bg.blockSignals(False)
+        if self.cfg is not None:
+            self.cfg.setValue("board_bg", name)
+        self.view.viewport().update()
+        self.changed.emit()
+
+    def _opacity_moved(self, v: int):
+        self.lbl_op_val.setText(f"{v}%")
+        self.opacityChanged.emit(v)
+
+    def set_opacity_slider(self, pct: int):
+        pct = max(OPACITY_MIN, min(OPACITY_MAX, int(pct)))
+        self.slider_op.blockSignals(True)
+        self.slider_op.setValue(pct)
+        self.slider_op.blockSignals(False)
+        self.lbl_op_val.setText(f"{pct}%")
+
+    # ================= 뷰어 연동 =================
+    def item_entry(self, item: BoardItem) -> Entry | None:
+        """뷰어·비교로 넘길 Entry(메모리 이미지는 캐시 폴더에 PNG 로 풀어서)"""
+        if item.src.mem is not None:
+            d = decoders.cache_dir() / "board_tmp"
+            d.mkdir(parents=True, exist_ok=True)
+            f = d / f"{item.src.key.split(':', 1)[-1]}.png"
+            if not f.exists():
+                item.src.mem.save(str(f), "PNG")
+            return Entry(f, "image")
+        if item.missing or item.src.path is None:
+            return None
+        p = item.src.path
+        if getattr(item, "kind", "image") == "seq":
+            seq = detect_sequence(p)
+            if seq:
+                return Entry(seq.path_for(seq.first), "seq", seq, seq.start_index_of(p))
+        return Entry(p, classify(p) if classify(p) != "unknown" else "video")
+
+    def open_in_viewer(self, item: BoardItem):
+        e = self.item_entry(item)
+        if e is None:
+            self.say(tr("say.board_nofile", name=item.name))
+            return
+        self.openRequested.emit(e)
+
+    def open_selected(self):
+        sel = self.selected()
+        if sel:
+            self.open_in_viewer(sel[-1])
+
+    def send_compare(self):
+        sel = self.selected()
+        es = [self.item_entry(i) for i in sel]
+        es = [e for e in es if e is not None]
+        if 2 <= len(es) <= 4:
+            self.compareRequested.emit(es)
+        else:
+            self.say(tr("say.board_compare_n"))
+
+    def relink(self, item: BoardItem | None = None):
+        if item is None:
+            sel = [i for i in self.selected() if i.missing or i.src.path is None or not i.src.path.exists()]
+            item = sel[0] if sel else None
+        if item is None:
+            self.say(tr("say.board_relink_none"))
+            return
+        f, _ = QFileDialog.getOpenFileName(self, tr("board.dlg.relink"), self._dir())
+        if f:
+            self.relink_to(item, Path(f))
+
+    def relink_to(self, item: BoardItem, path: Path):
+        k = classify(path)
+        if k not in ("image", "video"):
+            return
+        old = (item.src, item.missing, item.saved_path, item.nat, item.nat_known, item.sc, getattr(item, "kind", "image"), item.name)
+        h = item.dims()[1]
+
+        def do():
+            Board._bad.discard(item.src.key)
+            item.src = file_src(path, "video" if k == "video" else "image")
+            item.kind = k
+            item.name = disp(path.name)
+            item.missing = False
+            item.saved_path = None
+            nat = probe_size(path) if k != "video" else None
+            item.prepareGeometryChange()
+            item.nat, item.nat_known = nat or item.nat, nat is not None
+            item.sc = h / item.nat[1]
+            self.loader.request(item.src, 256)
+            item.update()
+            self._after_change()
+
+        def undo():
+            item.prepareGeometryChange()
+            (item.src, item.missing, item.saved_path, item.nat, item.nat_known, item.sc, item.kind, item.name) = old
+            item.update()
+            self._after_change()
+        self.undo.push(CallCmd(tr("board.cmd.relink"), do, undo))
+
+    def context_menu(self, gpos, item: BoardItem | None):
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        T = AC.tip
+
+        def add(text, fn, aid, enabled=True):
+            a = m.addAction(text, fn)
+            a.setToolTip(T(aid))
+            a.setEnabled(enabled)
+            return a
+        sel = self.selected()
+        add(AC.BY_ID["board_open_viewer"].name, self.open_selected, "board_open_viewer", bool(sel))
+        add(AC.BY_ID["board_compare"].name, self.send_compare, "board_compare", 2 <= len(sel) <= 4)
+        add(AC.BY_ID["board_relink"].name, lambda: self.relink(item), "board_relink",
+            item is not None and (item.missing or (item.src.path is not None and not item.src.path.exists())))
+        m.addSeparator()
+        for aid, fn in (("board_front", self.to_front), ("board_back", self.to_back), ("board_dup", self.duplicate),
+                        ("board_flip_h", lambda: self.flip(True)), ("board_flip_v", lambda: self.flip(False)),
+                        ("board_rot_cw", lambda: self.rotate_by(90)), ("board_delete", self.delete_selected)):
+            add(AC.BY_ID[aid].name, fn, aid, bool(sel))
+        m.addSeparator()
+        add(AC.BY_ID["board_paste"].name, self.paste, "board_paste")
+        self._menu_obj = m
+        m.exec(gpos)
+
+    # ================= 저장·불러오기 =================
+    def _ask_save(self) -> str:
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("board.ask.title"))
+        box.setText(tr("board.ask.text", name=self.title().rstrip(" *")))
+        s = box.addButton(tr("board.ask.save"), QMessageBox.AcceptRole)
+        d = box.addButton(tr("board.ask.discard"), QMessageBox.DestructiveRole)
+        box.addButton(tr("board.ask.cancel"), QMessageBox.RejectRole)
+        box.setDefaultButton(s)
+        box.exec()
+        b = box.clickedButton()
+        return "save" if b is s else "discard" if b is d else "cancel"
+
+    def confirm_discard(self) -> bool:
+        """저장 안 된 변경이 있으면 묻는다. 계속해도 되면 True"""
+        if not self.dirty:
+            return True
+        r = self.ask_save()
+        if r == "save":
+            return self.save()
+        return r == "discard"
+
+    def new_board(self) -> bool:
+        if not self.confirm_discard():
+            return False
+        self._clear()
+        self.path = None
+        self.undo.clear()
+        self.undo.setClean()
+        self.view.fit_rect(QRectF())
+        self.changed.emit()
+        return True
+
+    def _clear(self):
+        self._batches.clear()
+        self.scene.clear()
+        self._after_change()
+
+    def save(self) -> bool:
+        if self.path is None:
+            return self.save_as()
+        return self.save_to(self.path)
+
+    def save_as(self) -> bool:
+        f, _ = QFileDialog.getSaveFileName(self, tr("board.dlg.save"), self._dir(), f"{tr('board.filter')} (*{FILE_EXT})")
+        if not f:
+            return False
+        if not f.lower().endswith(FILE_EXT):
+            f += FILE_EXT
+        return self.save_to(Path(f))
+
+    def save_to(self, path: Path) -> bool:
+        path = Path(path)
+        assets = path.with_name(path.stem + "_assets")
+        rows = []
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            used = {i.asset for i in self.items() if i.asset}
+            for it in self.items():
+                d = {"kind": getattr(it, "kind", "image"), "x": it.pos().x(), "y": it.pos().y(), "scale": it.sc,
+                     "rot": it.rotation(), "fx": it.fx, "fy": it.fy, "z": it.zValue(), "nat": list(it.nat),
+                     "name": it.name}
+                if it.src.mem is not None or it.asset:
+                    if not it.asset:
+                        n = 1
+                        while f"{n:03d}.png" in used:
+                            n += 1
+                        it.asset = f"{n:03d}.png"
+                        used.add(it.asset)
+                    assets.mkdir(exist_ok=True)
+                    dst = assets / it.asset
+                    if it.src.mem is not None:
+                        it.src.mem.save(str(dst), "PNG")
+                    elif it.src.path is not None and it.src.path.exists() and it.src.path != dst:
+                        shutil.copy2(it.src.path, dst)
+                    if it.src.mem is None and it.src.path is not None and not it.missing:
+                        it.src.path = dst
+                    d["asset"] = f"{assets.name}/{it.asset}"
+                else:
+                    p = it.saved_path if (it.missing and it.saved_path) else str(it.src.path)
+                    d["path"] = p
+                    try:
+                        d["rel"] = os.path.relpath(p, path.parent)
+                    except ValueError:
+                        pass
+                rows.append(d)
+            c = self.view.center_scene()
+            data = {"format": "cmvboard", "version": 1, "bg": self.bg,
+                    "view": {"cx": c.x(), "cy": c.y(), "zoom": self.view.zoom}, "items": rows}
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as ex:
+            self.say(tr("say.board_save_fail", err=str(ex)))
+            return False
+        self.path = path
+        self.undo.setClean()
+        self._add_recent(path)
+        self.changed.emit()
+        self.say(tr("say.board_saved", path=disp(str(path))))
+        return True
+
+    def open_dialog(self):
+        f, _ = QFileDialog.getOpenFileName(self, tr("board.dlg.open"), self._dir(), f"{tr('board.filter')} (*{FILE_EXT})")
+        if f:
+            self.open_board(Path(f))
+
+    def open_board(self, path: Path) -> bool:
+        if not self.confirm_discard():
+            return False
+        return self.load_from(Path(path))
+
+    def load_from(self, path: Path) -> bool:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            rows = data.get("items", [])
+        except (OSError, ValueError, AttributeError):
+            self.say(tr("say.board_load_fail", name=disp(Path(path).name)))
+            return False
+        self._clear()
+        base = Path(path).parent
+        n_missing = 0
+        for d in rows:
+            try:
+                it = self._item_from(d, base)
+            except (KeyError, TypeError, ValueError):
+                continue
+            self.scene.addItem(it)
+            n_missing += 1 if it.missing else 0
+            if not it.missing:
+                self.loader.request(it.src, 256)
+        self.path = Path(path)
+        self.set_bg(str(data.get("bg", "dark")))
+        self.undo.clear()
+        self.undo.setClean()
+        v = data.get("view") or {}
+        try:
+            self.view.resetTransform()
+            z = max(ZOOM_MIN, min(ZOOM_MAX, float(v.get("zoom", 1.0))))
+            self.view.scale(z, z)
+            self.view.centerOn(float(v.get("cx", 0.0)), float(v.get("cy", 0.0)))
+        except (TypeError, ValueError):
+            self.fit_all()
+        self._add_recent(self.path)
+        self._after_change()
+        self.say(tr("say.board_loaded", name=disp(self.path.name), n=len(self.items())))
+        return True
+
+    def _item_from(self, d: dict, base: Path) -> BoardItem:
+        nat = (int(d["nat"][0]), int(d["nat"][1]))
+        kind = str(d.get("kind", "image"))
+        asset = d.get("asset")
+        found: Path | None = None
+        orig = None
+        if asset:
+            f = base / asset
+            if f.exists():
+                found = f
+        else:
+            orig = str(d.get("path") or "")
+            for cand in (orig, str((base / d["rel"]).resolve()) if d.get("rel") else ""):
+                if cand and Path(cand).exists():
+                    found = Path(cand)
+                    break
+        name = str(d.get("name") or (disp(Path(found or orig or asset or "?").name)))
+        src = file_src(found, "video" if kind == "video" else "image") if found else Src(f"missing:{uuid.uuid4().hex}", None, "image")
+        it = BoardItem(self, src, nat, name, known=True)
+        it.kind = kind
+        it.sc = float(d.get("scale", 1.0))
+        it.fx, it.fy = bool(d.get("fx")), bool(d.get("fy"))
+        it.setRotation(float(d.get("rot", 0.0)))
+        it.setPos(float(d["x"]), float(d["y"]))
+        it.setZValue(float(d.get("z", 0.0)))
+        if asset:
+            it.asset = Path(asset).name
+        if found is None:
+            it.missing = True
+            it.saved_path = orig or None
+            if asset:
+                it.saved_path = None
+        return it
+
+    # ---- 최근 보드 ----
+    def recent(self) -> list[str]:
+        if self.cfg is None:
+            return []
+        v = self.cfg.value("board_recent", [])
+        return [v] if isinstance(v, str) else list(v or [])
+
+    def _add_recent(self, path: Path):
+        if self.cfg is None:
+            return
+        r = [p for p in self.recent() if p != str(path)]
+        self.cfg.setValue("board_recent", ([str(path)] + r)[:RECENT_MAX])
+
+    def clear_recent(self):
+        if self.cfg is not None:
+            self.cfg.setValue("board_recent", [])
+
+    def shutdown(self):
+        self.loader.pool.clear()
+        self.loader.pool.waitForDone(2000)

@@ -439,6 +439,7 @@ class ThumbManager(QObject):
             t.join(3.0)
         self.pool.clear()
         self.pool.waitForDone(2000)
+        shutdown_grab()
 
 
 _shared: ThumbManager | None = None
@@ -449,6 +450,64 @@ def shared() -> ThumbManager:
     if _shared is None:
         _shared = ThumbManager()
     return _shared
+
+
+# ---------------- 원본 해상도 한 장 뽑기(보드용) ----------------
+_grab_lock = threading.Lock()
+_grab_mpv = None
+_grab_ev = threading.Event()
+
+
+def grab_frame(path: Path, kind: str = "image", max_side: int = 4096) -> QImage | None:
+    """mpv 헤드리스 인스턴스(보드 전용 1개, 호출은 직렬화)로 원본 해상도 한 장을 뽑는다.
+    영상은 10% 지점, 그 밖(EXR·시퀀스 프레임 등)은 첫 장. 긴 변이 max_side 를 넘으면 줄인다. 실패하면 None."""
+    global _grab_mpv
+    import locale
+
+    with _grab_lock:
+        try:
+            locale.setlocale(locale.LC_NUMERIC, "C")
+            if _grab_mpv is None:
+                import mpv
+
+                _grab_mpv = mpv.MPV(vo="null", ao="null", pause="yes", terminal="no", hwdec="no", keep_open="yes",
+                                    image_display_duration="inf", hr_seek="yes", aid="no", sid="no",
+                                    demuxer_max_bytes="64MiB", demuxer_max_back_bytes="1MiB")
+                _grab_mpv.event_callback("playback-restart")(lambda e: _grab_ev.set())
+                _grab_mpv.event_callback("end-file")(lambda e: _grab_ev.set())
+            m, ev = _grab_mpv, _grab_ev
+            ev.clear()
+            m.loadfile(str(path), start="10%" if kind == "video" else "0")
+            end = time.time() + MPV_TIMEOUT
+            ok = False
+            while time.time() < end:
+                if ev.wait(0.1):
+                    try:
+                        if str(m.path or "") == str(path):
+                            ok = True
+                            break
+                    except Exception:  # noqa: BLE001
+                        pass
+                    ev.clear()
+            if not ok:
+                return None
+            r = m.command("screenshot-raw", "video")
+            w, h, stride = int(r["w"]), int(r["h"]), int(r["stride"])
+            img = QImage(bytes(r["data"]), w, h, stride, QImage.Format_RGB32).copy()
+            return _fit(img, max_side)
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def shutdown_grab():
+    global _grab_mpv
+    with _grab_lock:
+        if _grab_mpv is not None:
+            try:
+                _grab_mpv.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+            _grab_mpv = None
 
 
 def encode_png(img: QImage) -> bytes:
