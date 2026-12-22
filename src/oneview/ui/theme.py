@@ -86,6 +86,17 @@ QLineEdit {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; pa
 QLineEdit:focus {{ border-color: {ACCENT}; }}
 #browser {{ background: {BG0}; }}
 #browser QListView {{ background: {BG0}; border: none; outline: none; }}
+#sidebar {{ background: {BG1}; border-right: 1px solid {LINE}; }}
+#sidebar[hot="true"] {{ border: 1px solid {ACCENT}; }}
+#browser QListWidget#sblist {{ background: {BG1}; border: none; outline: none; }}
+#browser QListWidget#sblist::item {{ padding: 2px 6px; margin: 0 6px; border-radius: 4px; }}
+#browser QListWidget#sblist::item:hover {{ background: {BG2}; }}
+#browser QListWidget#sblist::item:selected {{ background: {BG3}; color: {ACCENT}; }}
+#browser QListWidget#sblist::item:disabled {{ color: {FG_OFF}; }}
+#browser QTreeView#sbtree {{ background: {BG1}; border: none; outline: none; border-top: 1px solid {LINE}; }}
+#browser QTreeView#sbtree::item {{ padding: 2px 0; }}
+#browser QTreeView#sbtree::item:hover {{ background: {BG2}; }}
+#browser QTreeView#sbtree::item:selected {{ background: {BG3}; color: {ACCENT}; }}
 #brtray {{ background: {BG1}; border-top: 1px solid {LINE}; }}
 #brcount {{ color: {FG_DIM}; font-size: 11px; }}
 #brempty {{ color: {FG_DIM}; font-size: 13px; background: transparent; }}

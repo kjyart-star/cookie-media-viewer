@@ -266,6 +266,11 @@ win.set_panel(True)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import paneltests  # noqa: E402
 
+import sidebartests  # noqa: E402
+
+sidebartests.run({"win": win, "check": check, "pump": pump, "wait": wait, "OUT": OUT, "MEDIA": MEDIA, "shot": shot,
+                  "plain": lambda t: __import__("re").sub(r"<[^>]+>", "", t or "").strip()})
+win.show_viewer(); pump(200)
 paneltests.run({"win": win, "check": check, "pump": pump, "wait": wait, "OUT": OUT, "MEDIA": MEDIA, "plain": lambda t: __import__("re").sub(r"<[^>]+>", "", t or "").strip()})
 win.open_paths([str(A)], 0); ready([0])
 

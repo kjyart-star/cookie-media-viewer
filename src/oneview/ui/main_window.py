@@ -273,6 +273,7 @@ class MainWindow(QMainWindow):
         self.act_remaining, self.act_slot_frame, self.act_osd = q["remaining"], q["slot_frame"], q["osd"]
         self.act_autonext, self.act_plrepeat, self.act_deint = q["autonext"], q["playlist_repeat"], q["deinterlace"]
         self.act_panel_thumbs = q["panel_thumbs"]
+        self.act_sidebar = q["sidebar_toggle"]
         self.pv_acts = {m: q[f"panel_view_{m}"] for m in ("list", "small", "large")}
         self.act_link = q["link_play"]
         self.aspect_acts = {k: q[v] for k, v in ASPECT_IDS.items()}
@@ -299,6 +300,7 @@ class MainWindow(QMainWindow):
         self.act_plrepeat.setChecked(self.controls.loop_mode == 2)
         self.act_deint.setChecked(self.deinterlace)
         self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
+        self.act_sidebar.setChecked(self.browser.sidebar_on)
         self.pv_acts[self.panel.br.mode].setChecked(True)
         self.act_link.setChecked(self.sync.linked)
         self.aspect_acts[c.aspect_name()].setChecked(True)
@@ -389,6 +391,7 @@ class MainWindow(QMainWindow):
         self.panel.br.viewModeChanged.connect(self._panel_mode_changed)
         b = self.browser
         b.openRequested.connect(self.open_from_browser)
+        b.sidebarToggled.connect(lambda on: self.act_sidebar.setChecked(on))
         b.compareRequested.connect(self.send_compare)
         b.viewerRequested.connect(self.show_viewer)
         b.slotDropped.connect(self.load_into_slot)
@@ -1406,6 +1409,15 @@ class MainWindow(QMainWindow):
         self.controls.b_panel.setChecked(bool(on))
         self.controls.b_panel.blockSignals(False)
 
+    @property
+    def sidebar_want(self) -> bool:
+        return self.browser.sidebar_on
+
+    def set_sidebar(self, on: bool):
+        """썸네일 화면 왼쪽 폴더 사이드바 보이기/숨기기(화면 전환과 무관하게 기억)"""
+        self.browser.set_sidebar(bool(on))
+        self.act_sidebar.setChecked(self.browser.sidebar_on)
+
     def toggle_fullscreen(self):
         if self.isFullScreen():
             self.showNormal()
@@ -1530,7 +1542,7 @@ class MainWindow(QMainWindow):
         e.accept()
         self._status()
 
-    BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "ontop",
+    BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "sidebar_toggle", "ontop",
                     "mode_viewer", "mode_browser", "mode_board"}
     BOARD_KEYS = {"browser_toggle", "exit_fullscreen", "ontop", "mode_viewer", "mode_browser", "mode_board"}
 

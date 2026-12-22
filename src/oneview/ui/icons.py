@@ -94,6 +94,37 @@ def _browser(p):
             p.drawRoundedRect(QRectF(x, y, 5.5, 5.5), 1, 1)
 
 
+def _folder(p):
+    p.setBrush(Qt.NoBrush)
+    path = QPainterPath()
+    path.moveTo(2, 4.5)
+    path.lineTo(7, 4.5)
+    path.lineTo(8.5, 6.5)
+    path.lineTo(16, 6.5)
+    path.lineTo(16, 14.5)
+    path.lineTo(2, 14.5)
+    path.closeSubpath()
+    p.drawPath(path)
+
+
+def _drive(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(2, 6, 14, 7), 1.5, 1.5)
+    p.drawPoint(QPointF(13, 9.5))
+    p.drawLine(QPointF(4.5, 9.5), QPointF(9, 9.5))
+
+
+def _cloud(p):
+    p.setBrush(Qt.NoBrush)
+    path = QPainterPath()
+    path.moveTo(5, 13.5)
+    path.arcTo(QRectF(1.5, 8, 6, 5.5), 270, -180)
+    path.arcTo(QRectF(4, 3.5, 7.5, 7.5), 180, -150)
+    path.arcTo(QRectF(8.5, 6, 7, 7.5), 90, -180)
+    path.closeSubpath()
+    p.drawPath(path)
+
+
 def _vm_list(p):
     for y in (4, 9, 14):
         p.drawLine(QPointF(3, y), QPointF(15, y))
@@ -166,7 +197,7 @@ _DRAW = {
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
     "loop_all": lambda p: _loop(p, "A"), "volume": _volume, "mute": _mute,
-    "vm_list": _vm_list, "vm_small": _vm_small, "vm_large": _vm_large, "star": _star,
+    "vm_list": _vm_list, "vm_small": _vm_small, "vm_large": _vm_large, "star": _star, "folder": _folder, "drive": _drive, "cloud": _cloud,
     "fullscreen": _fullscreen, "panel": _panel, "browser": _browser, "swap": _swap, "link": _link, "color": _color,
     "single": _l_single, "side": _l_side, "stack": _l_stack, "quad": _l_quad, "wipe": _l_wipe,
     "diff": _l_diff, "overlay": _l_overlay,

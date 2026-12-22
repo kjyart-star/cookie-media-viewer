@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractListModel, QDir, QItemSelectionModel as SM, QModelIndex, QStandardPaths, QMimeData, QObject, QPoint, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool,
+    QAbstractListModel, QItemSelectionModel as SM, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool,
     QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
@@ -27,17 +27,19 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QSlider,
-    QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
+    QSplitter, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..media import Sequence, classify, disp, group_sequences, natural_key
 from . import actions as AC
-from . import theme, thumbs
+from . import places, theme, thumbs
 from .icons import icon
 from .entries import Entry, seq_label
 from .i18n import tr
+from .sidebar import Sidebar
 
 ITEMS_MIME = "application/x-oneview-items"
+FOLDERS_MIME = places.FOLDERS_MIME
 SORTS = ("name", "mtime", "size", "kind")
 KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "audio": 4}
 PAD = 10
@@ -46,7 +48,6 @@ BATCH = 300
 LIST_ROW, LIST_COL = 26, 190             # 패널 목록 보기: 줄 높이, 한 열의 최소 폭(넓히면 여러 열)
 VIEW_MODES = ("list", "small", "large")
 VIEW_THUMB = {"small": 64, "large": 128}  # 패널 격자 보기의 썸네일 크기
-RECENT_DIRS_MAX = 10
 
 
 # ================= 항목 =================
@@ -183,7 +184,7 @@ class GridModel(QAbstractListModel):
 
     def flags(self, index):
         f = Qt.ItemIsEnabled | Qt.ItemIsSelectable
-        if index.isValid() and self.items[index.row()].kind != "folder":
+        if index.isValid():
             f |= Qt.ItemIsDragEnabled
         return f
 
@@ -205,13 +206,19 @@ class GridModel(QAbstractListModel):
         return None
 
     def mimeTypes(self):
-        return [ITEMS_MIME, "text/uri-list"]
+        return [ITEMS_MIME, FOLDERS_MIME, "text/uri-list"]
 
     def mimeData(self, indexes):
-        its = [self.items[i.row()] for i in indexes if i.isValid() and self.items[i.row()].kind != "folder"]
+        """파일·시퀀스는 ITEMS_MIME(+주소), 폴더는 FOLDERS_MIME(사이드바에 놓으면 즐겨찾기). 한쪽이 비면 그 형식은 넣지 않는다."""
+        sel = [self.items[i.row()] for i in indexes if i.isValid()]
+        its = [i for i in sel if i.kind != "folder"]
+        dirs = [i for i in sel if i.kind == "folder"]
         md = QMimeData()
-        md.setData(ITEMS_MIME, json.dumps([{"path": str(i.path), "kind": i.kind, "seq": bool(i.seq)} for i in its]).encode())
-        md.setUrls([QUrl.fromLocalFile(str(i.path)) for i in its])
+        if its:
+            md.setData(ITEMS_MIME, json.dumps([{"path": str(i.path), "kind": i.kind, "seq": bool(i.seq)} for i in its]).encode())
+            md.setUrls([QUrl.fromLocalFile(str(i.path)) for i in its])
+        if dirs:
+            md.setData(FOLDERS_MIME, json.dumps([str(i.path) for i in dirs]).encode())
         return md
 
 
@@ -636,7 +643,7 @@ class Crumbs(QWidget):
             last = i == len(self.parts) - 1
             b = _tb(self._label(p), obj="crumb_last" if last else "crumb")
             b.clicked.connect(lambda _c=False, p=p: self.navigate.emit(p))
-            b.setToolTip(disp(p))
+            b.setToolTip(tr("br.crumb_go", p=disp(p)))
             self.h.addWidget(b)
             if not last:
                 s = QLabel("›")
@@ -655,6 +662,7 @@ class Browser(QWidget):
     slotOpenRequested = Signal(int, list)  # (슬롯 0~3, [Entry]) — 패널 우클릭 「슬롯 N 에 열기」
     slotDropped = Signal(int, list)      # (슬롯 0~3, [Entry])
     folderChanged = Signal(object)
+    sidebarToggled = Signal(bool)        # 사이드바를 접거나 폈다(메뉴 체크·단추 동기)
 
     def __init__(self, parent=None, compact: bool = False):
         """compact=True 는 뷰어 왼쪽 파일 패널용 축소판: 같은 모델·나열·썸네일·시퀀스 묶기를 쓰고,
@@ -685,6 +693,10 @@ class Browser(QWidget):
         for b in (self.b_back, self.b_fwd, self.b_up):
             b.setFixedSize(28, 26)
         self.crumbs = Crumbs()
+        self.b_sidebar = _tb(obj="navbtn")
+        self.b_sidebar.setIcon(icon("panel"))
+        self.b_sidebar.setCheckable(True)
+        self.b_sidebar.setFixedSize(28, 26)
         self.b_compare = _tb()
         self.b_board = _tb()
         self.b_viewer = _tb()
@@ -698,6 +710,9 @@ class Browser(QWidget):
         top = QHBoxLayout()
         top.setContentsMargins(10, 8, 10, 2)
         top.setSpacing(2)
+        if not compact:
+            top.addWidget(self.b_sidebar)
+            top.addSpacing(6)
         for w in (self.b_back, self.b_fwd, self.b_up):
             top.addWidget(w)
         top.addSpacing(8)
@@ -783,11 +798,31 @@ class Browser(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
+        self.sidebar_w = 220
         if not compact:
-            v.addLayout(top)
-            v.addLayout(bar)
-            v.addWidget(self.view, 1)
-            v.addWidget(self.tray)
+            right = QWidget()
+            rv = QVBoxLayout(right)
+            rv.setContentsMargins(0, 0, 0, 0)
+            rv.setSpacing(0)
+            rv.addLayout(top)
+            rv.addLayout(bar)
+            rv.addWidget(self.view, 1)
+            rv.addWidget(self.tray)
+            self.sidebar = Sidebar()
+            self.sidebar.navigateRequested.connect(self._sidebar_go)
+            self.split = QSplitter(Qt.Horizontal)
+            self.split.setChildrenCollapsible(True)
+            self.split.setHandleWidth(1)
+            self.split.addWidget(self.sidebar)
+            self.split.addWidget(right)
+            self.split.setCollapsible(1, False)
+            self.split.setStretchFactor(0, 0)
+            self.split.setStretchFactor(1, 1)
+            self.split.setSizes([self.sidebar_w, 1000])
+            self.split.splitterMoved.connect(self._sidebar_moved)
+            self.b_sidebar.setChecked(True)
+            self.b_sidebar.clicked.connect(lambda _c=False: self.set_sidebar(self.b_sidebar.isChecked()))
+            v.addWidget(self.split, 1)
         else:
             self._build_compact(v)
 
@@ -856,6 +891,48 @@ class Browser(QWidget):
         v.addWidget(self.lbl_count)
         self.view.clicked.connect(self._clicked)
 
+    # ---------- 폴더 사이드바(썸네일 화면 전용) ----------
+    @property
+    def sidebar_on(self) -> bool:
+        return not self.compact and not self.sidebar.isHidden()
+
+    def set_sidebar(self, on: bool, save: bool = True):
+        """사이드바 보이기/숨기기. 숨기면 마지막 폭을 기억해 다시 폈을 때 그 폭으로 돌아온다."""
+        if self.compact:
+            return
+        on = bool(on)
+        if not on and not self.sidebar.isHidden():
+            self.sidebar_w = max(self.sidebar_w, self.split.sizes()[0]) if self.split.sizes()[0] > 60 else self.sidebar_w
+        self.sidebar.setVisible(on)
+        if on:
+            total = max(self.split.width(), 600)
+            self.split.setSizes([self.sidebar_w, max(100, total - self.sidebar_w)])
+            if self.folder is not None:
+                self.sidebar.set_current(self.folder)
+        self.b_sidebar.blockSignals(True)
+        self.b_sidebar.setChecked(on)
+        self.b_sidebar.blockSignals(False)
+        if self.cfg is not None and save:
+            self.cfg.setValue("sb_on", on)
+            self.cfg.setValue("sb_width", self.sidebar_w)
+        self.sidebarToggled.emit(on)
+
+    def _sidebar_moved(self, _pos, _index):
+        """손잡이를 끌어 폭을 바꾼다. 끝까지 끌면 접힌 것으로 본다(손잡이가 사라지므로 단추·F7 로 다시 편다)."""
+        w = self.split.sizes()[0]
+        if w < 90:
+            self.set_sidebar(False)
+        elif w != self.sidebar_w:
+            self.sidebar_w = w
+            if self.cfg is not None:
+                self.cfg.setValue("sb_width", w)
+
+    def _sidebar_go(self, p):
+        p = Path(p)
+        if p != self.folder or self._loading:
+            self.navigate(p)
+        self.view.setFocus()
+
     # ---------- 패널: 보기 방식·즐겨찾기·클릭 열기 ----------
     def set_view_mode(self, mode: str, save: bool = True):
         """목록(이름만, 폭에 맞춰 여러 열) / 작은 썸네일 격자 / 큰 썸네일 격자"""
@@ -883,62 +960,30 @@ class Browser(QWidget):
         if it.kind != "folder" and it.entry is not None and it.kind != "audio":
             self.openRequested.emit(it.entry)
 
-    def _list_cfg(self, key: str) -> list[str]:
-        if self.cfg is None:
-            return []
-        v = self.cfg.value(key, [])
-        return [v] if isinstance(v, str) else [str(x) for x in (v or [])]
-
     def favorites(self) -> list[str]:
-        return self._list_cfg("pn_favs")
+        return places.favorites(self.cfg)
 
     def add_favorite(self, path=None):
-        p = str(path if path is not None else self.folder or "")
-        if not p or self.cfg is None:
-            return
-        fav = [x for x in self.favorites() if x != p] + [p]
-        self.cfg.setValue("pn_favs", fav)
+        places.add_favorite(self.cfg, path if path is not None else self.folder)
 
     def remove_favorite(self, path):
-        if self.cfg is not None:
-            self.cfg.setValue("pn_favs", [x for x in self.favorites() if x != str(path)])
+        places.remove_favorite(self.cfg, path)
 
     def recent_dirs(self) -> list[str]:
-        return self._list_cfg("pn_recent_dirs")
+        return places.recent_dirs(self.cfg)
 
     def _note_dir(self, folder: Path):
-        if self.cfg is None or not self.compact:
-            return
-        r = [x for x in self.recent_dirs() if x != str(folder)]
-        self.cfg.setValue("pn_recent_dirs", ([str(folder)] + r)[:RECENT_DIRS_MAX])
+        places.note_dir(self.cfg, folder)
 
     @staticmethod
     def places() -> list[tuple[str, Path]]:
-        """바로가기: 홈·데스크탑·문서·다운로드·동영상·사진 + 연결된 볼륨(/Volumes/*, 윈도우는 드라이브)"""
-        out = []
-        SP = QStandardPaths
-        for key, loc in (("home", SP.HomeLocation), ("desktop", SP.DesktopLocation),
-                         ("documents", SP.DocumentsLocation), ("downloads", SP.DownloadLocation),
-                         ("movies", SP.MoviesLocation), ("pictures", SP.PicturesLocation)):
-            d = SP.writableLocation(loc)
-            if d and Path(d).is_dir() and all(Path(d) != q for _n, q in out):
-                out.append((tr(f"fav.{key}"), Path(d)))
-        return out
+        """바로가기: 홈·문서·데스크탑·응용 프로그램·다운로드·동영상·사진 중 있는 것(places.standard_places)"""
+        return [(n, p) for _k, n, p in places.standard_places()]
 
     @staticmethod
     def volumes() -> list[tuple[str, Path]]:
-        out = []
-        if sys.platform == "darwin":
-            try:
-                for d in sorted(Path("/Volumes").iterdir()):
-                    if d.is_dir():
-                        out.append((disp(d.name), d))
-            except OSError:
-                pass
-        elif sys.platform.startswith("win"):
-            for fi in QDir.drives():
-                out.append((fi.absoluteFilePath(), Path(fi.absoluteFilePath())))
-        return out
+        """연결된 볼륨(/Volumes/*, 윈도우는 드라이브)"""
+        return places.volumes()
 
     def show_fav_menu(self):
         m = self.build_fav_menu()
@@ -1015,6 +1060,9 @@ class Browser(QWidget):
             for m, b in self.vm_btns.items():
                 b.setToolTip(T(f"panel_view_{m}"))
             self.crumbs.setToolTip(T("panel_head") + (f"<div>{disp(self.folder)}</div>" if self.folder else ""))
+        if not self.compact:
+            self.b_sidebar.setToolTip(T("sidebar_toggle"))
+            self.sidebar.retranslate()
         self.b_back.setToolTip(T("browser_back"))
         self.b_fwd.setToolTip(T("browser_forward"))
         self.b_up.setToolTip(T("browser_up"))
@@ -1091,6 +1139,9 @@ class Browser(QWidget):
         self.chk_names.blockSignals(False)
         self.delegate.show_names = self.chk_names.isChecked()
         self.delegate.thumb = self.slider.value()
+        self.sidebar_w = max(140, min(480, as_int(cfg.value("sb_width"), 220)))
+        self.sidebar.load(cfg)
+        self.set_sidebar(as_bool(cfg.value("sb_on"), True), save=False)
         self.retranslate()
         self._apply_cell()
 
@@ -1104,6 +1155,9 @@ class Browser(QWidget):
         cfg.setValue("br_desc", self.sort_desc)
         cfg.setValue("br_size", self.slider.value())
         cfg.setValue("br_names", self.chk_names.isChecked())
+        cfg.setValue("sb_on", self.sidebar_on)
+        cfg.setValue("sb_width", self.sidebar_w)
+        self.sidebar.save(cfg)
 
     # ---------- 이동 ----------
     def navigate(self, folder, select=None, push: bool = True):
@@ -1133,6 +1187,8 @@ class Browser(QWidget):
         self._scan = sc
         self.pool.start(sc)
         self.folderChanged.emit(folder)
+        if not self.compact:
+            self.sidebar.set_current(folder)
         self._update_state()
 
     def reload(self):
@@ -1348,10 +1404,10 @@ class Browser(QWidget):
             sm.setEnabled(bool(files))
             for n in range(4):
                 sm.addAction(tr("slot.n", n=n + 1), lambda n=n: self.slotOpenRequested.emit(n, files)).setToolTip(T("panel_slot_open"))
-            folders = [i for i in sel if i.kind == "folder"]
-            a = m.addAction(tr("fav.add_item"), lambda: [self.add_favorite(i.path) for i in folders])
-            a.setToolTip(T("panel_add_fav"))
-            a.setEnabled(bool(folders))
+        folders = [i for i in sel if i.kind == "folder"]
+        a = m.addAction(tr("fav.add_item"), lambda: [self.add_favorite(i.path) for i in folders])
+        a.setToolTip(T("panel_add_fav"))
+        a.setEnabled(bool(folders))
         m.addSeparator()
         a = m.addAction(tr("br.menu.reveal_mac" if sys.platform == "darwin" else "br.menu.reveal_win"), lambda: reveal(sel[0].path))
         a.setToolTip(T("browser_reveal"))
