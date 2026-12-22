@@ -151,6 +151,37 @@ class Player:
     def set_mute(self, on: bool):
         self.m.mute = bool(on)
 
+    def set_volume(self, v: float):
+        self.m.volume = max(0.0, min(130.0, float(v)))
+
+    def set_direction(self, d: int):
+        """+1 정방향, -1 역방향(mpv play-direction). 시퀀스는 sync 가 직접 탐색하므로 건드리지 않는다."""
+        if isinstance(self.source, Sequence):
+            return
+        try:
+            self.m.play_direction = "backward" if d < 0 else "forward"
+        except Exception:
+            pass
+
+    # ---- 오디오·자막 트랙 ----
+    def tracks(self, kind: str) -> list[dict]:
+        """kind: 'audio' | 'sub'. [{id, title, lang, selected}]"""
+        try:
+            tl = self.m.track_list or []
+        except Exception:
+            return []
+        return [{"id": t.get("id"), "title": t.get("title") or "", "lang": t.get("lang") or "",
+                 "selected": bool(t.get("selected")), "external": bool(t.get("external"))}
+                for t in tl if t.get("type") == kind]
+
+    def select_track(self, kind: str, tid):
+        """tid=None 이면 끔"""
+        prop = "aid" if kind == "audio" else "sid"
+        self.m[prop] = tid if tid is not None else "no"
+
+    def add_subtitle(self, path) -> None:
+        self.m.command("sub-add", str(path), "select")
+
     # ---- 속성 ----
     @property
     def has_media(self) -> bool:

@@ -9,7 +9,7 @@ import OpenGL
 OpenGL.ERROR_CHECKING = False
 OpenGL.ERROR_LOGGING = False
 from OpenGL import GL  # noqa: E402
-from PySide6.QtCore import QPointF, Qt, Signal  # noqa: E402
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal  # noqa: E402
 from PySide6.QtGui import QOpenGLContext  # noqa: E402
 from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: E402
 
@@ -140,6 +140,8 @@ class Canvas(QOpenGLWidget):
     slotsChanged = Signal()
     doubleClicked = Signal()
     pixelHovered = Signal(object)  # pixel_at() 결과 dict 또는 None
+    activeSlotChanged = Signal(int)  # 선택(보이는) 슬롯이 바뀜
+    slotPressed = Signal(int)        # 왼쪽 버튼으로 슬롯 위를 눌렀음(선택 슬롯 지정용)
     _frame = Signal()
 
     def __init__(self, parent=None):
@@ -170,6 +172,7 @@ class Canvas(QOpenGLWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAcceptDrops(False)  # 끌어다 놓기는 메인 창이 받는다
+        self.setContextMenuPolicy(Qt.CustomContextMenu)
 
     # ================= GL 초기화 =================
     def initializeGL(self):
@@ -314,13 +317,16 @@ class Canvas(QOpenGLWidget):
         return self._active
 
     def set_active_slot(self, i: int):
-        self._active = max(0, min(MAX_SLOTS - 1, i))
+        i = max(0, min(MAX_SLOTS - 1, i))
+        changed = i != self._active
+        self._active = i
         self.update()
+        if changed:
+            self.activeSlotChanged.emit(i)
 
     def toggle_ab(self):
         """겹치기: 슬롯 0 과 1 중 화면에 보이는 쪽을 전환"""
-        self._active = 1 if self._active == 0 else 0
-        self.update()
+        self.set_active_slot(1 if self._active == 0 else 0)
 
     def set_wipe(self, pos: float | None = None, vertical: bool | None = None):
         """와이프 분할선 위치(0~1)·방향(vertical=True 면 세로선, 좌우로 나뉨)"""
@@ -329,6 +335,32 @@ class Canvas(QOpenGLWidget):
         if vertical is not None:
             self._wipe_vertical = vertical
         self.update()
+
+    @property
+    def wipe_pos(self) -> float:
+        return self._wipe
+
+    @property
+    def wipe_vertical(self) -> bool:
+        return self._wipe_vertical
+
+    def cell_rects(self) -> list[tuple[int, int, QRectF]]:
+        """[(슬롯, 두 번째 슬롯 또는 -1, 위젯 좌표 사각형)] — 슬롯 라벨·테두리용"""
+        d = self._dpr()
+        return [(a, b, QRectF(x / d, y / d, w / d, h / d)) for a, b, (x, y, w, h) in self._cells()]
+
+    def slot_at(self, pos: QPointF) -> int | None:
+        """위젯 좌표 아래의 슬롯. 와이프는 분할선 기준으로 0/1, 차이는 0."""
+        hit = self._hit(QPointF(pos.x() * self._dpr(), pos.y() * self._dpr()))
+        if not hit:
+            return None
+        if self._layout == "wipe":
+            v = pos.x() / max(1, self.width()) if self._wipe_vertical else pos.y() / max(1, self.height())
+            return 0 if v < self._wipe else 1
+        return hit[0]
+
+    def focusNextPrevChild(self, _next):
+        return False  # Tab 은 겹치기 A/B 전환용 단축키로 쓴다
 
     def toggle_wipe_orientation(self):
         self.set_wipe(vertical=not self._wipe_vertical)
@@ -682,6 +714,9 @@ class Canvas(QOpenGLWidget):
         if e.button() != Qt.LeftButton:
             return
         self._last = e.position()
+        sl = self.slot_at(e.position())
+        if sl is not None:
+            self.slotPressed.emit(sl)
         if self._wipe_hit(e.position()):
             self._drag = ("wipe",)
             return

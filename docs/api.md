@@ -5,7 +5,7 @@
 
 ## Canvas (`oneview.canvas.Canvas`, QOpenGLWidget)
 
-신호: `viewChanged()` · `layoutChanged(str)` · `slotsChanged()` · `doubleClicked()` · `pixelHovered(dict|None)`
+신호: `viewChanged()` · `layoutChanged(str)` · `slotsChanged()` · `doubleClicked()` · `pixelHovered(dict|None)` · `activeSlotChanged(int)` · `slotPressed(int)`(왼쪽 클릭한 슬롯)
 
 | 시그니처 | 설명 |
 |---|---|
@@ -29,6 +29,7 @@
 | `channel` / `set_channel(name)` / `cycle_channel()` | `rgb r g b a luma` (`CHANNEL_NAMES` 한글) |
 | `exposure` / `set_exposure(stops)` / `gamma` / `set_gamma(g)` / `reset_color()` | 노출(스톱)·감마·초기화 |
 | `pixel_at(pos) -> dict\|None` | 위젯 좌표 아래 픽셀 `{slot, x, y, size, rgba(0~1 float 4개)}` |
+| `cell_rects()` / `slot_at(pos)` / `wipe_pos` / `wipe_vertical` | 슬롯 라벨·클릭·드롭용: 셀 사각형(위젯 좌표, `[(슬롯, 둘째슬롯|-1, QRectF)]`), 위젯 좌표 아래 슬롯(와이프는 분할선 기준 0/1) |
 | `grabFramebuffer()` | (Qt 기본) 현재 화면 QImage — 스크린샷용 |
 | `frames_painted` | 그린 횟수(진단용) |
 
@@ -38,7 +39,7 @@
 ## SyncController (`oneview.sync.SyncController(canvas)`, QObject)
 
 공통 시계 t(초). 슬롯 i 는 `t + offsets[i]/fps_i` 를 보여 준다. 100ms 마다 드리프트 보정·반복 처리.
-신호: `changed()` (tick 마다 + 제어 직후).
+신호: `changed()` (tick 마다 + 제어 직후) · `ended()` (반복 없이 끝에서 멈춤).
 
 | 시그니처 | 설명 |
 |---|---|
@@ -51,15 +52,23 @@
 | `set_loop(on)` / `loop` | 반복(모든 슬롯이 끝나면 처음/A 로) |
 | `set_ab(a, b)` / `clear_ab()` / `ab` | A-B 구간 반복(초) |
 | `set_audio_slot(slot)` | 소리를 낼 슬롯(나머지 음소거) |
+| `play_reverse()` / `jkl(±1)` / `direction` | 역재생(영상은 mpv play-direction, 시퀀스는 공통 시계로 직접 탐색) / J·L 동작(반복하면 1→2→4→8배) / 현재 방향 |
+| `set_volume(0~100)` / `set_muted(on)` / `volume` / `muted` / `audio_slot` | 음량·전체 음소거(소리는 `audio_slot` 하나만) |
 | `apply_new_player(slot)` | 새로 불러온 슬롯에 배속·음소거 적용(`canvas.slotsChanged` 에 연결해 사용) |
 
 ## Player (`oneview.player.Player`) — 슬롯 하나
 
 `canvas.player(i)` 로 얻는다. 속성: `size`(표시 해상도) `fps` `duration` `time_pos` `frame`(mpv estimated-frame-number) `frame_count` `eof` `paused` `title` `source` `has_media`.
-메서드: `load(source, fps)` `play()` `pause()` `seek(sec)` `seek_frame(n)` `step(delta)` `speed`(setter) `set_loop(on)` `set_mute(on)`. 직접 `player.m` 으로 mpv 속성(오디오·자막 트랙 등)에 접근 가능.
+메서드: `set_volume(v)` `set_direction(±1)` `tracks('audio'|'sub')` `select_track(kind, id|None)` `add_subtitle(path)` `load(source, fps)` `play()` `pause()` `seek(sec)` `seek_frame(n)` `step(delta)` `speed`(setter) `set_loop(on)` `set_mute(on)`. 직접 `player.m` 으로 mpv 속성(오디오·자막 트랙 등)에 접근 가능.
 
 ## media (`oneview.media`, Qt·mpv 무관)
 
 `classify(path) -> 'video'|'image'|'audio'|'unknown'` · `detect_sequence(path) -> Sequence|None`(같은 폴더 3장 이상) ·
 `Sequence`: `first last count length missing label frame_files() path_for(n) start_index_of(path)` ·
 `neighbors(path) -> (files, index)` · `step_neighbor(path, ±1)`(순환) · `natural_key(name)`.
+
+## UI (`oneview.ui`)
+
+`main_window.MainWindow`: `open_paths(paths, first_slot=None)`(파일·폴더, 폴더는 안의 시퀀스를 목록으로), `save_screenshot(path=None)`, `set_always_on_top(on)`(QWindow 플래그, GL 유지), `set_policy('always'|'ask'|'never')`(낱장→시퀀스), `step_entry(±1)`, `clear_slot(i)`, `replace_slot(i)`.
+부품: `controls.ControlBar`(타임라인·버튼·`ColorPopup`), `timeline.Timeline`, `overlay.SlotOverlay`(슬롯 라벨·선택 테두리, 캡처에 안 들어감), `filepanel.FilePanel`, `entries.list_entries(folder)`(시퀀스 한 줄 묶기), `settings.make_settings()`(환경변수 `ONEVIEW_SETTINGS_DIR` 로 ini 위치 변경).
+`__main__.OneViewApp.fileOpened(str)`: macOS 파일 열기 이벤트.
