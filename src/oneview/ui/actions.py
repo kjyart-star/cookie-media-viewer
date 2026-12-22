@@ -92,7 +92,6 @@ ACTIONS: list = [
     A("screenshot", "file", "Ctrl+E Ctrl+S", lambda w: w.save_screenshot()),
     A("screenshot_dir", "file", "", lambda w: w.choose_screenshot_dir()),
     Sep("file"),
-    A("settings", "file", "Ctrl+,", lambda w: w.show_settings()),
     A("keysettings", "file", "", lambda w: w.show_key_settings()),
     Sep("file"),
     A("quit", "file", "Ctrl+Q", lambda w: w.close()),

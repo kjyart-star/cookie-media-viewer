@@ -357,6 +357,151 @@ check("QUrl 한글 경로 왕복", QUrl.fromLocalFile(str(DND / "결전 컷 (1).
 cv.set_layout("single")
 shutil.rmtree(DND.parent.parent, ignore_errors=True)
 
+# ================= 단축키: 팟플레이어 기본값(문맥별) · 프리셋 · 변경 · 충돌 · 재시작 유지 =================
+from oneview.ui import actions as AC  # noqa: E402
+from oneview.ui.actions import KM  # noqa: E402
+
+KM.set_preset("potplayer")
+for i in range(4):
+    win.clear_slot(i)
+cv.set_layout("single")
+win.open_paths([str(A)], 0)
+ready([0]); sync.pause(); pump(200)
+rec = []
+orig_seek = sync.seek_relative
+sync.seek_relative = lambda d: rec.append(d)
+for k, mod, want in ((Qt.Key_Right, Qt.NoModifier, 5.0), (Qt.Key_Left, Qt.NoModifier, -5.0),
+                     (Qt.Key_Right, Qt.ControlModifier, 30.0), (Qt.Key_Left, Qt.ControlModifier, -30.0),
+                     (Qt.Key_Right, Qt.ShiftModifier, 60.0), (Qt.Key_Left, Qt.ShiftModifier, -60.0)):
+    rec.clear(); key(k, mod)
+    check(f"팟플레이어 영상: {AC.event_strings(k, mod)[0]} = {want:+g}초", rec == [want], str(rec))
+del sync.seek_relative
+v0 = sync.volume
+key(Qt.Key_Down); key(Qt.Key_Down)
+check("팟플레이어 영상: ↓ 음량 내림", sync.volume == v0 - 10, str(sync.volume))
+key(Qt.Key_Up)
+check("팟플레이어 영상: ↑ 음량 올림", sync.volume == v0 - 5, str(sync.volume))
+sync.set_volume(100); ct.set_volume(100)
+f0 = sync.frame
+key(Qt.Key_F); pump(100)
+check("F 한 프레임 앞 / D 뒤", wait(lambda: sync.frame == f0 + 1))
+key(Qt.Key_D)
+check("D 한 프레임 뒤", wait(lambda: sync.frame == f0))
+key(Qt.Key_PageDown)
+check("PageDown 다음 파일(영상)", wait(lambda: cv.player(0).title == "b_640x480.mp4"), cv.player(0).title)
+key(Qt.Key_PageUp)
+check("PageUp 이전 파일(영상)", wait(lambda: cv.player(0).title == "a_1280x720.mp4"))
+key(Qt.Key_PageUp)
+check("PageUp 폴더 처음에서 끝으로 순환", wait(lambda: cv.player(0).title == "still.exr"), cv.player(0).title)
+# 정지 이미지 문맥
+ready([0]); pump(300)
+check("정지 이미지 문맥 인식", win._is_still())
+key(Qt.Key_Space)
+check("이미지: Space = 다음 파일(순환)", wait(lambda: cv.player(0).title == "a_1280x720.mp4"), cv.player(0).title)
+win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0)
+ready([0]); pump(300)
+for k, want in ((Qt.Key_Right, "still.exr"), (Qt.Key_Left, "big_6000x4000.jpg"), (Qt.Key_Down, "still.exr"),
+                (Qt.Key_Up, "big_6000x4000.jpg"), (Qt.Key_PageDown, "still.exr"), (Qt.Key_PageUp, "big_6000x4000.jpg")):
+    key(k)
+    check(f"이미지: {AC.event_strings(k, Qt.NoModifier)[0]} -> {want}", wait(lambda: cv.player(0).title == want, 6), cv.player(0).title)
+    ready([0]); pump(250)
+# 비교 중에는 선택 슬롯의 파일만 넘김
+win.open_paths([str(MEDIA / "still.exr")], 1)
+ready([0, 1]); pump(300)
+cv.set_active_slot(1)
+t0 = cv.player(0).title
+key(Qt.Key_Right)
+check("비교 중 선택 슬롯만 넘김", wait(lambda: cv.player(1).title != "still.exr") and cv.player(0).title == t0,
+      f"{cv.player(0).title} {cv.player(1).title}")
+for i in range(1, 4):
+    win.clear_slot(i)
+cv.set_active_slot(0)
+cv.set_layout("single")
+win.open_paths([str(A)], 0)
+ready([0]); sync.pause(); pump(200)
+
+# 프리셋 「프레임 검토」
+KM.set_preset("frame")
+check("프리셋 전환", KM.preset == "frame" and "Left" in win.qact["step_back"].text(), win.qact["step_back"].text())
+f0 = sync.frame
+key(Qt.Key_Right); pump(100)
+check("프레임 검토: → 한 프레임 앞", wait(lambda: sync.frame == f0 + 1), f"{f0}->{sync.frame}")
+rec.clear(); sync.seek_relative = lambda d: rec.append(d)
+key(Qt.Key_Right, Qt.ShiftModifier)
+check("프레임 검토: Shift+→ 5초", rec == [5.0], str(rec))
+del sync.seek_relative
+key(Qt.Key_L); check("프레임 검토: L 재생", sync.playing and sync.direction == 1)
+key(Qt.Key_K); check("프레임 검토: K 정지", not sync.playing)
+key(Qt.Key_J); check("프레임 검토: J 역재생", sync.playing and sync.direction == -1)
+key(Qt.Key_K)
+key(Qt.Key_Down)
+check("프레임 검토: ↓ 다음 파일", wait(lambda: cv.player(0).title == "b_640x480.mp4"), cv.player(0).title)
+key(Qt.Key_Up)
+check("프레임 검토: ↑ 이전 파일", wait(lambda: cv.player(0).title == "a_1280x720.mp4"), cv.player(0).title)
+check("메뉴에 현재 프리셋 키 표시", "Up" in win.qact["file_prev"].text() or "↑" in win.qact["file_prev"].text(), win.qact["file_prev"].text())
+KM.set_preset("potplayer")
+check("프리셋 복귀 시 메뉴 키 갱신", "PageUp" in win.qact["file_prev"].text() and "Up" not in win.qact["file_prev"].text().replace("PageUp", ""))
+
+# 키 변경 -> 동작, 충돌 처리
+from oneview.ui.keysettings import KeySettingsDialog  # noqa: E402
+dlg = KeySettingsDialog(win, save=lambda: KM.save(win.cfg))
+dlg.show(); pump(200)
+row = next(i for i, a in enumerate(dlg.rows) if a.id == "mute")
+dlg.table.selectRow(row); pump(50)
+dlg.edits[0].setKeySequence(AC.QKeySequence("N"))
+dlg.edits[0].editingFinished.emit(); pump(100)
+check("키 변경: 음소거 = N", KM.keys("mute") == ["N"], str(KM.keys("mute")))
+check("키 변경 메뉴 갱신", "N" in win.qact["mute"].text(), win.qact["mute"].text())
+sync.set_muted(False)
+key(Qt.Key_N); check("N 으로 음소거", sync.muted)
+key(Qt.Key_M); check("원래 키 M 은 더 이상 동작 안 함", sync.muted)
+key(Qt.Key_N)
+# 두 번째 키(동작당 2개까지)
+dlg.edits[1].setKeySequence(AC.QKeySequence("Ctrl+M"))
+dlg.edits[1].editingFinished.emit(); pump(100)
+check("동작당 키 2개", KM.keys("mute") == ["N", "Ctrl+M"], str(KM.keys("mute")))
+key(Qt.Key_M, Qt.ControlModifier); check("두 번째 키로도 동작", sync.muted)
+key(Qt.Key_M, Qt.ControlModifier)
+# 충돌: 취소하면 그대로, 교체하면 상대에서 빠짐
+row = next(i for i, a in enumerate(dlg.rows) if a.id == "speed_reset")
+dlg.table.selectRow(row); pump(50)
+asked = []
+dlg._confirm_replace = lambda k, o: (asked.append((k, o)), False)[1]
+dlg.edits[0].setKeySequence(AC.QKeySequence("X"))
+dlg.edits[0].editingFinished.emit(); pump(100)
+check("충돌 알림(겹치는 동작 이름 전달)", len(asked) == 1 and asked[0][0] == "X" and asked[0][1], str(asked))
+check("충돌 취소: 둘 다 그대로", KM.keys("speed_reset") == ["Z"] and KM.keys("speed_slow") == ["X"],
+      f"{KM.keys('speed_reset')} {KM.keys('speed_slow')}")
+dlg._confirm_replace = lambda k, o: True
+dlg.edits[0].setKeySequence(AC.QKeySequence("X"))
+dlg.edits[0].editingFinished.emit(); pump(100)
+check("충돌 교체: X 는 배속 1x 로, 배속 내림에서는 빠짐",
+      KM.keys("speed_reset") == ["X"] and KM.keys("speed_slow") == [], f"{KM.keys('speed_reset')} {KM.keys('speed_slow')}")
+sync.set_speed(4.0)
+key(Qt.Key_X); check("교체한 키 X 로 배속 1", sync.speed == 1)
+dlg.grab().save(str(OUT / f"12_keysettings_{win.width()}.png"))
+# 행별·전체 기본값
+dlg.table.selectRow(next(i for i, a in enumerate(dlg.rows) if a.id == "speed_reset")); pump(50)
+dlg.b_row.click(); pump(50)
+check("행 기본값으로", KM.keys("speed_reset") == ["Z"])
+# 재시작 후 유지: 같은 ini 에서 새 KeyMap 읽기
+KM.save(win.cfg)
+from oneview.ui.settings import make_settings  # noqa: E402
+km2 = AC.KeyMap(); km2.load(make_settings())
+check("재시작 후 유지(새 KeyMap)", km2.keys("mute") == ["N", "Ctrl+M"] and km2.keys("speed_slow") == [], str(km2.keys("mute")))
+KM.set_preset("frame"); km3 = AC.KeyMap(); km3.load(make_settings())
+check("프리셋도 유지", km3.preset == "frame")
+KM.set_preset("potplayer")
+dlg.b_all.click(); pump(50)
+check("전체 기본값으로", KM.keys("mute") == ["M"] and KM.keys("speed_slow") == ["X"] and KM.keys("speed_reset") == ["Z"])
+dlg.close()
+# 한글 입력기: e.key() 가 글자 코드가 아니어도 물리 키로 처리
+from PySide6.QtGui import QKeyEvent  # noqa: E402
+from PySide6.QtCore import QEvent  # noqa: E402
+ev = QKeyEvent(QEvent.KeyPress, 0x3141, Qt.NoModifier, 0, 46, 0, "ㅁ")  # 한글 'ㅁ' (맥 M 키 = 46)
+check("한글 입력 중에도 키 코드 기준(ㅁ → M)",
+      sys.platform != "darwin" or AC.event_key(ev) == Qt.Key_M, hex(AC.event_key(ev)))
+
 # 설정 저장
 win.set_policy("ask")
 win.close()

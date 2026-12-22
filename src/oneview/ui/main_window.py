@@ -796,6 +796,7 @@ class MainWindow(QMainWindow):
     def _keys_changed(self):
         if hasattr(self, "qact"):
             self._refresh_actions()
+            KM.save(self.cfg)
 
     def _is_still(self) -> bool:
         ps = [p for p in self.canvas.players() if p is not None and p.source is not None]
@@ -819,6 +820,12 @@ class MainWindow(QMainWindow):
         self.controls.set_volume(v)
         self._volume(v)
         self.say(tr("say.volume", v=v))
+
+    def show_key_settings(self):
+        from .keysettings import KeySettingsDialog
+
+        self._ks = KeySettingsDialog(self, save=lambda: KM.save(self.cfg))
+        self._ks.exec()
 
     def show_about(self):
         QMessageBox.about(self, "OneView", tr("about.text"))
