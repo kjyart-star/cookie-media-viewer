@@ -88,7 +88,8 @@ class MainWindow(QMainWindow):
         self._missing: list[int] = []
         self._ovl_key = None
         self._fs_hidden: list[QWidget] = []
-        self._seq_policy = "ask"
+        self._seq_policy = "always"
+        self.open_autoplay = True      # 영상·시퀀스를 열면 바로 재생
         self._build_status()
 
         self.splitter = QSplitter(Qt.Horizontal)
@@ -417,7 +418,9 @@ class MainWindow(QMainWindow):
         self.controls.set_volume(self.sync.volume)
         self.controls.set_muted(self.sync.muted)
         self.act_mute.setChecked(self.sync.muted)
-        self.set_policy(q.value("seq_policy", "ask"))
+        pol = str(q.value("seq_policy_v2", "") or q.value("seq_policy", "always"))   # 옛 기본값 ask 는 새 기본값 always 로 옮긴다
+        self.set_policy("always" if pol == "ask" and not q.contains("seq_policy_v2") else pol)
+        self.open_autoplay = as_bool(q.value("open_autoplay"), True)
         self.set_time_format(str(q.value("time_fmt", timefmt.FORMATS[0])))
         self.set_remaining(as_bool(q.value("time_remaining")))
         self.set_slot_frame(as_bool(q.value("label_frame"), True))
@@ -492,7 +495,8 @@ class MainWindow(QMainWindow):
         q.setValue("geometry", self.saveGeometry())
         q.setValue("volume", self.sync.volume)
         q.setValue("muted", self.sync.muted)
-        q.setValue("seq_policy", self._seq_policy)
+        q.setValue("seq_policy_v2", self._seq_policy)
+        q.setValue("open_autoplay", self.open_autoplay)
         q.setValue("time_fmt", self.controls.time_fmt)
         q.setValue("time_remaining", self.controls.remaining)
         q.setValue("label_frame", self.overlay.show_frames)
@@ -515,8 +519,11 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
     def set_policy(self, key):
-        self._seq_policy = key if key in POLICIES else "ask"
+        self._seq_policy = key if key in POLICIES else "always"
         self.policy_acts[self._seq_policy].setChecked(True)
+
+    def set_open_autoplay(self, on: bool):
+        self.open_autoplay = bool(on)
 
     # ================= 열기 =================
     def _start_dir(self) -> str:
@@ -802,9 +809,12 @@ class MainWindow(QMainWindow):
         n = c.slot_count
         if c.layout == "single" and any(empty_before[i] and i >= 1 for i in slots):
             c.set_layout("side" if n == 2 else "quad")
-        s.pause()
         c.set_active_slot(slots[0])
         c.fit()
+        if self.open_autoplay and any(e.kind != "image" for e in entries):
+            s.start()   # 영상·시퀀스·오디오는 열자마자 재생(여러 슬롯이면 함께)
+        else:
+            s.pause()
         self._slots_changed()
 
     def _later(self, slot: int, fn):
@@ -876,11 +886,22 @@ class MainWindow(QMainWindow):
         m.setToolTipsVisible(True)
         has = self.canvas.player(slot) is not None
         self._act(m, tr("slot.replace", n=slot + 1), lambda: self.replace_slot(slot), tip=AC.tip("replace_slot"))
+        pl = self.canvas.player(slot)
+        a = self._act(m, tr("menu.open_single"), lambda: self._open_single(slot), tip=tr("menu.open_single.d"))
+        a.setEnabled(pl is not None and isinstance(pl.source, Sequence))
         a = self._act(m, tr("slot.clear", n=slot + 1), lambda: self.clear_slot(slot), tip=AC.tip("clear_slot"))
         a.setEnabled(has)
         a = self._act(m, AC.BY_ID["offset_reset"].name, lambda: self.sync.set_offset(slot, 0), tip=AC.tip("offset_reset"))
         a.setEnabled(has and self.sync.offsets[slot] != 0)
         m.exec(self.canvas.mapToGlobal(pos))
+
+    def _open_single(self, slot: int):
+        """슬롯의 시퀀스를 지금 프레임 한 장으로(정책과 무관)"""
+        pl = self.canvas.player(slot)
+        if pl is None or not isinstance(pl.source, Sequence):
+            return
+        files = pl.source.frame_files()
+        self._load_entries([Entry(files[max(0, min(len(files) - 1, int(pl.frame)))], "image")], slot)
 
     # ---- 최근 파일 ----
     def _recent(self) -> list[str]:

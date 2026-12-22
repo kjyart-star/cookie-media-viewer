@@ -183,6 +183,17 @@ class SyncController(QObject):
         self._playing = True
         self.changed.emit()
 
+    def start(self):
+        """방금 연 미디어를 처음부터 재생(열기 자동 재생). play() 와 달리 이전 시각에 맞추려 탐색하지 않는다."""
+        ps = self._ctl()
+        if not ps:
+            return
+        self._set_direction(1)
+        for _, p in ps:
+            p.play()
+        self._playing = True
+        self.changed.emit()
+
     def pause(self):
         for _, p in self._ctl():
             p.pause()

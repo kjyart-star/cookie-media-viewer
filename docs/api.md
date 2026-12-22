@@ -9,7 +9,7 @@
 
 | 시그니처 | 설명 |
 |---|---|
-| `load(slot, source, fps=24.0)` | 경로(str/Path) 또는 `media.Sequence` 를 슬롯에 불러온다(정지 상태) |
+| `load(slot, source, fps=24.0)` | 경로(str/Path) 또는 `media.Sequence` 를 슬롯에 불러온다(플레이어 자체는 정지 상태로 시작하고, 열기 자동 재생은 `MainWindow._load_entries` 가 `SyncController.start()` 로 건다) |
 | `clear(slot)` | 슬롯 비우기 |
 | `player(i) -> Player\|None` / `players() -> list` | 슬롯의 Player |
 | `slot_count` | 불러온 마지막 슬롯 번호 + 1 |
@@ -73,7 +73,7 @@
 
 ## UI (`oneview.ui`)
 
-`main_window.MainWindow`: `open_paths(paths, first_slot=None)`(파일·폴더, 폴더는 안의 시퀀스를 목록으로), `save_screenshot(path=None)`, `set_always_on_top(on)`(QWindow 플래그, GL 유지), `set_policy('always'|'ask'|'never')`(낱장→시퀀스), `step_entry(±1)`, `clear_slot(i)`, `replace_slot(i)`.
+`main_window.MainWindow`: `open_paths(paths, first_slot=None)`(파일·폴더, 폴더는 안의 시퀀스를 목록으로), `save_screenshot(path=None)`, `set_always_on_top(on)`(QWindow 플래그, GL 유지), `set_policy('always'|'ask'|'never')`(낱장→시퀀스, 기본 `always`; 옛 저장값 ask 는 always 로 옮김), `set_open_autoplay(on)`(설정 `open_autoplay`, 기본 켜짐: 영상·시퀀스·오디오를 열면 바로 재생, 이미지 한 장은 해당 없음. 이후 사용자 정지는 유지), `_open_single(slot)`(우클릭 「낱장으로 열기」), `step_entry(±1)`, `clear_slot(i)`, `replace_slot(i)`.
 부품: `controls.ControlBar`(타임라인·버튼·`ColorPopup`), `timeline.Timeline`, `overlay.SlotOverlay`(슬롯 라벨·선택 테두리, 캡처에 안 들어감), `filepanel.FilePanel`, `entries.list_entries(folder)`(시퀀스 한 줄 묶기), `settings.make_settings()`(환경변수 `ONEVIEW_SETTINGS_DIR` 로 ini 위치 변경).
 `__main__.CookieApp.fileOpened(str)`: macOS 파일 열기 이벤트.
 
@@ -95,7 +95,7 @@
 ## 엔진 추가 (Canvas·Sync)
 
 - `Canvas.swap_slots(i, j)`(Player·FBO·뷰 매핑만 교환, mpv 재로드 없음) · `set_aspect(name, slot=None)` / `aspect_name(slot)`(`ASPECTS`: source 16:9 4:3 1:1 21:9 9:16) · `set_crop(name, slot=None)` / `crop_name(slot)`(`CROPS`: none 16:9 4:3 1:1 2.35:1 9:16). 슬롯 기본값은 선택 슬롯, 새로 `load` 하면 초기화. `source_rects`·`pixel_at`·확대 기준 크기는 화면비·자르기를 반영한 보이는 크기를 쓴다.
-- `SyncController.set_linked(on)` / `linked`(재생 묶기. 풀면 재생·정지·탐색·프레임·스크럽·시간 표시가 선택 슬롯만, 다시 묶으면 위치 차이를 `offsets` 로) · `swap_slots(i, j)`(오프셋·소리 슬롯 교환) · `pause_all()`.
+- `SyncController.set_linked(on)` / `linked`(재생 묶기. 풀면 재생·정지·탐색·프레임·스크럽·시간 표시가 선택 슬롯만, 다시 묶으면 위치 차이를 `offsets` 로) · `swap_slots(i, j)`(오프셋·소리 슬롯 교환) · `pause_all()` · `start()`(방금 연 미디어를 탐색 없이 처음부터 재생, 열기 자동 재생용).
 
 ## 보드 (ui/board.py)
 

@@ -1458,6 +1458,10 @@ class Browser(QWidget):
         m.setToolTipsVisible(True)
         a = m.addAction(tr("br.menu.open"), lambda: self._activate(self.view.currentIndex()))
         a.setToolTip(T("browser_open"))
+        seqs = [i for i in sel if i.entry is not None and i.entry.seq is not None]
+        a = m.addAction(tr("menu.open_single"), lambda: self.openRequested.emit(Entry(seqs[0].entry.seq.path_for(seqs[0].entry.seq.first), "image")))
+        a.setEnabled(len(sel) == 1 and len(seqs) == 1)
+        a.setToolTip(tr("menu.open_single.d"))
         a = m.addAction(tr("br.menu.compare"), self.send_compare)
         a.setEnabled(2 <= len(self.compare_entries()) <= 4)
         a.setToolTip(T("browser_compare"))

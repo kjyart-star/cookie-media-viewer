@@ -76,6 +76,7 @@ win.raise_()
 pump(600)
 cv, sync, ct = win.canvas, win.sync, win.controls
 win.set_policy("always")
+win.set_open_autoplay(False)  # 기존 점검은 열면 일시정지를 전제로 한다(열기 자동 재생은 맨 아래 구역에서 따로)
 win.set_folder_open("first")  # 기존 점검은 폴더 열기 = 첫 파일부터 (썸네일부터는 아래 브라우저 점검에서)
 
 
@@ -1545,6 +1546,116 @@ win.updater._checked(UP.CheckResult("current", "0.2.0", UP.Release("0.2.0", "v0.
 check("업데이트: 자동 확인의 오류·최신은 조용히 넘김", not _infos)
 _UU.UpdateDialog, win.updater._info = _real_dlg, _real_info
 win.cfg.setValue("update_skip", "")
+
+# ---- 열기 자동 재생: 모든 열기 경로에서 영상·시퀀스가 열자마자 재생되는지 ----
+from oneview.__main__ import wire_open  # noqa: E402
+from oneview.ui.entries import Entry  # noqa: E402
+from oneview.media import Sequence  # noqa: E402
+
+win.set_open_autoplay(True)
+check("열기 자동 재생 기본 켜짐(설정 open_autoplay)", win.open_autoplay)
+AP_SEQ = MEDIA / "seq"
+
+
+def advancing(label, ms=1500, slots=(0,), short=False):
+    """열린 뒤 ms 동안 공통 시계와 mpv time-pos 가 앞으로 가는지"""
+    ready(list(slots))
+    pump(100 if short else 400)
+    t0 = sync.time
+    pump(450 if short else ms)   # short: 30장(1.25초)짜리 시퀀스는 끝나기 전에 잰다
+    ok = sync.playing and sync.time > t0 + (0.2 if short else 0.3) and all(not cv.player(i).paused for i in slots)
+    check(f"자동 재생 {label}", ok, f"playing={sync.playing} t {t0:.2f}->{sync.time:.2f}")
+    return ok
+
+
+def reset_view():
+    win.set_folder_open("thumbs")
+    for i in range(4):
+        win.clear_slot(i)
+    cv.set_layout("single"); cv.set_active_slot(0)
+    win.set_panel(False); win.set_sidebar(True)
+
+
+reset_view()
+win.show_browser(MEDIA); wait(lambda: b.folder == MEDIA and not b._loading); pump(300)
+click_row(A.name, wait_ms=0)
+advancing("썸네일 클릭(영상)")
+key(Qt.Key_PageDown); advancing("PgDn 다음 파일(영상 -> 영상)")
+key(Qt.Key_PageUp); advancing("PgUp 이전 파일")
+key(Qt.Key_Escape); pump(300)
+click_row(A.name, wait_ms=0); pump(300)
+sync.pause(); pump(500)
+tp = sync.time; pump(600)
+check("사용자 정지는 열린 뒤에도 유지", not sync.playing and abs(sync.time - tp) < 0.05)
+key(Qt.Key_Escape); pump(300)
+win.show_browser(AP_SEQ); wait(lambda: b.folder == AP_SEQ and not b._loading); pump(300)
+seq_items = [i for i in b.model.items if i.kind == "seq"]
+check("시퀀스 폴더는 한 묶음으로 나열", len(seq_items) == 1, str(names()))
+click_row(seq_items[0].name, wait_ms=0)
+advancing("썸네일 클릭(시퀀스)", short=True)
+key(Qt.Key_Escape); pump(300)
+win.show_browser(MEDIA); wait(lambda: b.folder == MEDIA and not b._loading); pump(300)
+click_row("big_6000x4000.jpg", wait_ms=0); ready([0]); pump(800)
+check("이미지 한 장은 재생 개념 없음(일시정지 유지)", not sync.playing and cv.player(0).paused)
+key(Qt.Key_Escape); pump(300)
+
+# 파일 메뉴(열기 함수) · 폴더 열기 · 최근 파일 · 시퀀스 낱장
+win.open_paths([str(A)]); advancing("파일 열기(open_paths)")
+win.set_folder_open("first")
+win.open_paths([str(AP_SEQ)]); advancing("폴더를 첫 항목부터 열기(번호 이어진 이미지만 있는 폴더는 묻지 않고 시퀀스)", short=True)
+check("그 폴더 첫 항목은 시퀀스", isinstance(cv.player(0).source, Sequence))
+win.set_folder_open("thumbs")
+win.open_paths([str(AP_SEQ / "seq_0002.png")]); advancing("낱장 하나를 열면 시퀀스로(정책 always)", short=True)
+check("시퀀스 정책 기본값 always", win._seq_policy == "always")
+win._open_single(0); pump(600)
+check("낱장으로 열기: 이미지 한 장(시퀀스 아님)이고 재생 안 함",
+      not isinstance(cv.player(0).source, Sequence) and not sync.playing)
+win.open_paths([str(A)]); pump(300)
+win.open_paths([str(B)]); pump(300)
+win.open_paths([str(A)]); pump(300)
+win._fill_recent_items()
+ra = [a for a in win.menu_recent.actions() if a.toolTip().endswith(B.name)]
+check("최근 파일 항목 있음", bool(ra))
+if ra:
+    ra[0].trigger(); advancing("최근 파일 메뉴")
+
+# 끌어다 놓기(실제 드롭 이벤트) / 명령행·Finder 「다음으로 열기」
+win.show_viewer()
+for i in range(4):
+    win.clear_slot(i)
+dnd(cv, QPointF(cv.width() / 2, cv.height() / 2), [U(str(A))], "자동 재생: 영상 파일 드롭")
+advancing("파일 끌어다 놓기(영상)")
+win.set_folder_open("first")
+dnd(cv, QPointF(cv.width() / 2, cv.height() / 2), [U(str(AP_SEQ))], "자동 재생: 폴더 드롭(첫 항목부터)")
+advancing("폴더 끌어다 놓기(첫 항목 = 시퀀스)", short=True)
+win.set_folder_open("thumbs")
+win.show_browser(MEDIA); pump(300)
+wire_open(app, win, [str(B)])
+pump(500); advancing("명령행 인자")
+win.show_browser(MEDIA); pump(300)
+app.fileOpened.emit(str(A)); advancing("Finder「다음으로 열기」(fileOpened)")
+
+# 여러 개 비교: 모든 슬롯 동시 재생
+win.show_browser(MEDIA); wait(lambda: b.folder == MEDIA and not b._loading); pump(300)
+win.send_compare([Entry(A, "video"), Entry(B, "video")])
+advancing("비교로 보내기(슬롯 2개 동시)", slots=(0, 1))
+check("두 슬롯 모두 재생 상태", all(not cv.player(i).paused for i in (0, 1)))
+for i in range(4):
+    win.clear_slot(i)
+
+# 자동 재생을 끄면 지금처럼 일시정지로 열린다
+win.set_open_autoplay(False)
+win.open_paths([str(A)]); ready([0]); pump(800)
+check("자동 재생 끄면 일시정지로 열림", not sync.playing and cv.player(0).paused)
+win.set_open_autoplay(True)
+
+# 설정 창 체크 항목 + 저장 + 옛 ask 마이그레이션
+from oneview.ui.prefs import SettingsDialog  # noqa: E402
+dlg = SettingsDialog(win); dlg.show(); pump(200)
+check("설정 창에 「열면 바로 재생」 체크가 있고 켜짐", dlg.autoplay.isChecked())
+dlg.autoplay.setChecked(False); pump(100)
+check("체크를 끄면 설정 반영", not win.open_autoplay)
+dlg.autoplay.setChecked(True); dlg.close(); pump(100)
 
 check("콘솔에 파이썬 예외 0 (paintEvent·슬롯 포함)", not sys.stderr.hits, str(sys.stderr.hits[:2]))
 

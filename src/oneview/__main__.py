@@ -42,6 +42,15 @@ def _hold_windows_mutex():
         return ctypes.windll.kernel32.CreateMutexW(None, False, "CookieMediaViewerMutex")
 
 
+def wire_open(app, win, paths):
+    """Finder「다음으로 열기」·Dock(fileOpened)·명령행 인자를 뷰어로 잇는다(모두 open_paths -> 열린 뒤 자동 재생). 인자가 없으면 마지막 폴더의 Finder 화면."""
+    app.fileOpened.connect(lambda p: win.open_paths([p]))
+    if paths:
+        QTimer.singleShot(0, lambda: win.open_paths(paths))
+    else:
+        QTimer.singleShot(0, win.show_start)
+
+
 def main() -> int:
     args = sys.argv[1:]
     if args[:1] == ["--version"]:  # 숨은 옵션: Qt 를 띄우지 않고 버전만
@@ -66,12 +75,7 @@ def main() -> int:
 
     win = MainWindow()
     win.show()
-    app.fileOpened.connect(lambda p: win.open_paths([p]))
-    paths = [a for a in args if not a.startswith("--")]
-    if paths:
-        QTimer.singleShot(0, lambda: win.open_paths(paths))
-    else:
-        QTimer.singleShot(0, win.show_start)   # 인자가 없으면 마지막 폴더의 썸네일(Finder 화면)에서 시작
+    wire_open(app, win, [a for a in args if not a.startswith("--")])
     if "--update-now" in args:   # 숨은 옵션: 시험용. 새 버전이 있으면 묻지 않고 바로 내려받아 교체한다
         QTimer.singleShot(1500, lambda: win.updater.check(manual=False, auto_install=True))
     else:

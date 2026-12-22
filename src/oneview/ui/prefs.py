@@ -41,6 +41,10 @@ class SettingsDialog(QDialog):
         self.folder_open.setCurrentIndex(("thumbs", "first").index(win.folder_open))
         self.folder_open.setToolTip(T(tr("set.folder_open"), tr("set.folder_open.d")))
 
+        self.autoplay = QCheckBox(tr("set.autoplay"))
+        self.autoplay.setChecked(win.open_autoplay)
+        self.autoplay.setToolTip(T(tr("set.autoplay"), tr("set.autoplay.d")))
+
         self.fps = QDoubleSpinBox()
         self.fps.setRange(1, 120)
         self.fps.setDecimals(2)
@@ -71,6 +75,7 @@ class SettingsDialog(QDialog):
             l = QLabel(text)
             l.setToolTip(T(text, tr(desc)))
             form.addRow(l, w)
+        form.addRow("", self.autoplay)
         form.addRow("", self.labels)
         form.addRow("", self.update_auto)
         bottom = QHBoxLayout()
@@ -85,6 +90,7 @@ class SettingsDialog(QDialog):
         self.lang.activated.connect(self._lang)
         self.policy.activated.connect(lambda _i: win.set_policy(self.policy.currentData()))
         self.folder_open.activated.connect(lambda _i: win.set_folder_open(self.folder_open.currentData()))
+        self.autoplay.toggled.connect(win.set_open_autoplay)
         self.fps.editingFinished.connect(self._fps)
         self.labels.toggled.connect(win.toggle_labels)
         self.update_auto.toggled.connect(win.updater.set_auto)
