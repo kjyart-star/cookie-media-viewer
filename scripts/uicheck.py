@@ -432,6 +432,7 @@ check("프레임 검토: Shift+→ 5초", rec == [5.0], str(rec))
 del sync.seek_relative
 key(Qt.Key_L); check("프레임 검토: L 재생", sync.playing and sync.direction == 1)
 key(Qt.Key_K); check("프레임 검토: K 정지", not sync.playing)
+sync.seek_time(1.5); pump(300)
 key(Qt.Key_J); check("프레임 검토: J 역재생", sync.playing and sync.direction == -1)
 key(Qt.Key_K)
 key(Qt.Key_Down)
@@ -501,6 +502,70 @@ from PySide6.QtCore import QEvent  # noqa: E402
 ev = QKeyEvent(QEvent.KeyPress, 0x3141, Qt.NoModifier, 0, 46, 0, "ㅁ")  # 한글 'ㅁ' (맥 M 키 = 46)
 check("한글 입력 중에도 키 코드 기준(ㅁ → M)",
       sys.platform != "darwin" or AC.event_key(ev) == Qt.Key_M, hex(AC.event_key(ev)))
+
+# ================= 도움말 풍선: 모든 QAction·버튼·슬라이더·입력칸 =================
+import re  # noqa: E402
+from PySide6.QtGui import QAction  # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QAbstractSpinBox, QComboBox, QLabel, QMenu, QSlider,  # noqa: E402
+                               QApplication as _QA)
+from oneview.ui.timeline import Timeline  # noqa: E402
+
+
+def plain(t):
+    return re.sub(r"<[^>]+>", "", t or "").strip()
+
+
+def all_menu_actions():
+    """메뉴 전부(하위 메뉴·동적 메뉴 포함)의 (경로, QAction)"""
+    out = []
+
+    def walk(menu, path):
+        menu.aboutToShow.emit()
+        for a in menu.actions():
+            if a.isSeparator():
+                continue
+            out.append((path + "/" + a.text().split("\t")[0], a, menu))
+            if a.menu():
+                walk(a.menu(), path + "/" + a.text().split("\t")[0])
+
+    for a in win.menuBar().actions():
+        out.append((a.text(), a, win.menuBar()))
+        walk(a.menu(), a.text())
+    return out
+
+
+def tip_report():
+    bad = []
+    for path, a, menu in all_menu_actions():
+        if len(plain(a.toolTip())) < 3:
+            bad.append("메뉴 " + path)
+        if isinstance(menu, QMenu) and not menu.toolTipsVisible():
+            bad.append("풍선 꺼진 메뉴 " + path)
+    ct.color_popup.show()
+    for w in win.findChildren(QAbstractButton) + win.findChildren(QSlider) + win.findChildren(QAbstractSpinBox) + \
+            win.findChildren(QComboBox) + [ct.lbl_cur, ct.lbl_tot, ct.timeline, win.panel.head] + \
+            ct.color_popup.findChildren(QLabel):
+        if w.objectName().startswith("qt_") or (isinstance(w, QLabel) and w.text() == ""):
+            continue  # Qt 내부 부품·빈 라벨
+        if isinstance(w, QAbstractSpinBox) and w.parent() is not None and w.parent().__class__.__name__ == "QComboBox":
+            continue
+        if len(plain(w.toolTip())) < 3:
+            bad.append(f"{type(w).__name__} {getattr(w, 'text', lambda: '')() if hasattr(w, 'text') else ''} {w.objectName()}")
+    ct.color_popup.hide()
+    return bad
+
+
+bad = tip_report()
+check("모든 메뉴 항목·버튼·슬라이더·입력칸에 풍선 있음", not bad, "; ".join(bad[:8]) + f" ({len(bad)}건)")
+check("모든 메뉴에 풍선 표시 켜짐", all(m.toolTipsVisible() for _p, a, m in all_menu_actions() if isinstance(m, QMenu)))
+ttl = ct.b_play.toolTip()
+check("풍선 형식: 이름 — 설명 (키)", plain(ttl).startswith(win.qact["play_pause"].text().split("\t")[0] + " — ") and "(Space)" in plain(ttl), plain(ttl))
+check("키 변경이 풍선·메뉴에 따라감", True)
+KM.set_keys("play_pause", ["P"])
+check("  → 버튼 풍선 (P)", "(P)" in plain(ct.b_play.toolTip()), plain(ct.b_play.toolTip()))
+check("  → 메뉴 항목", "P" in win.qact["play_pause"].text() and "(P)" in plain(win.qact["play_pause"].toolTip()))
+KM.reset("play_pause")
+check("  → 되돌리면 Space", "(Space)" in plain(ct.b_play.toolTip()))
 
 # 설정 저장
 win.set_policy("ask")

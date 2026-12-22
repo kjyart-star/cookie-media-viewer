@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QMessageBox,
+    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
@@ -58,7 +58,9 @@ class KeySettingsDialog(QDialog):
             e = QKeySequenceEdit()
             e.setMaximumSequenceLength(1)
             e.setEnabled(False)
-            e.setPlaceholderText(tr("ks.placeholder"))
+            le = e.findChild(QLineEdit)
+            if le:
+                le.setPlaceholderText(tr("ks.placeholder"))
             e.setToolTip(AC.plain_tip(tr("ks.key_n", n=i + 1), tr("ks.key.d")))
             e.editingFinished.connect(lambda i=i: self._edited(i))
             self.edits.append(e)

@@ -1,6 +1,7 @@
 """메인 창: 캔버스 + 파일 목록 + 하단 조작 막대 + 메뉴·단축키·설정."""
 from __future__ import annotations
 
+import html
 import time
 from datetime import datetime
 from pathlib import Path
@@ -8,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QImage
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton,
+    QApplication, QFileDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton,
     QSplitter, QVBoxLayout, QWidget,
 )
 
@@ -451,11 +452,12 @@ class MainWindow(QMainWindow):
             return
         self.canvas.set_active_slot(slot)
         m = QMenu(self)
+        m.setToolTipsVisible(True)
         has = self.canvas.player(slot) is not None
-        self._act(m, f"슬롯 {slot + 1} 바꾸기…", lambda: self.replace_slot(slot))
-        a = self._act(m, f"슬롯 {slot + 1} 비우기", lambda: self.clear_slot(slot))
+        self._act(m, tr("slot.replace", n=slot + 1), lambda: self.replace_slot(slot), tip=AC.tip("replace_slot"))
+        a = self._act(m, tr("slot.clear", n=slot + 1), lambda: self.clear_slot(slot), tip=AC.tip("clear_slot"))
         a.setEnabled(has)
-        a = self._act(m, "오프셋 초기화", lambda: self.sync.set_offset(slot, 0))
+        a = self._act(m, AC.BY_ID["offset_reset"].name, lambda: self.sync.set_offset(slot, 0), tip=AC.tip("offset_reset"))
         a.setEnabled(has and self.sync.offsets[slot] != 0)
         m.exec(self.canvas.mapToGlobal(pos))
 
@@ -473,12 +475,12 @@ class MainWindow(QMainWindow):
         m.clear()
         rec = [p for p in self._recent() if Path(p).exists()]
         for p in rec:
-            self._act(m, disp(Path(p).name), lambda p=p: self.open_paths([p]))
+            self._act(m, disp(Path(p).name), lambda p=p: self.open_paths([p]), tip=disp(p))
         if rec:
             m.addSeparator()
-            self._act(m, "목록 지우기", lambda: self.cfg.setValue("recent", []))
+            self._act(m, tr("recent.clear"), lambda: self.cfg.setValue("recent", []), tip=tr("recent.clear.d"))
         else:
-            m.addAction("(없음)").setEnabled(False)
+            self._act(m, tr("recent.none"), lambda: None, tip=tr("recent.none")).setEnabled(False)
 
     # ================= 끌어다 놓기 =================
     def dragEnterEvent(self, e):
@@ -523,6 +525,13 @@ class MainWindow(QMainWindow):
         if obj is self.canvas and ev.type() == QEvent.Resize:
             self.overlay.setGeometry(self.canvas.rect())
             self.overlay.raise_()
+        elif obj is self.canvas and ev.type() == QEvent.ToolTip:
+            slot = self.overlay.pill_at(QPointF(ev.pos()))
+            if slot is None:
+                QToolTip.hideText()
+            else:
+                QToolTip.showText(ev.globalPos(), AC.tip("slot_label") + f"<div>{html.escape(self.overlay.slot_text(slot))}</div>", self.canvas)
+            return True
         return super().eventFilter(obj, ev)
 
     def say(self, msg: str):
@@ -796,6 +805,8 @@ class MainWindow(QMainWindow):
     def _keys_changed(self):
         if hasattr(self, "qact"):
             self._refresh_actions()
+            self.controls.retranslate()
+            self.panel.retranslate()
             KM.save(self.cfg)
 
     def _is_still(self) -> bool:

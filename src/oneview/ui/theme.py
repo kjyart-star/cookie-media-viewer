@@ -16,7 +16,7 @@ QSS = f"""
 QMainWindow, QDialog {{ background: {BG0}; }}
 QWidget {{ color: {FG}; font-size: 12px; }}
 QLabel {{ background: transparent; }}
-QToolTip {{ background: {BG2}; color: {FG}; border: 1px solid {LINE}; padding: 3px 6px; }}
+QToolTip {{ background: {BG2}; color: {FG}; border: 1px solid {FG_OFF}; padding: 5px 8px; font-size: 12px; opacity: 255; }}
 
 QMenuBar {{ background: {BG0}; border-bottom: 1px solid {LINE}; padding: 0 4px; }}
 QMenuBar::item {{ background: transparent; padding: 4px 10px; border-radius: 3px; }}

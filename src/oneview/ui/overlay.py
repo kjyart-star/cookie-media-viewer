@@ -7,8 +7,11 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from ..media import Sequence
+from . import actions as AC
+from .actions import KM
 from . import theme
 from .entries import seq_label
+from .i18n import tr
 
 
 class SlotOverlay(QWidget):
@@ -17,6 +20,8 @@ class SlotOverlay(QWidget):
         self.canvas, self.sync = canvas, sync
         self.show_labels = True
         self.drop_slot: int | None = None
+        self.pills: list[tuple[int, QRectF]] = []  # 마지막으로 그린 슬롯 라벨(풍선용)
+        self._new: list[tuple[int, QRectF]] = []
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setAutoFillBackground(False)
@@ -38,12 +43,16 @@ class SlotOverlay(QWidget):
         parts = [str(i + 1), name] + ([res] if res else []) + ([f"{off:+d}f"] if off else [])
         return "  ".join(parts)
 
-    def _pill(self, p: QPainter, x: float, y: float, text: str, selected: bool, right=False, maxw=None):
+    def pill_at(self, pos):
+        return next((s for s, r in self.pills if s is not None and r.contains(pos)), None)
+
+    def _pill(self, p: QPainter, x: float, y: float, text: str, selected: bool, right=False, maxw=None, slot=None):
         fm = p.fontMetrics()
         maxw = max(60, (maxw or 600) - 16)
         text = fm.elidedText(text, Qt.ElideMiddle, int(maxw - 14))
         w = fm.horizontalAdvance(text) + 14
         r = QRectF(x - w if right else x, y, w, fm.height() + 6)
+        self._new.append((slot, r))
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 170))
         p.drawRoundedRect(r, 3, 3)
@@ -52,6 +61,7 @@ class SlotOverlay(QWidget):
 
     def paintEvent(self, _e):
         cv = self.canvas
+        self._new = []
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         f = QFont(self.font())
@@ -67,11 +77,11 @@ class SlotOverlay(QWidget):
             has = cv.player(a) is not None
             if not has:
                 p.setPen(QColor(theme.FG_OFF))
-                msg = ("파일·폴더를 끌어다 놓거나  Ctrl+O" if empty_all else f"슬롯 {a + 1}  비어 있음")
+                msg = (tr("overlay.drop", key=KM.first_key("open")) if empty_all else tr("overlay.empty", n=a + 1))
                 p.drawText(rect, Qt.AlignCenter, msg)
             if self.show_labels and has:
                 self._pill(p, rect.left() + 8, rect.top() + 8, self.slot_text(a), a == cv.active_slot and multi,
-                           maxw=rect.width())
+                           maxw=rect.width(), slot=a)
             if multi and a == cv.active_slot:
                 self._frame(p, rect, theme.ACCENT, 2)
             elif multi:
@@ -82,18 +92,19 @@ class SlotOverlay(QWidget):
                 p.fillRect(rect, c)
                 self._frame(p, rect, theme.ACCENT, 3)
         p.end()
+        self.pills = self._new
 
     def _paint_pair(self, p, a, b, rect, multi):
         cv = self.canvas
         vert = cv.wipe_vertical
         if cv.layout == "diff":
             if self.show_labels:
-                t = f"차이  {a + 1} − {b + 1}"
+                t = tr("overlay.diff", a=a + 1, b=b + 1)
                 self._pill(p, rect.left() + 8, rect.top() + 8, t, False, maxw=rect.width())
                 y = rect.top() + 34
                 for i in (a, b):
                     if cv.player(i):
-                        self._pill(p, rect.left() + 8, y, self.slot_text(i), i == cv.active_slot, maxw=rect.width())
+                        self._pill(p, rect.left() + 8, y, self.slot_text(i), i == cv.active_slot, maxw=rect.width(), slot=i)
                         y += 28
             return
         pos = cv.wipe_pos
@@ -105,7 +116,7 @@ class SlotOverlay(QWidget):
             rb = QRectF(rect.left(), rect.top() + rect.height() * pos, rect.width(), rect.height() * (1 - pos))
         for i, r in ((a, ra), (b, rb)):
             if self.show_labels and cv.player(i):
-                self._pill(p, r.left() + 8, r.top() + 8, self.slot_text(i), i == cv.active_slot, maxw=r.width())
+                self._pill(p, r.left() + 8, r.top() + 8, self.slot_text(i), i == cv.active_slot, maxw=r.width(), slot=i)
             if i == cv.active_slot:
                 self._frame(p, r, theme.ACCENT, 2)
             if self.drop_slot == i:

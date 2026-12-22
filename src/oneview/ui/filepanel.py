@@ -1,6 +1,7 @@
 """왼쪽 파일 목록 패널: 현재 폴더의 파일·시퀀스(한 줄), 더블클릭 열기, 슬롯으로 끌어 넣기."""
 from __future__ import annotations
 
+import html
 import json
 from pathlib import Path
 
@@ -8,12 +9,17 @@ from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QPainter, QPixmap, QIcon
 from PySide6.QtWidgets import QAbstractItemView, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
+from . import actions as AC
 from . import theme
 from ..media import disp
 from .entries import Entry, list_entries
+from .i18n import tr
 
 MIME = "application/x-oneview-entries"
-BADGE = {"video": "영상", "image": "이미지", "seq": "시퀀스", "audio": "오디오"}
+
+
+def badge(kind: str) -> str:
+    return tr(f"badge.{kind}")
 
 
 def _badge_icon(kind: str) -> QIcon:
@@ -63,7 +69,7 @@ class FilePanel(QWidget):
         self.setObjectName("panel")
         self.folder: Path | None = None
         self.entries: list[Entry] = []
-        self.head = QLabel("파일 목록")
+        self.head = QLabel()
         self.head.setObjectName("panelhead")
         self.head.setFixedHeight(28)
         self.list = _List()
@@ -82,6 +88,20 @@ class FilePanel(QWidget):
         v.addWidget(self.list, 1)
         self.setMinimumWidth(160)
         self.list.itemDoubleClicked.connect(lambda it: self.openRequested.emit(self.entries[it.data(Qt.UserRole)]))
+        self.retranslate()
+
+    def retranslate(self):
+        """머리글·풍선을 현재 언어로 다시 쓴다"""
+        if self.folder is None:
+            self.head.setText(AC.BY_ID["panel_head"].name)
+            self.head.setToolTip(AC.tip("panel_head"))
+        else:
+            self.head.setText(tr("panel.count", name=disp(self.folder.name or str(self.folder)), n=len(self.entries)))
+            self.head.setToolTip(AC.tip("panel_head") + f"<div>{html.escape(disp(self.folder))}</div>")
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            e = self.entries[it.data(Qt.UserRole)]
+            it.setToolTip(f"{badge(e.kind)}  ·  {disp(e.path)}")
 
     def set_folder(self, folder, entries=None):
         folder = Path(folder)
@@ -89,14 +109,12 @@ class FilePanel(QWidget):
             return
         self.folder = folder
         self.entries = entries if entries is not None else list_entries(folder)
-        self.head.setText(f"{disp(folder.name or str(folder))}  ·  {len(self.entries)}개")
-        self.head.setToolTip(disp(folder))
         self.list.clear()
         for i, e in enumerate(self.entries):
             it = QListWidgetItem(_badge_icon(e.kind), e.label)
             it.setData(Qt.UserRole, i)
-            it.setToolTip(f"{BADGE[e.kind]}  ·  {disp(e.path)}")
             self.list.addItem(it)
+        self.retranslate()
 
     def index_of(self, source) -> int:
         return next((i for i, e in enumerate(self.entries) if e.matches(source)), -1)
