@@ -47,6 +47,12 @@ def main() -> int:
     if args[:1] == ["--version"]:  # 숨은 옵션: Qt 를 띄우지 않고 버전만
         print(f"{APP_ID} {app_version()}")
         return 0
+    if args[:1] == ["--check-update"]:  # 숨은 옵션: Qt 없이 업데이트 확인 결과 한 줄만 출력(HTTPS·CA 확인용)
+        from . import updater
+
+        r = updater.check_for_update()
+        print(f"{r.status} current={r.current} latest={r.release.version if r.release else None} error={r.error_kind}:{r.error}" if r.status == "error" else f"{r.status} current={r.current} latest={r.release.version if r.release else None}")
+        return 0
     _mutex = _hold_windows_mutex()  # noqa: F841  (프로세스가 끝날 때까지 유지)
     app = make_app()
     if args[:1] == ["--qa"]:  # 숨은 옵션: 설치본 검수 `--qa <미디어 폴더> <출력 폴더>` (src/oneview/qa.py). 사용자 설정·캐시는 건드리지 않는다

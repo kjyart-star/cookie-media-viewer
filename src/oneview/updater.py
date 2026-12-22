@@ -15,6 +15,7 @@ import os
 import plistlib
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import certifi
 from PySide6.QtCore import QThread, Signal
 
 from . import APP_ID, app_version
@@ -93,9 +95,14 @@ def _request(url: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers={"User-Agent": f"{APP_ID}/{app_version()}", "Accept": "application/vnd.github+json, */*"})
 
 
+def ssl_context() -> ssl.SSLContext:
+    """uv 파이썬·PyInstaller 묶음에는 시스템 CA 가 없어 certifi 의 CA 묶음을 쓴다(검증은 켠 채로)."""
+    return ssl.create_default_context(cafile=certifi.where())
+
+
 def _open(url: str, timeout: float):
     try:
-        return urllib.request.urlopen(_request(url), timeout=timeout)
+        return urllib.request.urlopen(_request(url), timeout=timeout, context=ssl_context())
     except urllib.error.HTTPError as e:
         if e.code in (401, 403, 404, 410):       # 비공개 저장소·릴리스 없음·호출 한도
             raise UpdateError("unavailable", f"HTTP {e.code}") from e

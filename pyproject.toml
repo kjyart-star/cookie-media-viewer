@@ -13,6 +13,7 @@ dependencies = [
     "psd-tools>=1.28.0",
     "pillow>=13.0.0",
     "tifffile>=2026.12.12",
+    "certifi>=2026.11.20",
 ]
 
 [dependency-groups]

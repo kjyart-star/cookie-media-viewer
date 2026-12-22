@@ -242,3 +242,20 @@ class TestSwapScript:
         app, new, bak, opened, dmg = self.run(tmp_path, False)  # 새 앱이 없으니 교체가 실패한다
         assert (app / "Contents" / "v").read_text() == "old" and not bak.exists()
         assert opened.read_text().strip() == str(app)          # 원래 앱이라도 다시 연다
+
+
+def test_ssl_context_uses_certifi(monkeypatch):
+    import certifi
+    import ssl
+
+    seen = {}
+    real = ssl.create_default_context
+
+    def spy(*a, **k):
+        seen.update(k)
+        return real(*a, **k)
+
+    monkeypatch.setattr(U.ssl, "create_default_context", spy)
+    ctx = U.ssl_context()
+    assert seen.get("cafile") == certifi.where()
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname

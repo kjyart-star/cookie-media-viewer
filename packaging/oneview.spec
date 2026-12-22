@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(SPECPATH).parent
 sys.path.insert(0, str(ROOT / "src"))
+import certifi  # noqa: E402
 from oneview.media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT  # noqa: E402
 
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
@@ -32,6 +33,7 @@ a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT / "src")],
     binaries=BINARIES,
+    datas=[(certifi.where(), "certifi")],
     hiddenimports=["PySide6.QtSvg", "PySide6.QtOpenGLWidgets", "OpenGL.platform.darwin", "OpenGL.platform.win32",
                    "oneview.qa", "oneview.updater", "oneview.migrate"],
     runtime_hooks=[str(ROOT / "packaging" / "rthook_libmpv.py")],
