@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 
 from .. import media
 from ..canvas import CHANNEL_NAMES, LAYOUTS, MAX_SLOTS, Canvas
-from ..media import Sequence, classify, detect_sequence
+from ..media import Sequence, classify, detect_sequence, disp
 from ..sync import SyncController
 from . import theme
 from .controls import SPEEDS, ControlBar
@@ -359,9 +359,11 @@ class MainWindow(QMainWindow):
                     entries.append(e)
                     folder = folder or p.parent
             else:
-                self.say(f"열 수 없음: {p.name}")
+                self.say(f"열 수 없음: {disp(p.name)}")
         if not entries:
             return
+        if len(paths) == 1 and Path(paths[0]).is_dir():
+            entries = entries[:1]  # 폴더 하나: 목록에는 전부 올리고 화면에는 첫 항목만 연다
         if first_slot is None:
             first_slot = self.canvas.active_slot if len(entries) == 1 else 0
         if folder and not (len(paths) == 1 and Path(paths[0]).is_dir()):
@@ -480,7 +482,7 @@ class MainWindow(QMainWindow):
         m.clear()
         rec = [p for p in self._recent() if Path(p).exists()]
         for p in rec:
-            self._act(m, Path(p).name, lambda p=p: self.open_paths([p]))
+            self._act(m, disp(Path(p).name), lambda p=p: self.open_paths([p]))
         if rec:
             m.addSeparator()
             self._act(m, "목록 지우기", lambda: self.cfg.setValue("recent", []))
@@ -797,7 +799,7 @@ class MainWindow(QMainWindow):
         f, _ = QFileDialog.getOpenFileName(self, "자막 불러오기", self._start_dir(), f"자막 ({SUB_EXT});;모든 파일 (*)")
         if f:
             p.add_subtitle(f)
-            self.say(f"자막: {Path(f).name}")
+            self.say(f"자막: {disp(Path(f).name)}")
 
     # ================= 단축키 =================
     def _build_keys(self):

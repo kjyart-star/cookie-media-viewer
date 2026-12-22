@@ -4,13 +4,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..media import Sequence, classify, detect_sequence, natural_key
+from ..media import Sequence, classify, detect_sequence, disp, natural_key
 
 
 def seq_label(seq: Sequence) -> str:
     """이름.[0001-0120].exr (자릿수 유지)"""
     w = seq.padding or 0
-    return f"{seq.prefix}{seq.sep}[{seq.first:0{w}d}-{seq.last:0{w}d}]{seq.ext}"
+    return disp(f"{seq.prefix}{seq.sep}[{seq.first:0{w}d}-{seq.last:0{w}d}]{seq.ext}")
 
 
 def seq_key(seq: Sequence) -> tuple:
@@ -30,7 +30,7 @@ class Entry:
 
     @property
     def label(self) -> str:
-        return seq_label(self.seq) if self.seq else self.path.name
+        return seq_label(self.seq) if self.seq else disp(self.path.name)
 
     def matches(self, source) -> bool:
         if source is None:

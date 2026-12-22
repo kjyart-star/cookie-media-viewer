@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 import OpenGL
 
@@ -13,6 +14,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, Signal  # noqa: E402
 from PySide6.QtGui import QOpenGLContext  # noqa: E402
 from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: E402
 
+from .media import classify  # noqa: E402
 from .player import DEFAULT_FPS, Player  # noqa: E402
 
 MAX_SLOTS = 4
@@ -294,6 +296,9 @@ class Canvas(QOpenGLWidget):
             s.dirty = True
         size = s.player.size
         if size == (0, 0):
+            # 영상이 없는 소스(오디오)를 새로 열면 이전 그림이 남지 않게 한다
+            if s.w and isinstance(s.player.source, Path) and classify(s.player.source) == "audio":
+                s.w = s.h = 0
             return
         if size != (s.w, s.h):
             self._alloc(s, *size)

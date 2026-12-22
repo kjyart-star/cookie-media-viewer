@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from . import decoders
-from .media import Sequence
+from .media import Sequence, disp
 
 locale.setlocale(locale.LC_NUMERIC, "C")  # mpv 요구. Qt 초기화 뒤에도 canvas 에서 다시 호출한다.
 import mpv  # noqa: E402
@@ -20,13 +20,16 @@ CACHE_DIR = Path(tempfile.gettempdir()) / "oneview-cache"
 class Player:
     """슬롯 하나의 재생기. GL 컨텍스트가 current 인 상태에서 create_render / render / free 를 부른다."""
 
-    def __init__(self, on_update=None):
+    def __init__(self, on_update=None, headless: bool = False):
         locale.setlocale(locale.LC_NUMERIC, "C")
         opts = dict(
             vo="libmpv", hwdec="auto-safe", hr_seek="yes", keep_open="yes",
             image_display_duration="inf", osc="no", input_default_bindings="no",
             input_vo_keyboard="no", pause="yes", terminal="no",
         )
+        if headless:  # 창·GL 없이 속성만 읽는 점검용(scripts/pathcheck.py)
+            opts["vo"] = "null"
+            opts["ao"] = "null"
         if os.environ.get("ONEVIEW_NOAUDIO"):
             opts["ao"] = "null"
         self.m = mpv.MPV(**opts)
@@ -236,4 +239,4 @@ class Player:
     def title(self) -> str:
         if isinstance(self.source, Sequence):
             return self.source.label
-        return self.source.name if self.source else ""
+        return disp(self.source.name) if self.source else ""

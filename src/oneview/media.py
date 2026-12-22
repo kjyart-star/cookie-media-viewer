@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,7 +31,13 @@ def classify(path) -> str:
     return "unknown"
 
 
+def disp(name) -> str:
+    """화면 표시용 이름(NFC). 맥은 파일명을 자모 분리(NFD)로 줄 수 있다. 파일을 여는 경로에는 쓰지 않는다."""
+    return unicodedata.normalize("NFC", str(name))
+
+
 def natural_key(name: str):
+    name = unicodedata.normalize("NFC", name)
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
 
 
@@ -87,7 +94,7 @@ class Sequence:
 
     @property
     def label(self) -> str:
-        return f"{self.prefix}{self.sep}[{self.first}-{self.last}]{self.ext}"
+        return disp(f"{self.prefix}{self.sep}[{self.first}-{self.last}]{self.ext}")
 
 
 def detect_sequence(path) -> Sequence | None:

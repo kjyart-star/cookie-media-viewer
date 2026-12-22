@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QPainter, QPixmap, QIcon
 from PySide6.QtWidgets import QAbstractItemView, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
 from . import theme
+from ..media import disp
 from .entries import Entry, list_entries
 
 MIME = "application/x-oneview-entries"
@@ -88,13 +89,13 @@ class FilePanel(QWidget):
             return
         self.folder = folder
         self.entries = entries if entries is not None else list_entries(folder)
-        self.head.setText(f"{folder.name or str(folder)}  ·  {len(self.entries)}개")
-        self.head.setToolTip(str(folder))
+        self.head.setText(f"{disp(folder.name or str(folder))}  ·  {len(self.entries)}개")
+        self.head.setToolTip(disp(folder))
         self.list.clear()
         for i, e in enumerate(self.entries):
             it = QListWidgetItem(_badge_icon(e.kind), e.label)
             it.setData(Qt.UserRole, i)
-            it.setToolTip(f"{BADGE[e.kind]}  ·  {e.path}")
+            it.setToolTip(f"{BADGE[e.kind]}  ·  {disp(e.path)}")
             self.list.addItem(it)
 
     def index_of(self, source) -> int:

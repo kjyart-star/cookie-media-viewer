@@ -11,7 +11,7 @@ CFG = tempfile.mkdtemp(prefix="oneview-cfg-")
 os.environ["ONEVIEW_SETTINGS_DIR"] = CFG
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from PySide6.QtCore import QMimeData, QPointF, QUrl, Qt  # noqa: E402
-from PySide6.QtGui import QDropEvent  # noqa: E402
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from oneview.__main__ import make_app  # noqa: E402
@@ -293,6 +293,68 @@ dlg = ShortcutsDialog(win); dlg.show(); pump(200)
 dlg.grab().save(str(OUT / f"11_shortcuts_{win.width()}.png"))
 dlg.close()
 win.menuBar().actions()[3].menu().hide()
+# ---- 실제 OS 드래그 경로: 커서 아래 위젯 -> acceptDrops 인 첫 조상에 Enter -> Move -> Drop 순서로 전달 ----
+import shutil  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+DND = Path(tempfile.mkdtemp(prefix="oneview-dnd-")) / "한글 폴더" / "테스트 (1)"
+DND.mkdir(parents=True)
+from PIL import Image  # noqa: E402
+for nm, col in (("결전 컷 (1).png", (200, 30, 30)), ("日本語 テスト.png", (30, 200, 30)), ("plain.png", (30, 30, 200))):
+    Image.new("RGB", (320, 180), col).save(DND / nm)
+
+
+def dnd(child, local_pt, urls, label, expect_accept=True):
+    """child 위젯 안의 local_pt 에 urls 를 놓는다. Qt 처럼 acceptDrops 인 첫 조상으로 라우팅."""
+    w = child
+    while w is not None and not w.acceptDrops():
+        w = w.parentWidget()
+    if w is None:
+        check(f"DnD {label}: 받을 위젯 없음", False)
+        return False
+    pos = QPointF(w.mapFromGlobal(child.mapToGlobal(local_pt.toPoint())))
+    md = QMimeData()
+    md.setUrls(urls)
+    en = QDragEnterEvent(pos.toPoint(), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(w, en)
+    mv = QDragMoveEvent(pos.toPoint(), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(w, mv)
+    dp = QDropEvent(pos, Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(w, dp)
+    ok = en.isAccepted() and mv.isAccepted() and dp.isAccepted()
+    check(f"DnD {label}: 수신={type(w).__name__} enter/move/drop 수락", ok == expect_accept,
+          f"{en.isAccepted()},{mv.isAccepted()},{dp.isAccepted()}")
+    pump(500)
+    return ok
+
+
+U = QUrl.fromLocalFile
+win.set_panel(True)
+for i in range(4):
+    win.clear_slot(i)
+cv.set_layout("single")
+cv.set_active_slot(0)
+dnd(cv, QPointF(cv.width() / 2, cv.height() / 2), [U(str(DND / "결전 컷 (1).png"))], "캔버스 위 한글·공백 파일 1개")
+check("  → 슬롯 0 로드", ready([0]) and cv.player(0).title == "결전 컷 (1).png", str(cv.player(0) and cv.player(0).title))
+cv.set_layout("side")
+dnd(cv, QPointF(cv.width() * 0.75, cv.height() / 2), [U(str(DND / "日本語 テスト.png"))], "슬롯 2(오른쪽) 위 일본어 파일")
+check("  → 슬롯 1 로드", ready([1]) and cv.player(1).title == "日本語 テスト.png", str(cv.player(1) and cv.player(1).title))
+dnd(cv, QPointF(cv.width() / 2, cv.height() / 2), [U(str(DND / "plain.png")), U(str(DND / "결전 컷 (1).png"))], "캔버스 위 파일 2개")
+check("  → 슬롯 0,1 순서대로", wait(lambda: cv.player(0).title == "plain.png" and cv.player(1) and cv.player(1).title == "결전 컷 (1).png"))
+dnd(cv, QPointF(cv.width() / 2, cv.height() / 2), [U(str(DND))], "캔버스 위 폴더")
+check("  → 목록 3개·첫 항목만 열림", len(win.panel.entries) == 3 and win.panel.folder == DND, f"{len(win.panel.entries)}")
+for i in range(1, 4):
+    win.clear_slot(i)
+dnd(win.panel.list.viewport(), QPointF(30, 30), [U(str(DND / "日本語 テスト.png"))], "파일 목록 패널 위 파일")
+check("  → 선택 슬롯에 로드", wait(lambda: cv.player(cv.active_slot) and cv.player(cv.active_slot).title == "日本語 テスト.png"))
+dnd(win.panel.list.viewport(), QPointF(30, 30), [U(str(DND))], "파일 목록 패널 위 폴더")
+dnd(win.panel.head, QPointF(10, 10), [U(str(DND / "plain.png"))], "파일 목록 머리 위 파일")
+dnd(win.controls, QPointF(20, 10), [U(str(DND / "plain.png"))], "조작 막대 위 파일")
+dnd(win.statusbar, QPointF(20, 5), [U(str(DND / "plain.png"))], "상태줄 위 파일")
+# 파일 참조 URL(file:///.file/id=...) 은 Qt 가 mac 드래그 변환에서 푼다 — 여기서는 한글 경로 왕복만 확인
+check("QUrl 한글 경로 왕복", QUrl.fromLocalFile(str(DND / "결전 컷 (1).png")).toLocalFile() == str(DND / "결전 컷 (1).png"))
+cv.set_layout("single")
+shutil.rmtree(DND.parent.parent, ignore_errors=True)
+
 # 설정 저장
 win.set_policy("ask")
 win.close()

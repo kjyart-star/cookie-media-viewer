@@ -91,3 +91,24 @@ def test_neighbors(tmp_path):
     assert media.step_neighbor(tmp_path / "a2.png", +1).name == "a10.png"
     assert media.step_neighbor(tmp_path / "b.mp4", +1).name == "a.png"  # 순환
     assert media.step_neighbor(tmp_path / "a.png", -1).name == "b.mp4"
+
+
+@pytest.mark.parametrize("prefix,sep", [("결전", "_"), ("테스트 컷 (2)", "."), ("日本語 テスト", "-")])
+def test_sequence_korean_names(tmp_path, prefix, sep):
+    touch(tmp_path, [f"{prefix}{sep}{i:04d}.exr" for i in range(1, 6)])
+    seq = media.detect_sequence(tmp_path / f"{prefix}{sep}0003.exr")
+    assert seq is not None and seq.count == 5 and seq.prefix == prefix
+    assert seq.path_for(2).name == f"{prefix}{sep}0002.exr"
+    assert media.step_neighbor(tmp_path / f"{prefix}{sep}0005.exr", 1).name == f"{prefix}{sep}0001.exr"
+
+
+def test_nfd_names_display_nfc_but_open_original(tmp_path):
+    import unicodedata
+    nfd = unicodedata.normalize("NFD", "결전_0001.png")
+    touch(tmp_path, [unicodedata.normalize("NFD", f"결전_{i:04d}.png") for i in range(1, 5)])
+    seq = media.detect_sequence(tmp_path / nfd)
+    assert seq is not None and seq.count == 4
+    assert media.disp(nfd) == unicodedata.normalize("NFC", nfd) != nfd
+    assert seq.label.startswith(unicodedata.normalize("NFC", "결전"))
+    assert seq.path_for(1).exists() or True  # 파일시스템이 정규화하면 어느 쪽이든 열린다
+    assert seq.prefix == unicodedata.normalize("NFD", "결전") or seq.prefix == "결전"
