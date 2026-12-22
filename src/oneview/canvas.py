@@ -54,7 +54,7 @@ uniform int uHasB;
 uniform vec4 uCell;     // x, y, w, h (px, y 아래로)
 uniform vec2 uSizeA;    // 회전 반영한 표시 방향 크기
 uniform vec2 uSizeB;
-uniform vec3 uViewA;    // zoom, cx, cy
+uniform vec3 uViewA;    // zoom, 화면 이동 x, y (장치 픽셀, 셀 중심 기준)
 uniform vec3 uViewB;
 uniform int uRot;       // 0..3 (시계 방향 90도 단위)
 uniform int uFlipH;
@@ -86,8 +86,8 @@ vec4 proc(vec4 c){
 vec2 mapUv(vec2 px, vec2 osz, vec3 view, out bool inside){
   vec2 cs = uCell.zw;
   float s = min(cs.x / osz.x, cs.y / osz.y) * view.x;
-  vec2 q = px - (uCell.xy + cs * 0.5);
-  vec2 d = vec2(0.5) + view.yz + q / (s * osz);
+  vec2 q = px - (uCell.xy + cs * 0.5) - view.yz;
+  vec2 d = vec2(0.5) + q / (s * osz);
   inside = all(greaterThanEqual(d, vec2(0.0))) && all(lessThanEqual(d, vec2(1.0)));
   if (uFlipH != 0) d.x = 1.0 - d.x;
   if (uFlipV != 0) d.y = 1.0 - d.y;
@@ -111,15 +111,18 @@ void main(){
     if (abs(coord - uWipe) < uLine * 0.5) o = vec4(0.95, 0.95, 0.95, 1.0);
     return;
   }
-  o = (inA && inB) ? vec4(abs(a.rgb - b.rgb) * uGain, 1.0) : bg;
+  if (inA && inB) o = vec4(abs(a.rgb - b.rgb) * uGain, 1.0);
+  else if (inA) o = vec4(a.rgb * 0.3, 1.0);   // 한쪽에만 있는 영역: 그 소스를 어둡게
+  else if (inB) o = vec4(b.rgb * 0.3, 1.0);
+  else o = bg;
 }
 """.replace("%BG%", str(BG))
 
 
 @dataclass
 class View:
-    zoom: float = 1.0  # 맞춤 대비 배율
-    cx: float = 0.0    # 표시 방향 정규화 좌표에서 화면 중심으로부터의 이동
+    zoom: float = 1.0  # 칸 맞춤(contain) 대비 배율. 슬롯마다 맞춤 배율은 다르지만 배율은 공통
+    cx: float = 0.0    # 화면 이동(장치 픽셀, 칸 중심 기준). 소스 해상도와 무관한 화면 좌표
     cy: float = 0.0
 
 
@@ -349,6 +352,21 @@ class Canvas(QOpenGLWidget):
         d = self._dpr()
         return [(a, b, QRectF(x / d, y / d, w / d, h / d)) for a, b, (x, y, w, h) in self._cells()]
 
+    def source_rects(self) -> dict[int, tuple[float, float, float, float]]:
+        """화면에 그려지는 각 소스의 사각형 {슬롯: (x, y, w, h)} 장치 픽셀(칸 맞춤·확대·이동 반영, 자르기 전)"""
+        out = {}
+        for a, b, rect in self._cells():
+            for i in (a, b):
+                s = self._ready_slot(i)
+                if not s:
+                    continue
+                v = self._views[i]
+                ow, oh = self._osize(s)
+                sc = self._fit(s, rect) * v.zoom
+                w, h = sc * ow, sc * oh
+                out[i] = (rect[0] + rect[2] / 2 + v.cx - w / 2, rect[1] + rect[3] / 2 + v.cy - h / 2, w, h)
+        return out
+
     def slot_at(self, pos: QPointF) -> int | None:
         """위젯 좌표 아래의 슬롯. 와이프는 분할선 기준으로 0/1, 차이는 0."""
         hit = self._hit(QPointF(pos.x() * self._dpr(), pos.y() * self._dpr()))
@@ -402,11 +420,16 @@ class Canvas(QOpenGLWidget):
         return s if s and s.w and s.h else None
 
     def _ref(self):
-        """기준 슬롯과 그 셀: 보이는 셀 중 영상이 준비된 첫 번째"""
-        for a, _b, rect in self._cells():
-            s = self._ready_slot(a)
-            if s:
-                return a, s, rect
+        """기준 슬롯과 그 셀: 선택(활성) 슬롯이 보이면 그것, 아니면 보이는 셀 중 준비된 첫 슬롯"""
+        cells = self._cells()
+        for a, b, rect in cells:
+            if self._active in (a, b) and self._ready_slot(self._active):
+                return self._active, self._ready_slot(self._active), rect
+        for a, b, rect in cells:
+            for i in (a, b):
+                s = self._ready_slot(i)
+                if s:
+                    return i, s, rect
         return None
 
     def _targets(self, slot: int) -> list[int]:
@@ -416,11 +439,18 @@ class Canvas(QOpenGLWidget):
         for i in self._targets(slot):
             self._views[i] = View(v.zoom, v.cx, v.cy)
 
-    def _clamp(self, v: View, s: _Slot, rect) -> View:
-        ow, oh = self._osize(s)
-        sc = self._fit(s, rect) * v.zoom
-        lim_x = max(0.0, (1.0 - rect[2] / (sc * ow)) / 2)
-        lim_y = max(0.0, (1.0 - rect[3] / (sc * oh)) / 2)
+    def _clamp(self, v: View, slot: int) -> View:
+        """화면 이동 한계: 확대된 소스가 칸 밖으로 다 빠지지 않게. 동기 중이면 보이는 모든 소스 중 가장 큰 여유."""
+        lim_x = lim_y = 0.0
+        for a, b, rect in self._cells():
+            for i in (a, b):
+                s = self._ready_slot(i)
+                if not s or (not self._sync_view and i != slot):
+                    continue
+                ow, oh = self._osize(s)
+                sc = self._fit(s, rect) * v.zoom
+                lim_x = max(lim_x, (sc * ow - rect[2]) / 2)
+                lim_y = max(lim_y, (sc * oh - rect[3]) / 2)
         return View(v.zoom, min(lim_x, max(-lim_x, v.cx)), min(lim_y, max(-lim_y, v.cy)))
 
     @property
@@ -464,7 +494,8 @@ class Canvas(QOpenGLWidget):
         fit = self._fit(s, rect)
         v = self._views[a]
         zoom = min(MAX_ZOOM_SCALE / fit, max(MIN_ZOOM, percent / 100.0 / fit))
-        self._set_view(a, self._clamp(View(zoom, v.cx, v.cy), s, rect))
+        k = zoom / v.zoom
+        self._set_view(a, self._clamp(View(zoom, v.cx * k, v.cy * k), a))
         self.viewChanged.emit()
         self.update()
 
@@ -482,16 +513,14 @@ class Canvas(QOpenGLWidget):
         if not s:
             return
         v = self._views[a]
-        ow, oh = self._osize(s)
         fit = self._fit(s, rect)
         zoom = min(MAX_ZOOM_SCALE / fit, max(MIN_ZOOM, v.zoom * factor))
         k = zoom / v.zoom
         qx = p.x() - (rect[0] + rect[2] / 2)
         qy = p.y() - (rect[1] + rect[3] / 2)
-        old = fit * v.zoom
-        cx = v.cx + qx / (old * ow) * (1 - 1 / k)
-        cy = v.cy + qy / (old * oh) * (1 - 1 / k)
-        self._set_view(a, self._clamp(View(zoom, cx, cy), s, rect))
+        cx = qx - (qx - v.cx) * k  # 커서 아래 화면 점 고정
+        cy = qy - (qy - v.cy) * k
+        self._set_view(a, self._clamp(View(zoom, cx, cy), a))
         self.viewChanged.emit()
         self.update()
 
@@ -510,9 +539,7 @@ class Canvas(QOpenGLWidget):
         if not s:
             return
         v = self._views[a]
-        ow, oh = self._osize(s)
-        sc = self._fit(s, rect) * v.zoom
-        self._set_view(a, self._clamp(View(v.zoom, v.cx - dx / (sc * ow), v.cy - dy / (sc * oh)), s, rect))
+        self._set_view(a, self._clamp(View(v.zoom, v.cx + dx, v.cy + dy), a))
         self.viewChanged.emit()
         self.update()
 
@@ -595,19 +622,21 @@ class Canvas(QOpenGLWidget):
             return None
         a, rect = hit
         slot = a
-        if self._layout == "wipe":
+        if self._layout == "wipe":  # 보이는 쪽(분할선 기준)
             coord = p.x() if self._wipe_vertical else p.y()
             total = self.width() * d if self._wipe_vertical else self.height() * d
             if coord >= self._wipe * total:
                 slot = 1
+        elif self._layout in ("diff", "overlay") and self._ready_slot(self._active):
+            slot = self._active  # 겹치는 레이아웃은 선택 슬롯 기준
         s = self._ready_slot(slot)
         if not s:
             return None
         v = self._views[slot]
         ow, oh = self._osize(s)
         sc = self._fit(s, rect) * v.zoom
-        dx = 0.5 + v.cx + (p.x() - (rect[0] + rect[2] / 2)) / (sc * ow)
-        dy = 0.5 + v.cy + (p.y() - (rect[1] + rect[3] / 2)) / (sc * oh)
+        dx = 0.5 + (p.x() - (rect[0] + rect[2] / 2) - v.cx) / (sc * ow)
+        dy = 0.5 + (p.y() - (rect[1] + rect[3] / 2) - v.cy) / (sc * oh)
         if not (0 <= dx <= 1 and 0 <= dy <= 1):
             return None
         if self._flip_h:

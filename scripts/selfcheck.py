@@ -319,6 +319,97 @@ ready([0, 1])
 pump(600)
 grab("mixed_seq_video")
 
+# ---------- 9. 종횡비 회귀: 해상도·종횡비가 크게 다른 두 장(2688x1520 JPG, 3840x329 PNG) ----------
+AR_A, AR_B = OUT / "ar_a_2688x1520.jpg", OUT / "ar_b_3840x329.png"
+for (w_, h_), path in (((2688, 1520), AR_A), ((3840, 329), AR_B)):
+    gx = np.linspace(0, 255, w_, dtype=np.uint8)[None, :].repeat(h_, 0)
+    gy = np.linspace(0, 255, h_, dtype=np.uint8)[:, None].repeat(w_, 1)
+    Image.fromarray(np.stack([gx, gy, np.full((h_, w_), 90, np.uint8)], -1)).save(path)
+cv.load(0, AR_A)
+cv.load(1, AR_B)
+cv.clear(2)
+cv.clear(3)
+wait(lambda: (cv._slots[0].w, cv._slots[0].h) == (2688, 1520) and (cv._slots[1].w, cv._slots[1].h) == (3840, 329), 10)
+pump(800)
+RATIO = {0: 2688 / 1520, 1: 3840 / 329}
+cv.set_rotation(0)
+cv.fit()
+
+
+def bbox_ratio(img, region):
+    """BG(26/255)가 아닌 픽셀의 bbox 가로/세로. region=(x0,y0,x1,y1) 장치 픽셀"""
+    x0, y0, x1, y1 = (int(v) for v in region)
+    m = (np.abs(img[y0:y1, x0:x1] - BG255).max(axis=2) > 8)
+    ys, xs = np.where(m)
+    if len(xs) == 0:
+        return None
+    return (xs.max() - xs.min() + 1) / (ys.max() - ys.min() + 1)
+
+
+BG255 = 0.10 * 255
+def ar_ok(label, got, slot):
+    ok = got is not None and abs(got / RATIO[slot] - 1) <= 0.02
+    check(f"종횡비 {label}", ok, f"그려진 비={got and round(got, 3)} 원본={RATIO[slot]:.3f}")
+
+
+def geometry_ok(label):
+    rects = cv.source_rects()
+    ok = set(rects) >= {0, 1} and all(abs(r[2] / r[3] / RATIO[i] - 1) <= 0.02 for i, r in rects.items())
+    check(f"종횡비(기하) {label}", ok, f"{ {i: round(r[2] / r[3], 3) for i, r in rects.items()} }")
+
+
+for lay in ("side", "stack", "quad"):
+    cv.set_layout(lay)
+    pump(300)
+    img = grab(f"ar_{lay}")
+    for slot, (_a, _b, rect) in zip((0, 1), [c for c in cv._cells() if c[0] in (0, 1)]):
+        ar_ok(f"{lay} 슬롯{slot}", bbox_ratio(img, (rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3])), slot)
+    geometry_ok(lay)
+H_, W_ = img.shape[:2]
+full = (0, 0, W_, H_)
+cv.set_layout("wipe")
+for pos, slot in ((1.0, 0), (0.0, 1)):
+    cv.set_wipe(pos, True)
+    pump(300)
+    img = grab(f"ar_wipe_{slot}")
+    ar_ok(f"wipe 슬롯{slot}", bbox_ratio(img, (4, 0, W_ - 4, H_)), slot)
+geometry_ok("wipe")
+cv.set_layout("overlay")
+for slot in (0, 1):
+    cv.set_active_slot(slot)
+    pump(300)
+    img = grab(f"ar_overlay_{slot}")
+    ar_ok(f"overlay 슬롯{slot}", bbox_ratio(img, full), slot)
+cv.set_active_slot(0)
+cv.set_layout("diff")
+pump(300)
+img = grab("ar_diff")
+ar_ok("diff 큰 쪽(한쪽만 있는 영역은 어둡게 표시)", bbox_ratio(img, full), 0)
+geometry_ok("diff")
+# 확대·이동은 화면 기준으로 동기: 같은 배율로 확대되고 가운데가 같은 점에 놓인다
+for lay in ("wipe", "diff", "overlay"):
+    cv.set_layout(lay)
+    cv.fit()
+    cv.zoom_by(3.0, QPointF(cv.width() * 0.6, cv.height() * 0.5))
+    pump(200)
+    r = cv.source_rects()
+    cell = cv._cells()[0][2]
+    z = [r[i][2] / (cv._fit(cv._slots[i], cell) * cv._osize(cv._slots[i])[0]) for i in r]
+    cx = [r[i][0] + r[i][2] / 2 for i in r]
+    same = cv._views[0] == cv._views[1]  # 겹치기는 한 번에 한 소스만 보이므로 뷰 동일성으로 확인
+    check(f"확대 동기 {lay}", same and max(cx) - min(cx) < 1e-3 and all(abs(v - 3.0) < 1e-6 for v in z),
+          f"배율={z} 중심x={cx}")
+    if lay != "overlay":
+        geometry_ok(f"{lay} 확대 후")
+cv.fit()
+cv.set_active_slot(1)
+cv.set_layout("side")
+cv.actual_size()
+check("100%는 선택 슬롯 기준", abs(cv.zoom_percent - 100) < 0.5 and abs(cv.source_rects()[1][2] / 3840 - 1.0) < 0.01,
+      f"{cv.zoom_percent:.1f}%")
+cv.set_active_slot(0)
+cv.fit()
+
 win.close()
 pump(200)
 fails = [r for r in results if not r[1]]
