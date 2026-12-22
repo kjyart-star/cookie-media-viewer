@@ -1,0 +1,718 @@
+"""GL 합성 화면. 슬롯마다 원본 해상도 FBO(RGBA16F)에 mpv 가 그리고, 셰이더가 레이아웃대로 합성한다."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import OpenGL
+
+OpenGL.ERROR_CHECKING = False
+OpenGL.ERROR_LOGGING = False
+from OpenGL import GL  # noqa: E402
+from PySide6.QtCore import QPointF, Qt, Signal  # noqa: E402
+from PySide6.QtGui import QOpenGLContext  # noqa: E402
+from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: E402
+
+from .player import DEFAULT_FPS, Player  # noqa: E402
+
+MAX_SLOTS = 4
+GL_RGBA16F = 0x881A
+GL_HALF_FLOAT = 0x140B
+MAX_ZOOM_SCALE = 64.0  # 6400%
+MIN_ZOOM = 0.05
+NEAREST_FROM = 4.0  # 400% 이상은 최근접
+GAP = 2  # 셀 사이 간격(장치 픽셀)
+BG = 0.10
+
+LAYOUTS = {
+    "single": "단일", "side": "좌우", "stack": "상하", "quad": "2x2",
+    "wipe": "와이프", "diff": "차이", "overlay": "겹치기",
+}
+CHANNELS = {"rgb": 0, "r": 1, "g": 2, "b": 3, "a": 4, "luma": 5}
+CHANNEL_NAMES = {"rgb": "RGB", "r": "R", "g": "G", "b": "B", "a": "A", "luma": "휘도"}
+
+VERT = """#version 410 core
+uniform vec4 uRect;
+uniform vec2 uWin;
+out vec2 vPx;
+void main(){
+  vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  vec2 p = mix(uRect.xy, uRect.zw, c);
+  vPx = p;
+  gl_Position = vec4(p.x / uWin.x * 2.0 - 1.0, 1.0 - p.y / uWin.y * 2.0, 0.0, 1.0);
+}
+"""
+
+FRAG = """#version 410 core
+in vec2 vPx;
+out vec4 o;
+uniform sampler2D uTexA;
+uniform sampler2D uTexB;
+uniform int uMode;      // 0 단일, 1 와이프, 2 차이
+uniform int uHasA;
+uniform int uHasB;
+uniform vec4 uCell;     // x, y, w, h (px, y 아래로)
+uniform vec2 uSizeA;    // 회전 반영한 표시 방향 크기
+uniform vec2 uSizeB;
+uniform vec3 uViewA;    // zoom, cx, cy
+uniform vec3 uViewB;
+uniform int uRot;       // 0..3 (시계 방향 90도 단위)
+uniform int uFlipH;
+uniform int uFlipV;
+uniform int uChannel;
+uniform float uExp;
+uniform float uGamma;
+uniform float uGain;
+uniform float uWipe;    // 분할선 위치(px)
+uniform int uWipeVert;  // 1: 세로선(좌우 분할)
+uniform float uLine;    // 분할선 두께(px)
+
+vec3 toLin(vec3 c){ c = max(c, 0.0); return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+vec3 toSrgb(vec3 c){ c = max(c, 0.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
+
+vec4 proc(vec4 c){
+  vec3 rgb = c.rgb;
+  if (uChannel == 1) rgb = vec3(c.r);
+  else if (uChannel == 2) rgb = vec3(c.g);
+  else if (uChannel == 3) rgb = vec3(c.b);
+  else if (uChannel == 4) rgb = vec3(c.a);
+  else if (uChannel == 5) rgb = vec3(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)));
+  if (uExp != 0.0) rgb = toSrgb(toLin(rgb) * exp2(uExp));
+  if (uGamma != 1.0) rgb = pow(max(rgb, 0.0), vec3(1.0 / uGamma));
+  return vec4(rgb, 1.0);
+}
+
+// 화면 위치 -> 슬롯 텍스처 좌표. inside=false 면 영상 밖.
+vec2 mapUv(vec2 px, vec2 osz, vec3 view, out bool inside){
+  vec2 cs = uCell.zw;
+  float s = min(cs.x / osz.x, cs.y / osz.y) * view.x;
+  vec2 q = px - (uCell.xy + cs * 0.5);
+  vec2 d = vec2(0.5) + view.yz + q / (s * osz);
+  inside = all(greaterThanEqual(d, vec2(0.0))) && all(lessThanEqual(d, vec2(1.0)));
+  if (uFlipH != 0) d.x = 1.0 - d.x;
+  if (uFlipV != 0) d.y = 1.0 - d.y;
+  vec2 u = d;
+  if (uRot == 1) u = vec2(d.y, 1.0 - d.x);
+  else if (uRot == 2) u = vec2(1.0 - d.x, 1.0 - d.y);
+  else if (uRot == 3) u = vec2(1.0 - d.y, d.x);
+  return u;
+}
+
+void main(){
+  vec4 bg = vec4(vec3(%BG%), 1.0);
+  bool inA = false, inB = false;
+  vec4 a = bg, b = bg;
+  if (uHasA != 0) { vec2 u = mapUv(vPx, uSizeA, uViewA, inA); if (inA) a = proc(texture(uTexA, u)); }
+  if (uMode != 0 && uHasB != 0) { vec2 u = mapUv(vPx, uSizeB, uViewB, inB); if (inB) b = proc(texture(uTexB, u)); }
+  if (uMode == 0) { o = a; return; }
+  if (uMode == 1) {
+    float coord = uWipeVert != 0 ? vPx.x : vPx.y;
+    o = coord < uWipe ? a : b;
+    if (abs(coord - uWipe) < uLine * 0.5) o = vec4(0.95, 0.95, 0.95, 1.0);
+    return;
+  }
+  o = (inA && inB) ? vec4(abs(a.rgb - b.rgb) * uGain, 1.0) : bg;
+}
+""".replace("%BG%", str(BG))
+
+
+@dataclass
+class View:
+    zoom: float = 1.0  # 맞춤 대비 배율
+    cx: float = 0.0    # 표시 방향 정규화 좌표에서 화면 중심으로부터의 이동
+    cy: float = 0.0
+
+
+class _Slot:
+    def __init__(self, player: Player):
+        self.player = player
+        self.fbo = 0
+        self.tex = 0
+        self.w = 0
+        self.h = 0
+        self.dirty = True
+        self.filter_nearest: bool | None = None
+
+
+class Canvas(QOpenGLWidget):
+    viewChanged = Signal()
+    layoutChanged = Signal(str)
+    slotsChanged = Signal()
+    doubleClicked = Signal()
+    pixelHovered = Signal(object)  # pixel_at() 결과 dict 또는 None
+    _frame = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._slots: list[_Slot | None] = [None] * MAX_SLOTS
+        self._pending_loads: list[tuple] = []
+        self._layout = "single"
+        self._active = 0
+        self._views = [View() for _ in range(MAX_SLOTS)]
+        self._sync_view = True
+        self._rot = 0
+        self._flip_h = False
+        self._flip_v = False
+        self._channel = "rgb"
+        self._exposure = 0.0
+        self._gamma = 1.0
+        self._gain = 1.0
+        self._wipe = 0.5
+        self._wipe_vertical = True
+        self._drag = None  # ("pan", slot, rect) | ("wipe",)
+        self._last = QPointF()
+        self._ready = False
+        self.frames_painted = 0
+        self._prog = 0
+        self._vao = 0
+        self._loc: dict[str, int] = {}
+        self._frame.connect(self.update)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setAcceptDrops(False)  # 끌어다 놓기는 메인 창이 받는다
+
+    # ================= GL 초기화 =================
+    def initializeGL(self):
+        import locale
+        locale.setlocale(locale.LC_NUMERIC, "C")
+        self._prog = self._link(VERT, FRAG)
+        self._vao = GL.glGenVertexArrays(1)
+        self._loc = {}
+        self._ready = True
+        for args in self._pending_loads:
+            self.load(*args)
+        self._pending_loads.clear()
+
+    def _link(self, vs_src, fs_src):
+        def comp(kind, src):
+            sh = GL.glCreateShader(kind)
+            GL.glShaderSource(sh, src)
+            GL.glCompileShader(sh)
+            if not GL.glGetShaderiv(sh, GL.GL_COMPILE_STATUS):
+                raise RuntimeError(GL.glGetShaderInfoLog(sh).decode())
+            return sh
+        p = GL.glCreateProgram()
+        GL.glAttachShader(p, comp(GL.GL_VERTEX_SHADER, vs_src))
+        GL.glAttachShader(p, comp(GL.GL_FRAGMENT_SHADER, fs_src))
+        GL.glLinkProgram(p)
+        if not GL.glGetProgramiv(p, GL.GL_LINK_STATUS):
+            raise RuntimeError(GL.glGetProgramInfoLog(p).decode())
+        return p
+
+    def _u(self, name):
+        loc = self._loc.get(name)
+        if loc is None:
+            loc = self._loc[name] = GL.glGetUniformLocation(self._prog, name)
+        return loc
+
+    # ================= 슬롯 =================
+    def players(self) -> list[Player | None]:
+        """슬롯 4개의 Player (없으면 None)"""
+        return [s.player if s else None for s in self._slots]
+
+    def player(self, i: int) -> Player | None:
+        return self._slots[i].player if self._slots[i] else None
+
+    @property
+    def slot_count(self) -> int:
+        return max((i + 1 for i, s in enumerate(self._slots) if s), default=0)
+
+    def load(self, slot: int, source, fps: float = DEFAULT_FPS):
+        """slot(0~3)에 파일 경로 또는 media.Sequence 를 불러온다. 창이 뜨기 전 호출은 보류된다."""
+        if not self._ready:
+            self._pending_loads.append((slot, source, fps))
+            return
+        self.makeCurrent()
+        try:
+            if self._slots[slot] is None:
+                p = Player(on_update=self._frame.emit)
+                p.create_render(self._get_proc_address)
+                self._slots[slot] = _Slot(p)
+            s = self._slots[slot]
+            s.player.load(source, fps)
+            s.dirty = True
+        finally:
+            self.doneCurrent()
+        self.slotsChanged.emit()
+        self.update()
+
+    def clear(self, slot: int):
+        s = self._slots[slot]
+        if not s:
+            return
+        self.makeCurrent()
+        self._free_slot(s)
+        self._slots[slot] = None
+        self.doneCurrent()
+        self.slotsChanged.emit()
+        self.update()
+
+    @staticmethod
+    def _get_proc_address(name):
+        c = QOpenGLContext.currentContext()
+        a = c.getProcAddress(name) if c else None
+        return int(a) if a else 0
+
+    def _free_slot(self, s: _Slot):
+        s.player.free()
+        if s.fbo:
+            GL.glDeleteFramebuffers(1, [s.fbo])
+            GL.glDeleteTextures([s.tex])
+
+    def shutdown(self):
+        """종료 전에 mpv·GL 자원 해제"""
+        if not self._ready:
+            return
+        self.makeCurrent()
+        for i, s in enumerate(self._slots):
+            if s:
+                self._free_slot(s)
+                self._slots[i] = None
+        self.doneCurrent()
+
+    def _alloc(self, s: _Slot, w: int, h: int):
+        if not s.fbo:
+            s.fbo = int(GL.glGenFramebuffers(1))
+            s.tex = int(GL.glGenTextures(1))
+        GL.glBindTexture(GL.GL_TEXTURE_2D, s.tex)
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL.GL_RGBA, GL_HALF_FLOAT, None)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+        s.filter_nearest = None
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, s.fbo)
+        GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, s.tex, 0)
+        s.w, s.h = w, h
+
+    def _update_slot(self, s: _Slot):
+        if s.player.take_update():
+            s.dirty = True
+        size = s.player.size
+        if size == (0, 0):
+            return
+        if size != (s.w, s.h):
+            self._alloc(s, *size)
+            s.dirty = True
+        if s.dirty:
+            s.player.render(s.fbo, s.w, s.h, GL_RGBA16F)
+            s.dirty = False
+
+    # ================= 레이아웃 =================
+    @property
+    def layout(self) -> str:
+        return self._layout
+
+    def set_layout(self, name: str):
+        if name not in LAYOUTS:
+            raise ValueError(name)
+        self._layout = name
+        self.layoutChanged.emit(name)
+        self.viewChanged.emit()
+        self.update()
+
+    @property
+    def active_slot(self) -> int:
+        return self._active
+
+    def set_active_slot(self, i: int):
+        self._active = max(0, min(MAX_SLOTS - 1, i))
+        self.update()
+
+    def toggle_ab(self):
+        """겹치기: 슬롯 0 과 1 중 화면에 보이는 쪽을 전환"""
+        self._active = 1 if self._active == 0 else 0
+        self.update()
+
+    def set_wipe(self, pos: float | None = None, vertical: bool | None = None):
+        """와이프 분할선 위치(0~1)·방향(vertical=True 면 세로선, 좌우로 나뉨)"""
+        if pos is not None:
+            self._wipe = min(1.0, max(0.0, pos))
+        if vertical is not None:
+            self._wipe_vertical = vertical
+        self.update()
+
+    def toggle_wipe_orientation(self):
+        self.set_wipe(vertical=not self._wipe_vertical)
+
+    def set_diff_gain(self, gain: float):
+        self._gain = max(0.0, gain)
+        self.update()
+
+    def _dpr(self) -> float:
+        return self.devicePixelRatio()
+
+    def _cells(self) -> list[tuple[int, int, tuple[float, float, float, float]]]:
+        """[(셀의 슬롯, 두 번째 슬롯(와이프·차이, 없으면 -1), (x, y, w, h))] 장치 픽셀"""
+        W, H = self.width() * self._dpr(), self.height() * self._dpr()
+        g = GAP * self._dpr() / 2
+        lay = self._layout
+        if lay in ("single", "overlay"):
+            return [(self._active, -1, (0, 0, W, H))]
+        if lay == "side":
+            return [(0, -1, (0, 0, W / 2 - g, H)), (1, -1, (W / 2 + g, 0, W / 2 - g, H))]
+        if lay == "stack":
+            return [(0, -1, (0, 0, W, H / 2 - g)), (1, -1, (0, H / 2 + g, W, H / 2 - g))]
+        if lay == "quad":
+            w, h = W / 2 - g, H / 2 - g
+            return [(0, -1, (0, 0, w, h)), (1, -1, (W / 2 + g, 0, w, h)),
+                    (2, -1, (0, H / 2 + g, w, h)), (3, -1, (W / 2 + g, H / 2 + g, w, h))]
+        return [(0, 1, (0, 0, W, H))]  # wipe, diff
+
+    # ================= 변환 =================
+    def _osize(self, s: _Slot) -> tuple[float, float]:
+        return (s.h, s.w) if self._rot % 2 else (s.w, s.h)
+
+    def _fit(self, s: _Slot, rect) -> float:
+        ow, oh = self._osize(s)
+        return min(rect[2] / ow, rect[3] / oh)
+
+    def _ready_slot(self, i: int) -> _Slot | None:
+        s = self._slots[i] if 0 <= i < MAX_SLOTS else None
+        return s if s and s.w and s.h else None
+
+    def _ref(self):
+        """기준 슬롯과 그 셀: 보이는 셀 중 영상이 준비된 첫 번째"""
+        for a, _b, rect in self._cells():
+            s = self._ready_slot(a)
+            if s:
+                return a, s, rect
+        return None
+
+    def _targets(self, slot: int) -> list[int]:
+        return list(range(MAX_SLOTS)) if self._sync_view else [slot]
+
+    def _set_view(self, slot: int, v: View):
+        for i in self._targets(slot):
+            self._views[i] = View(v.zoom, v.cx, v.cy)
+
+    def _clamp(self, v: View, s: _Slot, rect) -> View:
+        ow, oh = self._osize(s)
+        sc = self._fit(s, rect) * v.zoom
+        lim_x = max(0.0, (1.0 - rect[2] / (sc * ow)) / 2)
+        lim_y = max(0.0, (1.0 - rect[3] / (sc * oh)) / 2)
+        return View(v.zoom, min(lim_x, max(-lim_x, v.cx)), min(lim_y, max(-lim_y, v.cy)))
+
+    @property
+    def sync_view(self) -> bool:
+        return self._sync_view
+
+    def set_sync_view(self, on: bool):
+        """확대·이동 동기. 켤 때 기준 슬롯의 뷰로 모두 맞춘다."""
+        self._sync_view = bool(on)
+        if on:
+            r = self._ref()
+            if r:
+                self._set_view(r[0], self._views[r[0]])
+        self.viewChanged.emit()
+        self.update()
+
+    def fit(self):
+        """화면 맞춤"""
+        for i in range(MAX_SLOTS):
+            self._views[i] = View()
+        self.viewChanged.emit()
+        self.update()
+
+    def actual_size(self):
+        """100%: 기준 슬롯의 영상 1픽셀 = 화면 1픽셀"""
+        self.set_zoom_percent(100.0)
+
+    @property
+    def zoom_percent(self) -> float:
+        r = self._ref()
+        if not r:
+            return 100.0
+        a, s, rect = r
+        return self._fit(s, rect) * self._views[a].zoom * 100.0
+
+    def set_zoom_percent(self, percent: float):
+        r = self._ref()
+        if not r:
+            return
+        a, s, rect = r
+        fit = self._fit(s, rect)
+        v = self._views[a]
+        zoom = min(MAX_ZOOM_SCALE / fit, max(MIN_ZOOM, percent / 100.0 / fit))
+        self._set_view(a, self._clamp(View(zoom, v.cx, v.cy), s, rect))
+        self.viewChanged.emit()
+        self.update()
+
+    def zoom_by(self, factor: float, anchor: QPointF | None = None):
+        """anchor(위젯 좌표, 논리 픽셀) 아래의 점을 고정한 채 확대·축소. None 이면 화면 중심."""
+        cells = self._cells()
+        if anchor is None:
+            anchor = QPointF(self.width() / 2, self.height() / 2)
+        p = QPointF(anchor.x() * self._dpr(), anchor.y() * self._dpr())
+        hit = self._hit(p, cells)
+        if hit is None:
+            return
+        a, rect = hit
+        s = self._ready_slot(a)
+        if not s:
+            return
+        v = self._views[a]
+        ow, oh = self._osize(s)
+        fit = self._fit(s, rect)
+        zoom = min(MAX_ZOOM_SCALE / fit, max(MIN_ZOOM, v.zoom * factor))
+        k = zoom / v.zoom
+        qx = p.x() - (rect[0] + rect[2] / 2)
+        qy = p.y() - (rect[1] + rect[3] / 2)
+        old = fit * v.zoom
+        cx = v.cx + qx / (old * ow) * (1 - 1 / k)
+        cy = v.cy + qy / (old * oh) * (1 - 1 / k)
+        self._set_view(a, self._clamp(View(zoom, cx, cy), s, rect))
+        self.viewChanged.emit()
+        self.update()
+
+    def pan_by(self, dx: float, dy: float, anchor: QPointF | None = None):
+        """장치 픽셀 단위로 영상을 (dx, dy) 만큼 끌기. anchor 로 기준 셀 선택."""
+        cells = self._cells()
+        d = self._dpr()
+        p = QPointF(anchor.x() * d, anchor.y() * d) if anchor is not None else QPointF(cells[0][2][0] + 1, cells[0][2][1] + 1)
+        hit = self._hit(p, cells)
+        if hit is None:
+            return
+        self._pan_slot(hit[0], hit[1], dx, dy)
+
+    def _pan_slot(self, a: int, rect, dx: float, dy: float):
+        s = self._ready_slot(a)
+        if not s:
+            return
+        v = self._views[a]
+        ow, oh = self._osize(s)
+        sc = self._fit(s, rect) * v.zoom
+        self._set_view(a, self._clamp(View(v.zoom, v.cx - dx / (sc * ow), v.cy - dy / (sc * oh)), s, rect))
+        self.viewChanged.emit()
+        self.update()
+
+    def _hit(self, p: QPointF, cells=None):
+        """장치 픽셀 좌표 -> (슬롯, 셀 rect). 와이프·차이는 슬롯 0 의 셀."""
+        for a, _b, rect in cells or self._cells():
+            if rect[0] <= p.x() <= rect[0] + rect[2] and rect[1] <= p.y() <= rect[1] + rect[3]:
+                return a, rect
+        return None
+
+    # ---- 회전·뒤집기 ----
+    @property
+    def rotation(self) -> int:
+        return self._rot * 90
+
+    def rotate(self, quarter_turns: int = 1):
+        """시계 방향 90도 단위 회전 (음수면 반시계)"""
+        self._rot = (self._rot + quarter_turns) % 4
+        self.fit()
+
+    def set_rotation(self, degrees: int):
+        self._rot = (degrees // 90) % 4
+        self.fit()
+
+    def flip_horizontal(self):
+        self._flip_h = not self._flip_h
+        self.update()
+
+    def flip_vertical(self):
+        self._flip_v = not self._flip_v
+        self.update()
+
+    @property
+    def flips(self) -> tuple[bool, bool]:
+        return self._flip_h, self._flip_v
+
+    # ---- 색 ----
+    @property
+    def channel(self) -> str:
+        return self._channel
+
+    def set_channel(self, name: str):
+        if name not in CHANNELS:
+            raise ValueError(name)
+        self._channel = name
+        self.update()
+
+    def cycle_channel(self):
+        keys = list(CHANNELS)
+        self.set_channel(keys[(keys.index(self._channel) + 1) % len(keys)])
+
+    def set_exposure(self, stops: float):
+        self._exposure = float(stops)
+        self.update()
+
+    def set_gamma(self, gamma: float):
+        self._gamma = max(0.1, float(gamma))
+        self.update()
+
+    def reset_color(self):
+        self._channel, self._exposure, self._gamma = "rgb", 0.0, 1.0
+        self.update()
+
+    @property
+    def exposure(self) -> float:
+        return self._exposure
+
+    @property
+    def gamma(self) -> float:
+        return self._gamma
+
+    # ================= 픽셀 값 =================
+    def pixel_at(self, pos: QPointF) -> dict | None:
+        """위젯 좌표(논리 픽셀)의 영상 픽셀. {'slot','x','y','size':(w,h),'rgba':(0~1 float 4개)} 또는 None.
+        와이프는 분할선 기준으로 어느 슬롯인지 정한다. 값은 mpv 가 FBO 에 그린 표시용(sRGB) 값."""
+        d = self._dpr()
+        p = QPointF(pos.x() * d, pos.y() * d)
+        hit = self._hit(p)
+        if hit is None:
+            return None
+        a, rect = hit
+        slot = a
+        if self._layout == "wipe":
+            coord = p.x() if self._wipe_vertical else p.y()
+            total = self.width() * d if self._wipe_vertical else self.height() * d
+            if coord >= self._wipe * total:
+                slot = 1
+        s = self._ready_slot(slot)
+        if not s:
+            return None
+        v = self._views[slot]
+        ow, oh = self._osize(s)
+        sc = self._fit(s, rect) * v.zoom
+        dx = 0.5 + v.cx + (p.x() - (rect[0] + rect[2] / 2)) / (sc * ow)
+        dy = 0.5 + v.cy + (p.y() - (rect[1] + rect[3] / 2)) / (sc * oh)
+        if not (0 <= dx <= 1 and 0 <= dy <= 1):
+            return None
+        if self._flip_h:
+            dx = 1 - dx
+        if self._flip_v:
+            dy = 1 - dy
+        u, w = {0: (dx, dy), 1: (dy, 1 - dx), 2: (1 - dx, 1 - dy), 3: (1 - dy, dx)}[self._rot]
+        ix, iy = min(s.w - 1, int(u * s.w)), min(s.h - 1, int(w * s.h))
+        self.makeCurrent()
+        try:
+            GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, s.fbo)
+            px = GL.glReadPixels(ix, iy, 1, 1, GL.GL_RGBA, GL.GL_FLOAT)
+        finally:
+            self.doneCurrent()
+        rgba = tuple(float(x) for x in px.reshape(-1)[:4])
+        return {"slot": slot, "x": ix, "y": iy, "size": (s.w, s.h), "rgba": rgba}
+
+    # ================= 그리기 =================
+    def paintGL(self):
+        self.frames_painted += 1
+        dpr = self._dpr()
+        W, H = max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr))
+        for s in self._slots:
+            if s:
+                self._update_slot(s)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.defaultFramebufferObject())
+        GL.glViewport(0, 0, W, H)
+        for cap in (GL.GL_DEPTH_TEST, GL.GL_BLEND, GL.GL_SCISSOR_TEST, GL.GL_CULL_FACE):
+            GL.glDisable(cap)
+        GL.glColorMask(True, True, True, True)
+        GL.glClearColor(BG, BG, BG, 1.0)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+        GL.glUseProgram(self._prog)
+        GL.glBindVertexArray(self._vao)
+        GL.glUniform2f(self._u("uWin"), W, H)
+        GL.glUniform1i(self._u("uTexA"), 0)
+        GL.glUniform1i(self._u("uTexB"), 1)
+        GL.glUniform1i(self._u("uRot"), self._rot)
+        GL.glUniform1i(self._u("uFlipH"), int(self._flip_h))
+        GL.glUniform1i(self._u("uFlipV"), int(self._flip_v))
+        GL.glUniform1i(self._u("uChannel"), CHANNELS[self._channel])
+        GL.glUniform1f(self._u("uExp"), self._exposure)
+        GL.glUniform1f(self._u("uGamma"), self._gamma)
+        GL.glUniform1f(self._u("uGain"), self._gain)
+        GL.glUniform1f(self._u("uLine"), 2.0 * dpr)
+        mode = {"wipe": 1, "diff": 2}.get(self._layout, 0)
+        GL.glUniform1i(self._u("uMode"), mode)
+        GL.glUniform1i(self._u("uWipeVert"), int(self._wipe_vertical))
+        GL.glUniform1f(self._u("uWipe"), self._wipe * (W if self._wipe_vertical else H))
+
+        for a, b, rect in self._cells():
+            sa, sb = self._ready_slot(a), self._ready_slot(b)
+            if not sa and not sb:
+                continue
+            self._draw_cell(rect, a, b, sa, sb, mode)
+        GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+
+    def _bind(self, unit: int, s: _Slot | None, view: View, rect):
+        GL.glActiveTexture(GL.GL_TEXTURE0 + unit)
+        if not s:
+            GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
+            return
+        GL.glBindTexture(GL.GL_TEXTURE_2D, s.tex)
+        near = self._fit(s, rect) * view.zoom >= NEAREST_FROM
+        if s.filter_nearest != near:
+            f = GL.GL_NEAREST if near else GL.GL_LINEAR
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, f)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, f)
+            s.filter_nearest = near
+
+    def _draw_cell(self, rect, a, b, sa, sb, mode):
+        x, y, w, h = rect
+        GL.glUniform4f(self._u("uRect"), x, y, x + w, y + h)
+        GL.glUniform4f(self._u("uCell"), x, y, w, h)
+        va = self._views[a]
+        vb = self._views[b] if b >= 0 else va
+        self._bind(0, sa or sb, va, rect)  # 비어 있는 쪽도 유효한 텍스처를 묶어 둔다(미사용)
+        self._bind(1, sb or sa, vb, rect)
+        GL.glUniform1i(self._u("uHasA"), int(sa is not None))
+        GL.glUniform1i(self._u("uHasB"), int(sb is not None))
+        if sa:
+            GL.glUniform2f(self._u("uSizeA"), *self._osize(sa))
+        if sb:
+            GL.glUniform2f(self._u("uSizeB"), *self._osize(sb))
+        GL.glUniform3f(self._u("uViewA"), va.zoom, va.cx, va.cy)
+        GL.glUniform3f(self._u("uViewB"), vb.zoom, vb.cx, vb.cy)
+        GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
+
+    # ================= 마우스 =================
+    def _wipe_hit(self, pos: QPointF) -> bool:
+        if self._layout != "wipe":
+            return False
+        d = self._dpr()
+        if self._wipe_vertical:
+            return abs(pos.x() * d - self._wipe * self.width() * d) <= 8 * d
+        return abs(pos.y() * d - self._wipe * self.height() * d) <= 8 * d
+
+    def wheelEvent(self, e):
+        dy = e.angleDelta().y()
+        if dy:
+            self.zoom_by(1.15 ** (dy / 120.0), e.position())
+
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        self._last = e.position()
+        if self._wipe_hit(e.position()):
+            self._drag = ("wipe",)
+            return
+        d = self._dpr()
+        hit = self._hit(QPointF(e.position().x() * d, e.position().y() * d))
+        if hit:
+            self._drag = ("pan", hit[0], hit[1])
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        if self._drag and (e.buttons() & Qt.LeftButton):
+            if self._drag[0] == "wipe":
+                tot = self.width() if self._wipe_vertical else self.height()
+                self.set_wipe((pos.x() if self._wipe_vertical else pos.y()) / tot)
+            else:
+                d = self._dpr()
+                self._pan_slot(self._drag[1], self._drag[2], (pos.x() - self._last.x()) * d,
+                               (pos.y() - self._last.y()) * d)
+            self._last = pos
+            return
+        if self._wipe_hit(pos):
+            self.setCursor(Qt.SplitHCursor if self._wipe_vertical else Qt.SplitVCursor)
+        else:
+            self.unsetCursor()
+        self.pixelHovered.emit(self.pixel_at(pos))
+
+    def mouseReleaseEvent(self, e):
+        self._drag = None
+
+    def mouseDoubleClickEvent(self, e):
+        self.doubleClicked.emit()
+
+    def leaveEvent(self, e):
+        self.pixelHovered.emit(None)
