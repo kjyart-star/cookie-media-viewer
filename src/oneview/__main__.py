@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QTimer, Signal
 from PySide6.QtGui import QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
-from . import APP_ID, __version__
+from . import APP_ID, __version__, app_version
 
 
 class CookieApp(QApplication):
@@ -43,8 +43,16 @@ def _hold_windows_mutex():
 
 
 def main() -> int:
+    args = sys.argv[1:]
+    if args[:1] == ["--version"]:  # 숨은 옵션: Qt 를 띄우지 않고 버전만
+        print(f"{APP_ID} {app_version()}")
+        return 0
     _mutex = _hold_windows_mutex()  # noqa: F841  (프로세스가 끝날 때까지 유지)
     app = make_app()
+    if args[:1] == ["--qa"]:  # 숨은 옵션: 설치본 검수 `--qa <미디어 폴더> <출력 폴더>` (src/oneview/qa.py). 사용자 설정·캐시는 건드리지 않는다
+        from . import qa
+
+        return qa.run_installed(app, args[1:])
     from . import migrate
 
     migrate.run()
@@ -53,7 +61,7 @@ def main() -> int:
     win = MainWindow()
     win.show()
     app.fileOpened.connect(lambda p: win.open_paths([p]))
-    paths = sys.argv[1:]
+    paths = [a for a in args if not a.startswith("--")]
     if paths:
         QTimer.singleShot(0, lambda: win.open_paths(paths))
     return app.exec()

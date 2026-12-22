@@ -4,23 +4,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
-
-
-def frame_image(w, h, n, label, hue):
-    img = Image.new("RGB", (w, h))
-    px = img.load()
-    # 가로 그라데이션 + 세로 줄무늬(좌우·뒤집힘 판별용), 왼쪽 위 모서리 표식
-    for y in range(h):
-        for x in range(w):
-            px[x, y] = ((x * 255 // w + hue) % 256, (y * 255 // h), (n * 8 + hue) % 256)
-    d = ImageDraw.Draw(img)
-    d.rectangle([0, 0, w // 8, h // 8], fill=(255, 255, 255))
-    big = ImageFont.load_default(size=max(24, h // 3))
-    d.text((w // 2, h // 2), f"{n:04d}", fill=(255, 255, 0), font=big, anchor="mm")
-    d.text((w // 2, h // 8), label, fill=(0, 0, 0), font=ImageFont.load_default(size=max(14, h // 12)), anchor="mm")
-    d.rectangle([w // 2 - 2, h - h // 4, w // 2 + 2, h], fill=(255, 0, 0))
-    return img
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from oneview.qa import frame_image  # noqa: E402
 
 
 def encode(out, w, h, count, label, hue, fps=24):
