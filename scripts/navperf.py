@@ -19,6 +19,7 @@ ROOT = HERE.parent
 SCRATCH = Path(os.environ.get("NAVPERF_SCRATCH", "/private/tmp/claude-501/s/628270801748/scratchpad"))
 DREAM = "/Users/jin/Documents/worke/ai작업/단편/DREAM LINK/output"
 DOWNLOADS = str(Path.home() / "Downloads")
+TESTDIR = "/Users/jin/Documents/worke/ai작업/테스트"   # 읽기만
 MANY500 = str(SCRATCH / "navperf/data/many500")
 BIG30 = str(SCRATCH / "navperf/data/big30")
 SCENARIOS = ["folder", "click", "play", "arrows", "hold"]
@@ -247,7 +248,7 @@ def child(scenario: str, out: str, src: str):
         warm_dir = tempfile.mkdtemp(prefix="np-warmup-")
         show_folder(warm_dir)  # 첫 화면·스레드 풀 초기화 비용을 측정에서 뺀다
         pump(800)
-        for label, folder in [("DREAM", DREAM), ("Downloads", DOWNLOADS), ("many500", MANY500)]:
+        for label, folder in [("DREAM", DREAM), ("테스트", TESTDIR), ("Downloads", DOWNLOADS), ("many500", MANY500)]:
             if not Path(folder).is_dir():
                 continue
             other = tempfile.mkdtemp(prefix="np-empty-")

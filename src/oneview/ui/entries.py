@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..media import Sequence, classify, detect_sequence, disp, natural_key
+from ..media import Sequence, classify, disp, group_sequences, natural_key
 
 
 def seq_label(seq: Sequence) -> str:
@@ -48,12 +48,15 @@ def list_entries(folder) -> list[Entry]:
                        key=lambda e: (natural_key(e.stem), e.suffix.lower()))
     except OSError:
         return []
+    # 시퀀스는 폴더를 한 번만 훑어 묶는다(파일마다 detect_sequence 로 폴더를 다시 읽으면 O(N²))
+    seqs, _single = group_sequences(folder, [f.name for f in files if classify(f) == "image"])
+    of = {nm: seq for seq, members in seqs for nm in members}
     out: list[Entry] = []
     consumed: set[Path] = set()
     for f in files:
         if f in consumed:
             continue
-        seq = detect_sequence(f) if classify(f) == "image" else None
+        seq = of.get(f.name) if classify(f) == "image" else None
         if seq:
             consumed.update(seq.path_for(n) for n in seq.numbers)
             out.append(Entry(seq.path_for(seq.first), "seq", seq))

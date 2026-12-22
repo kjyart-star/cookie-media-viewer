@@ -9,26 +9,32 @@ import os
 import sys
 from pathlib import Path
 
-try:
-    import rawpy
-except Exception:  # noqa: BLE001
-    rawpy = None
-try:
-    import pillow_heif
-except Exception:  # noqa: BLE001
-    pillow_heif = None
-try:
-    import psd_tools
-except Exception:  # noqa: BLE001
-    psd_tools = None
-try:
-    import tifffile
-except Exception:  # noqa: BLE001
-    tifffile = None
-try:
-    from PIL import Image
-except Exception:  # noqa: BLE001
-    Image = None
+# 무거운 라이브러리(rawpy·pillow_heif·psd_tools·tifffile·PIL)는 처음 쓸 때 불러온다(시작 시간 단축).
+# 밖에서 decoders.rawpy 처럼 읽어도 되고(없으면 None), 안에서는 _lib("rawpy") 로 쓴다.
+_LAZY = ("rawpy", "pillow_heif", "psd_tools", "tifffile", "Image")
+
+
+def _lib(name: str):
+    if name in globals():
+        return globals()[name]
+    try:
+        if name == "Image":
+            from PIL import Image as mod
+        else:
+            import importlib
+
+            mod = importlib.import_module(name)
+    except Exception:  # noqa: BLE001
+        mod = None
+    globals()[name] = mod
+    return mod
+
+
+def __getattr__(name):
+    if name in _LAZY:
+        return _lib(name)
+    raise AttributeError(name)
+
 
 RAW_EXT = frozenset("cr2 cr3 nef arw dng raf orf rw2 pef srw".split())
 HEIC_EXT = frozenset("heic heif".split())
@@ -92,6 +98,7 @@ def prune_cache(directory, limit: int = MAX_CACHE_BYTES, keep=None) -> None:
 
 
 def _decode_raw(src: Path, out_tiff: Path, out_png: Path) -> Path | None:
+    rawpy, tifffile, Image = _lib("rawpy"), _lib("tifffile"), _lib("Image")
     if rawpy is None:
         return None
     with rawpy.imread(str(src)) as r:
@@ -106,6 +113,7 @@ def _decode_raw(src: Path, out_tiff: Path, out_png: Path) -> Path | None:
 
 
 def _decode_heic(src: Path, out: Path) -> Path | None:
+    pillow_heif, Image = _lib("pillow_heif"), _lib("Image")
     if pillow_heif is None or Image is None:
         return None
     pillow_heif.register_heif_opener()
@@ -115,6 +123,7 @@ def _decode_heic(src: Path, out: Path) -> Path | None:
 
 
 def _decode_psd(src: Path, out: Path) -> Path | None:
+    psd_tools = _lib("psd_tools")
     if psd_tools is None:
         return None
     im = psd_tools.PSDImage.open(str(src)).composite()

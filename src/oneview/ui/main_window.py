@@ -115,6 +115,13 @@ class MainWindow(QMainWindow):
         box.setLayout(root)
         self.setCentralWidget(box)
         self.canvas.installEventFilter(self)
+        self.canvas.wheel_volume = self._wheel_volume
+        self._key_repeat = False   # 지금 처리 중인 키가 꾹 누름 반복인가
+        self._step_pending = None  # 꾹 누르는 동안 아직 열지 않은 목적지 (슬롯, 목록, 위치)
+        self._step_timer = QTimer(self)
+        self._step_timer.setSingleShot(True)
+        self._step_timer.timeout.connect(self._step_flush)
+        self._wheel_acc = 0
         self.canvas.setFocus()
         self.controls.spin_fps.setFocusPolicy(Qt.ClickFocus)
 
@@ -475,6 +482,8 @@ class MainWindow(QMainWindow):
     def _sidebar_toggled(self, on: bool):
         self.act_sidebar.setChecked(on)
         self._layout_split()
+        if self.mode == "viewer":
+            self.canvas.setFocus()   # 사이드바를 접고 펴도 방향키가 목록이 아니라 뷰어에 간다
 
     def _panel_mode_changed(self, mode: str):
         if hasattr(self, "pv_acts"):
@@ -819,7 +828,7 @@ class MainWindow(QMainWindow):
 
     def _later(self, slot: int, fn):
         """슬롯의 영상 정보가 준비된 뒤 한 번 실행(최대 5초 대기)"""
-        self._pending.append((slot, fn, time.time() + 5.0, time.time() + 0.3))  # 0.3초는 이전 파일 정보가 남아 있는 구간
+        self._pending.append((slot, fn, time.time() + 5.0, time.time() + 0.05))  # 이전 파일 정보는 Player.load 가 비우므로 거의 바로 실행(옛 0.3초 보호 구간 불필요)
 
     def _run_pending(self):
         keep, due = [], []
@@ -851,10 +860,27 @@ class MainWindow(QMainWindow):
         p = self.canvas.player(slot)
         if p is None or p.source is None:
             return
-        es, i = self._neighbors(p.source)
+        pend = self._step_pending
+        if self._key_repeat and pend is not None and pend[0] == slot:
+            es, i = pend[1], pend[2]   # 꾹 누르는 중: 열지 않고 목적지만 앞으로 옮긴다
+        else:
+            es, i = self._neighbors(p.source)
         if i < 0 or not es:
             return
-        self._load_entries([es[(i + delta) % len(es)]], slot)
+        j = (i + delta) % len(es)
+        if self._key_repeat:
+            self._step_pending = (slot, es, j)
+            if not self._step_timer.isActive():
+                self._step_timer.start(150)   # 반복 중엔 150ms 마다 그때의 목적지 하나만 연다(사이의 것은 건너뜀)
+            return
+        self._step_pending = None
+        self._step_timer.stop()
+        self._load_entries([es[j]], slot)
+
+    def _step_flush(self):
+        pend, self._step_pending = self._step_pending, None
+        if pend is not None:
+            self._load_entries([pend[1][pend[2]]], pend[0])
 
     # ---- 슬롯 ----
     def clear_slot(self, slot: int):
@@ -1626,7 +1652,11 @@ class MainWindow(QMainWindow):
         if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
                 (self.mode == "board" and not self._board_key_ok(a)):
             return super().keyPressEvent(e)
-        a.cb(self)
+        self._key_repeat = e.isAutoRepeat()
+        try:
+            a.cb(self)
+        finally:
+            self._key_repeat = False
         e.accept()
         self._status()
 
@@ -1645,6 +1675,19 @@ class MainWindow(QMainWindow):
     def next_channel(self) -> str:
         keys = list(CHANNEL_NAMES)
         return keys[(keys.index(self.canvas.channel) + 1) % len(keys)]
+
+    def _wheel_volume(self, dy: int) -> bool:
+        """휠 = 음량(영상·오디오를 볼 때). 이미지·시퀀스는 휠이 확대라서 False. Ctrl+휠은 캔버스가 확대로 처리한다."""
+        p = self.canvas.player(self.canvas.active_slot)
+        src = p.source if p is not None else None
+        if self.mode != "viewer" or src is None or isinstance(src, Sequence) or classify(src) not in ("video", "audio"):
+            return False
+        self._wheel_acc += dy
+        n = int(self._wheel_acc / 120)
+        if n:
+            self._wheel_acc -= n * 120
+            self.vol_step(5 * n)
+        return True
 
     def vol_step(self, d: int):
         v = max(0, min(100, self.sync.volume + d))

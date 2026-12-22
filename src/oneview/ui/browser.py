@@ -27,7 +27,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QSlider,
-    QSplitter, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
+    QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..media import Sequence, classify, disp, group_sequences, natural_key
@@ -479,6 +479,14 @@ class GridView(QListView):
     upRequested = Signal()
     backRequested = Signal()
     forwardRequested = Signal()
+    dragState = Signal(bool)       # 끌기 시작 True / 끝 False (비교 슬롯 받침을 그동안만 보여 주려고)
+
+    def startDrag(self, actions):
+        self.dragState.emit(True)
+        try:
+            super().startDrag(actions)
+        finally:
+            self.dragState.emit(False)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -790,8 +798,8 @@ class Browser(QWidget):
         self.chk_names.toggled.connect(self.set_show_names)
         self.search.textChanged.connect(self.set_filter)
         self.search.escaped.connect(lambda: self.view.setFocus())
-        bar = QHBoxLayout()
-        bar.setContentsMargins(10, 2, 10, 6)
+        bar = QHBoxLayout()   # 크기·정렬·이름·검색: 보통 화면에서는 위 줄 오른쪽에 이어 붙여 한 줄로 쓴다
+        bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
         bar.addWidget(self.lbl_size)
         bar.addWidget(self.slider)
@@ -799,9 +807,13 @@ class Browser(QWidget):
         bar.addWidget(self.combo_sort)
         bar.addWidget(self.b_order)
         bar.addWidget(self.chk_names)
-        bar.addStretch(1)
         bar.addWidget(self.search)
         bar.addWidget(self.lbl_count)
+        if not compact:
+            top.insertLayout(top.indexOf(self.b_compare), bar)
+            top.insertSpacing(top.indexOf(self.b_compare), 8)
+            top.setContentsMargins(10, 8, 10, 6)
+            top.setSpacing(2)
 
         # ---- 격자 ----
         self.model = GridModel(self)
@@ -849,10 +861,17 @@ class Browser(QWidget):
             rv = QVBoxLayout(right)
             rv.setContentsMargins(0, 0, 0, 0)
             rv.setSpacing(0)
-            rv.addLayout(top)
-            rv.addLayout(bar)
+            topw = QWidget()   # 좁아져도 창의 최소 폭을 키우지 않게(넘치면 오른쪽이 잘림) 최소 폭 0 으로 싼다
+            topw.setLayout(top)
+            top.setSizeConstraint(QLayout.SetNoConstraint)
+            topw.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            topw.setFixedHeight(top.sizeHint().height())
+            self.crumbs.setMinimumWidth(60)
+            rv.addWidget(topw)
             rv.addWidget(self.view, 1)
             rv.addWidget(self.tray)
+            self.tray.setVisible(False)   # 썸네일을 끌고 있을 때만 보인다(비교 슬롯에 놓으려고 끌 때)
+            self.view.dragState.connect(self.tray.setVisible)
             self.sidebar = Sidebar()
             self.sidebar.navigateRequested.connect(self._sidebar_go)
             self.b_sidebar.setChecked(True)

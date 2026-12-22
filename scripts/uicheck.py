@@ -422,10 +422,10 @@ for k, mod, want in ((Qt.Key_Right, Qt.NoModifier, 5.0), (Qt.Key_Left, Qt.NoModi
     check(f"팟플레이어 영상: {AC.event_strings(k, mod)[0]} = {want:+g}초", rec == [want], str(rec))
 del sync.seek_relative
 v0 = sync.volume
-key(Qt.Key_Down); key(Qt.Key_Down)
-check("팟플레이어 영상: ↓ 음량 내림", sync.volume == v0 - 10, str(sync.volume))
-key(Qt.Key_Up)
-check("팟플레이어 영상: ↑ 음량 올림", sync.volume == v0 - 5, str(sync.volume))
+key(Qt.Key_Down, Qt.ShiftModifier); key(Qt.Key_Down, Qt.ShiftModifier)
+check("팟플레이어 영상: Shift+↓ 음량 내림", sync.volume == v0 - 10, str(sync.volume))
+key(Qt.Key_Up, Qt.ShiftModifier)
+check("팟플레이어 영상: Shift+↑ 음량 올림", sync.volume == v0 - 5, str(sync.volume))
 sync.set_volume(100); ct.set_volume(100)
 f0 = sync.frame
 key(Qt.Key_F); pump(100)
@@ -486,7 +486,7 @@ key(Qt.Key_Up)
 check("프레임 검토: ↑ 이전 파일", wait(lambda: cv.player(0).title == "a_1280x720.mp4"), cv.player(0).title)
 check("메뉴에 현재 프리셋 키 표시", "Up" in win.qact["file_prev"].text() or "↑" in win.qact["file_prev"].text(), win.qact["file_prev"].text())
 KM.set_preset("potplayer")
-check("프리셋 복귀 시 메뉴 키 갱신", "PageUp" in win.qact["file_prev"].text() and "Up" not in win.qact["file_prev"].text().replace("PageUp", ""))
+check("프리셋 복귀 시 메뉴 키 갱신", "PageUp" in win.qact["file_prev"].text() and ("↑" in win.qact["vol_up"].text() or "Up" in win.qact["vol_up"].text()) and ("⇧" in win.qact["vol_up"].text() or "Shift" in win.qact["vol_up"].text()), win.qact["vol_up"].text())
 
 # 키 변경 -> 동작, 충돌 처리
 from oneview.ui.keysettings import KeySettingsDialog  # noqa: E402

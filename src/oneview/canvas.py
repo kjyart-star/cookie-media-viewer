@@ -10,7 +10,7 @@ import OpenGL
 OpenGL.ERROR_CHECKING = False
 OpenGL.ERROR_LOGGING = False
 from OpenGL import GL  # noqa: E402
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal  # noqa: E402
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QOpenGLContext  # noqa: E402
 from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: E402
 
@@ -148,6 +148,7 @@ class _Slot:
         self.oh = 0
         self.fmt = 0  # FBO 내부 포맷(GL_RGBA16F / GL_RGBA8)
         self.dirty = True
+        self.wait = 0  # 새 프레임 신호는 왔는데 크기를 아직 모를 때 다시 보는 횟수
         self.filter_nearest: bool | None = None
         self.aspect_name = "source"   # 화면비 강제(ASPECTS 키)
         self.crop_name = "none"       # 화면 자르기(CROPS 키)
@@ -192,6 +193,7 @@ class Canvas(QOpenGLWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAcceptDrops(False)  # 끌어다 놓기는 메인 창이 받는다
+        self.wheel_volume = None  # callable(dy) -> bool: 휠을 음량으로 쓰면 True(메인 창이 연결). Ctrl+휠 = 항상 확대
         self.setContextMenuPolicy(Qt.CustomContextMenu)
 
     # ================= GL 초기화 =================
@@ -333,10 +335,19 @@ class Canvas(QOpenGLWidget):
         return w, h
 
     def _update_slot(self, i: int, s: _Slot):
-        if s.player.take_update():
+        newf = s.player.take_update()
+        if newf:
             s.dirty = True
+            s.wait = 0
         size = s.player.size
         if size == (0, 0):
+            # 새 프레임 신호를 받았으면 그림이 없는 FBO 로라도 render 를 불러 준다(VO 가 render 를 200ms 기다리지 않게).
+            # 크기(캐시)가 곧 도착하므로 dirty 는 두고 잠시 뒤 다시 본다.
+            if newf and s.fbo and s.w:
+                s.player.render(s.fbo, s.w, s.h, s.fmt)
+            if s.dirty and s.player.source is not None and s.wait < 40:
+                s.wait += 1
+                QTimer.singleShot(10, self.update)
             # 영상이 없는 소스(오디오)를 새로 열면 이전 그림이 남지 않게 한다
             if s.w and isinstance(s.player.source, Path) and classify(s.player.source) == "audio":
                 s.w = s.h = s.ow = s.oh = 0
@@ -871,6 +882,8 @@ class Canvas(QOpenGLWidget):
 
     def wheelEvent(self, e):
         dy = e.angleDelta().y()
+        if dy and self.wheel_volume is not None and not (e.modifiers() & Qt.ControlModifier) and self.wheel_volume(dy):
+            return
         if dy:
             self.zoom_by(1.15 ** (dy / 120.0), e.position())
 

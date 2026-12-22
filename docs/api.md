@@ -61,6 +61,8 @@
 
 ## Player (`oneview.player.Player`) — 슬롯 하나
 
+GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 `_Props` 프록시로, 읽기는 `observe_property` 캐시, 쓰기는 `command_async("set")`, `loadfile`/`stop` 도 비동기(코어가 VO 의 render 를 최대 200ms 기다리는 동안 GUI 가 같이 멈추는 것을 막는다). 프레임 스텝은 작업 스레드가 한 번에 하나씩 보내고(`Player.step`), `Player.frame` 은 캐시된 time-pos×fps 로 계산한다. 새 프레임 신호는 크기를 아직 몰라도 `Canvas` 가 render 를 불러 준다.
+
 `canvas.player(i)` 로 얻는다. 속성: `size`(표시 해상도) `fps` `duration` `time_pos` `frame`(mpv estimated-frame-number) `frame_count` `eof` `paused` `title` `source` `has_media`.
 `native_size`(GL 한계 때문에 줄여 읽는 중이어도 원본 해상도) `high_depth`(8bit 초과 소스인가 — 아니면 FBO 를 RGBA8 로 잡는다).
 메서드: `seek_fast(sec)`(키프레임 탐색) `set_volume(v)` `set_direction(±1)` `tracks('audio'|'sub')` `select_track(kind, id|None)` `add_subtitle(path)` `load(source, fps)` `play()` `pause()` `seek(sec)` `seek_frame(n)` `step(delta)` `speed`(setter) `set_loop(on)` `set_mute(on)`. 직접 `player.m` 으로 mpv 속성(오디오·자막 트랙 등)에 접근 가능.

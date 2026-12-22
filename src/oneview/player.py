@@ -6,6 +6,9 @@ import locale
 import os
 import re
 import tempfile
+import threading
+import time
+import queue
 from pathlib import Path
 
 from . import decoders
@@ -17,6 +20,117 @@ import mpv  # noqa: E402
 DEFAULT_FPS = 24.0
 BACKWARD_BUDGET = 40 * 1024 * 1024  # 역재생 한 구간이 메모리에 올릴 최대 바이트(demuxer-max-bytes 150MiB 안쪽)
 CACHE_DIR = Path(tempfile.gettempdir()) / "cookiemediaviewer-cache"
+
+
+# GUI 스레드가 mpv 코어를 기다리지 않게 하는 속성 창구.
+# 읽기 = observe_property 캐시, 쓰기 = command_async("set"). 코어는 VO 의 render 를 200ms 씩 기다리는 일이 있어
+# 동기 속성 읽기/쓰기를 GUI 스레드에서 하면 서로 기다리며 넘길 때마다 수백 ms 가 샌다.
+_OBSERVED = ("dwidth", "dheight", "duration", "container-fps", "estimated-vf-fps", "time-pos",
+             "eof-reached", "pause", "speed", "video-params", "chapter-list", "track-list", "file-size", "volume", "mute")
+_FILE_PROPS = frozenset(("dwidth", "dheight", "duration", "container-fps", "estimated-vf-fps",
+                         "time-pos", "eof-reached", "video-params", "chapter-list", "track-list", "file-size"))
+_WRITTEN = frozenset(("pause", "speed", "volume", "mute"))  # 쓴 값을 바로 캐시에 반영하는 속성(늦게 온 옛 이벤트는 무시)
+
+
+class _Props:
+    def __init__(self, m):
+        object.__setattr__(self, "_m", m)
+        object.__setattr__(self, "_c", {"pause": True, "speed": 1.0, "volume": 100.0, "mute": False})
+        object.__setattr__(self, "_exp", {})      # 이름 -> (쓴 값, 만료 시각)
+        object.__setattr__(self, "_closed", False)
+        object.__setattr__(self, "_th", None)
+        object.__setattr__(self, "_rq", queue.Queue())
+        object.__setattr__(self, "_hold", 0.0)    # 이 시각까지(또는 start/end-file 까지) 파일 속성 이벤트 무시
+        for n in _OBSERVED:
+            m.observe_property(n, self._on_prop)
+        m.event_callback("start-file")(self._release)
+        m.event_callback("end-file")(self._release)
+        for ev in ("file-loaded", "video-reconfig", "playback-restart"):
+            m.event_callback(ev)(self._loaded)
+
+    def _release(self, _event):
+        object.__setattr__(self, "_hold", 0.0)
+
+    def _loaded(self, _event):
+        """같은 값으로 다시 열면(시퀀스 fps 바꾸기 등) mpv 가 변경 알림을 합쳐서 안 보내므로, 열린 직후 한 번 직접 읽어 캐시를 채운다.
+        mpv 이벤트 스레드 안에서 읽으면 죽는다 -> 별도 작업 스레드에서 읽는다(GUI 는 안 기다림)."""
+        object.__setattr__(self, "_hold", 0.0)
+        if self._closed:
+            return
+        if self._th is None:
+            object.__setattr__(self, "_th", threading.Thread(target=self._refresh_loop, daemon=True))
+            self._th.start()
+        self._rq.put(1)
+
+    def _refresh_loop(self):
+        while True:
+            self._rq.get()
+            if self._closed:
+                return
+            time.sleep(0.03)          # 짧은 사이 몰린 이벤트는 한 번에
+            while not self._rq.empty():
+                self._rq.get_nowait()
+            for n in _FILE_PROPS:
+                if self._closed:
+                    return
+                try:
+                    v = getattr(self._m, n.replace("-", "_"))
+                except Exception:  # noqa: BLE001  (아직 없는 속성)
+                    continue
+                if v is not None and n not in ("time-pos", "eof-reached"):  # 시각·끝 여부는 계속 오는 알림이 맡는다(옛 값으로 덮지 않게)
+                    self._c[n] = v
+
+    def close(self):
+        """mpv 를 끝내기 전에 불러서 읽기 스레드를 멈춘다."""
+        object.__setattr__(self, "_closed", True)
+        self._rq.put(1)
+        if self._th is not None:
+            self._th.join(1.0)
+
+    def _on_prop(self, name, v):
+        if name in _FILE_PROPS and time.monotonic() < self._hold:
+            return
+        e = self._exp.get(name)
+        if e is not None:
+            if v != e[0] and time.monotonic() < e[1]:
+                return
+            self._exp.pop(name, None)
+        self._c[name] = v
+
+    def reset_file(self):
+        """새 파일을 불러오기 시작/정지: 이전 파일의 값을 버리고 새 파일의 첫 이벤트까지 옛 이벤트를 무시한다."""
+        for n in _FILE_PROPS:
+            self._c[n] = None
+        object.__setattr__(self, "_hold", time.monotonic() + 0.5)
+
+    def __getattr__(self, name):
+        k = name.replace("_", "-")
+        if k in _OBSERVED:
+            return self._c.get(k)
+        return getattr(self._m, name)
+
+    def __setattr__(self, name, v):
+        k = name.replace("_", "-")
+        self[k] = v
+
+    def __setitem__(self, name, v):
+        k = name.replace("_", "-")
+        sv = "yes" if v is True else "no" if v is False else str(v)
+        if k in _WRITTEN:
+            self._exp[k] = (v, time.monotonic() + 0.3)
+            self._c[k] = v
+        self._m.command_async("set", k, sv)
+
+    def __getitem__(self, name):
+        return self._m[name]
+
+    def loadfile(self, f, *a, **k):
+        self._m.command_async("loadfile", str(f), "replace")
+
+    def command(self, *a, **k):
+        if a and a[0] == "stop":
+            return self._m.command_async(*a)
+        return self._m.command(*a, **k)
 
 
 class Player:
@@ -39,7 +153,8 @@ class Player:
             opts[k.replace("-", "_")] = v
         if os.environ.get("ONEVIEW_NOAUDIO"):
             opts["ao"] = "null"
-        self.m = mpv.MPV(**opts)
+        self._mpv = mpv.MPV(**opts)
+        self.m = _Props(self._mpv)
         self.ctx: mpv.MpvRenderContext | None = None
         self._on_update = on_update or (lambda: None)
         self._pending = True
@@ -50,6 +165,11 @@ class Player:
         self._fallback_src: Path | None = None  # mpv 가 열다 실패하면 폴백 디코드할 원본
         self._native: tuple[int, int] | None = None  # GL 한계를 넘어 줄여서 읽는 중일 때 원본 해상도
         self._force = False
+        self._seeking = 0.0                 # 마지막 탐색을 보낸 시각. 탐색 중엔 time-pos 가 목표값부터 보인다
+        self._seek_done = 0.0
+        self._seek_rendered = True          # 탐색 뒤 첫 그림이 그려졌는가(restart 를 받으면 False 로)
+        self._step_q: queue.Queue[int] = queue.Queue()  # 아직 보내지 않은 프레임 스텝(±1)
+        self._step_th: threading.Thread | None = None
         self.m.event_callback("end-file")(self._on_end_file)
         self.m.event_callback("playback-restart")(self._on_restart)
 
@@ -57,6 +177,7 @@ class Player:
         """탐색이 끝났다. libmpv 는 가끔(느린 4K 시퀀스) 탐색 뒤 새 프레임을 알리는 콜백을 빼먹어 이전 그림이 남는다
         -> 한 번 더 그리게 한다(그릴 새 프레임이 없으면 같은 그림을 다시 그릴 뿐)."""
         self._force = True
+        self._seek_rendered = False  # 탐색 뒤 첫 그림이 실제로 그려질 때까지 스텝을 미룬다
         self._signal()
 
     def _on_end_file(self, event):
@@ -72,7 +193,7 @@ class Player:
     def create_render(self, get_proc_address):
         """get_proc_address(name:bytes) -> int. GL 컨텍스트가 current 여야 한다."""
         self._gpa = mpv.MpvGlGetProcAddressFn(lambda _ud, name: get_proc_address(name))
-        self.ctx = mpv.MpvRenderContext(self.m, "opengl", opengl_init_params={"get_proc_address": self._gpa})
+        self.ctx = mpv.MpvRenderContext(self._mpv, "opengl", opengl_init_params={"get_proc_address": self._gpa})
         self.ctx.update_cb = self._signal
 
     def _signal(self):
@@ -91,6 +212,10 @@ class Player:
         return False
 
     def render(self, fbo: int, w: int, h: int, internal_format: int):
+        if not self._seek_rendered:
+            self._seek_rendered = True
+            self._seeking = 0.0
+            self._seek_done = time.monotonic()
         self.ctx.render(opengl_fbo={"w": w, "h": h, "fbo": fbo, "internal_format": internal_format}, flip_y=False)
 
     def free(self):
@@ -98,11 +223,14 @@ class Player:
         if self.ctx:
             self.ctx.free()
             self.ctx = None
-        self.m.terminate()
+        self._step_q.put(0)
+        self.m.close()
+        self._mpv.terminate()
 
     # ---- 불러오기 ----
     def load(self, source, fps: float = DEFAULT_FPS):
         """파일 경로(str/Path) 또는 Sequence. 불러온 뒤 정지 상태."""
+        self.m.reset_file()
         self.m.pause = True
         if self._native is not None:
             self._native = None
@@ -148,6 +276,7 @@ class Player:
         return self._native or self.size
 
     def stop(self):
+        self.m.reset_file()
         self.m.command("stop")
         self.source = None
 
@@ -173,11 +302,13 @@ class Player:
     def seek(self, seconds: float):
         """절대 위치(초)로 정확히 이동."""
         if self.has_media:
+            self._seeking = time.monotonic()
             self.m.command_async("seek", max(0.0, float(seconds)), "absolute+exact")
 
     def seek_fast(self, seconds: float):
         """키프레임 탐색(부정확하지만 빠름) — 타임라인을 끄는 동안 쓴다."""
         if self.has_media:
+            self._seeking = time.monotonic()
             self.m.command_async("seek", max(0.0, float(seconds)), "absolute+keyframes")
 
     def seek_frame(self, n: int):
@@ -186,10 +317,37 @@ class Player:
         self.seek(max(0.0, n - 0.25) / self.fps)
 
     def step(self, delta: int):
-        if delta > 0:
-            self.m.command_async("frame-step")
-        elif delta < 0:
-            self.m.command_async("frame-back-step")
+        """프레임 스텝. mpv 는 앞 스텝이 끝나기 전(또는 탐색 결과가 그려지기 전)에 온 스텝을 버린다. 예전엔 호출 사이의 동기
+        속성 읽기가 우연히 간격을 벌렸다 -> 작업 스레드가 스텝을 한 번에 하나씩, 그림이 그려진 뒤 다음을 보낸다(GUI 는 안 기다림)."""
+        if delta == 0:
+            return
+        if self._step_th is None:
+            self._step_th = threading.Thread(target=self._step_loop, daemon=True)
+            self._step_th.start()
+        self._step_q.put(1 if delta > 0 else -1)
+
+    def _step_loop(self):
+        while True:
+            d = self._step_q.get()
+            if d == 0:
+                return
+            try:
+                t0 = time.monotonic()
+                while self._seeking and time.monotonic() - self._seeking < 1.5 and time.monotonic() - t0 < 1.5:
+                    time.sleep(0.004)
+                time.sleep(max(0.0, self._seek_done + 0.05 - time.monotonic()))  # 탐색이 막 끝났으면 코어가 가라앉길 잠깐
+                for _try in range(2):
+                    before = self._mpv.estimated_frame_number  # 동기 읽기: 이 스레드는 코어를 기다려도 된다
+                    self._mpv.command("frame-step" if d > 0 else "frame-back-step")  # 이 스레드에서만 동기 호출
+                    t1 = time.monotonic()
+                    now = before
+                    while time.monotonic() - t1 < 0.3 and now == before:  # 스텝이 먹혔는지(프레임 번호가 움직임) 확인
+                        time.sleep(0.003)
+                        now = self._mpv.estimated_frame_number
+                    if now != before or (d < 0 and not before) or self._mpv.eof_reached:
+                        break  # 안 움직였는데 처음/끝이 아니면 mpv 가 스텝을 삼킨 것 -> 한 번 더
+            except Exception:
+                pass
 
     def set_loop(self, on: bool):
         self.m.loop_file = "inf" if on else "no"
@@ -295,8 +453,8 @@ class Player:
     @property
     def frame(self) -> int:
         """현재 프레임 번호(0 기준). mpv 의 estimated-frame-number."""
-        n = self.m.estimated_frame_number
-        return int(n) if n is not None else 0
+        # estimated-frame-number 는 탐색 뒤 변경 알림이 안 와서 캐시할 수 없다 -> 알림이 오는 time-pos 로 계산
+        return int(round(self.time_pos * self.fps))
 
     @property
     def eof(self) -> bool:
