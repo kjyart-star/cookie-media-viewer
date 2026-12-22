@@ -1346,6 +1346,112 @@ boardtests.run({"win": win, "check": check, "pump": pump, "wait": wait, "OUT": O
 win.board.ask_save = lambda: "discard"
 win.set_language("ko")
 
+# ================= 업데이트 화면 =================
+import time as _time  # noqa: E402
+from oneview import updater as UP  # noqa: E402
+from oneview.ui.update_ui import UpdateDialog  # noqa: E402
+
+win.set_language("ko")
+UPD_RES = UP.CheckResult("newer", "0.2.0", UP.Release("0.3.0", "v0.3.0", "- 새 기능 A\n- 고친 것 B", []), UP.Asset("x.dmg", "http://127.0.0.1:1/x", 1))
+ud = UpdateDialog(win, UPD_RES)
+ud.show(); pump(250); shot("50_update_dialog_ko")
+check("업데이트: 대화상자에 새 버전·지금 버전·릴리스 노트", "0.3.0" in ud.head.text() and "0.2.0" in ud.head.text() and "새 기능 A" in ud.notes.toPlainText(), ud.head.text())
+check("업데이트: 단추 3개(지금 업데이트/나중에/이 버전 건너뛰기)", [ud.b_now.text(), ud.b_later.text(), ud.b_skip.text()] == ["지금 업데이트", "나중에", "이 버전 건너뛰기"])
+ud.b_skip.click(); pump(50)
+check("업데이트: 건너뛰기를 누르면 choice=skip 으로 닫힘", ud.choice == "skip" and not ud.isVisible())
+
+
+class _FakeThread:
+    cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+
+    def isRunning(self):
+        return True
+
+
+ud = UpdateDialog(win, UPD_RES, on_now=lambda: None)
+ud.show(); pump(100)
+ud.b_now.click(); pump(50)
+check("업데이트: 지금 업데이트는 창을 닫지 않음(choice=now)", ud.choice == "now" and ud.isVisible())
+ft = _FakeThread()
+ud.show_progress(ft); ud.set_progress(5 * 1048576, 10 * 1048576); pump(100); shot("51_update_progress_ko")
+check("업데이트: 진행률 표시(50%·받은 용량)", ud.bar.value() == 50 and "5.0 MB" in ud.status.text() and ud.b_cancel.isVisible() and not ud.notes.isVisible(), ud.status.text())
+ud.reject(); pump(50)
+check("업데이트: 받는 중에 닫으면 취소 신호(창은 취소가 끝날 때까지 유지)", ft.cancelled and ud.isVisible())
+ud.show_error("오류 시험"); pump(50)
+check("업데이트: 실패하면 메시지와 닫기 단추", ud.status.text() == "오류 시험" and ud.b_cancel.text() == "닫기" and not ud.bar.isVisible())
+ud.close()
+win.set_language("en")
+ud = UpdateDialog(win, UPD_RES)
+check("업데이트: English 문구", ud.b_now.text() == "Update Now" and ud.b_skip.text() == "Skip This Version" and "available" in ud.head.text(), ud.head.text())
+ud.close()
+win.set_language("ko")
+help_titles = [a.text() for m in win.menuBar().findChildren(type(win.menuBar().addMenu("x"))) for a in m.actions()]
+check("업데이트: 도움말 메뉴에 「업데이트 확인…」", "업데이트 확인…" in help_titles and "check_update" in AC.BY_ID, str([t for t in help_titles if "업데이트" in t]))
+calls = []
+real_check = win.updater.check
+win.updater.check = lambda **kw: calls.append(kw)
+win.cfg.setValue("update_auto", True)
+win.cfg.setValue("update_last", 0)
+win.updater.auto_check()
+check("업데이트: 자동 확인(켜짐·마지막 확인 없음) → 확인함", calls == [{"manual": False}], str(calls))
+win.cfg.setValue("update_last", _time.time())
+win.updater.auto_check()
+check("업데이트: 하루 안에 다시 확인하지 않음", len(calls) == 1)
+win.cfg.setValue("update_last", _time.time() - 2 * 24 * 3600)
+win.updater.auto_check()
+check("업데이트: 이틀 지나면 다시 확인", len(calls) == 2)
+win.cfg.setValue("update_auto", False)
+win.cfg.setValue("update_last", 0)
+win.updater.auto_check()
+check("업데이트: 자동 확인을 끄면 확인하지 않음", len(calls) == 2)
+win.updater.check = real_check
+win.cfg.setValue("update_auto", True)
+from oneview.ui.prefs import SettingsDialog as _SD  # noqa: E402
+sd = _SD(win)
+check("설정: 업데이트 자동 확인 체크 상자(기본 켜짐)", sd.update_auto.isChecked() and sd.update_auto.text() == "업데이트 자동 확인")
+sd.update_auto.setChecked(False)
+check("설정: 체크를 끄면 설정에 저장", not win.updater.auto_enabled() and str(win.cfg.value("update_auto")).lower() in ("false", "0"))
+sd.update_auto.setChecked(True)
+sd.close()
+import oneview.ui.update_ui as _UU  # noqa: E402
+_shown, _infos = [], []
+
+
+class _Stub:
+    choice = "skip"
+
+    def __init__(self, *a, **k):
+        _shown.append(1)
+
+    def exec(self):
+        pass
+
+
+_real_dlg, _real_info = _UU.UpdateDialog, win.updater._info
+_UU.UpdateDialog, win.updater._info = _Stub, _infos.append
+win.cfg.setValue("update_skip", "0.3.0")
+win.updater._manual, win.updater._auto_install = False, False
+win.updater._checked(UPD_RES)
+check("업데이트: 건너뛴 버전은 자동 확인에서 알리지 않음", not _shown)
+win.updater._manual = True
+win.updater._checked(UPD_RES)
+check("업데이트: 수동 확인은 건너뛴 버전도 알리고, 「건너뛰기」는 그 버전을 저장", len(_shown) == 1 and win.cfg.value("update_skip") == "0.3.0")
+win.updater._checked(UP.CheckResult("error", "0.2.0", error_kind="unavailable", error="HTTP 404"))
+win.updater._checked(UP.CheckResult("error", "0.2.0", error_kind="network", error="x"))
+win.updater._checked(UP.CheckResult("current", "0.2.0", UP.Release("0.2.0", "v0.2.0", "", [])))
+check("업데이트: 수동 확인의 오류·최신 안내 문구", _infos == ["업데이트 정보를 확인할 수 없습니다.", "네트워크에 연결할 수 없어 업데이트를 확인하지 못했습니다.", "최신 버전입니다. (v0.2.0)"], str(_infos))
+_infos.clear()
+win.updater._manual = False
+win.updater._checked(UP.CheckResult("error", "0.2.0", error_kind="unavailable", error="HTTP 404"))
+win.updater._checked(UP.CheckResult("error", "0.2.0", error_kind="network", error="x"))
+win.updater._checked(UP.CheckResult("current", "0.2.0", UP.Release("0.2.0", "v0.2.0", "", [])))
+check("업데이트: 자동 확인의 오류·최신은 조용히 넘김", not _infos)
+_UU.UpdateDialog, win.updater._info = _real_dlg, _real_info
+win.cfg.setValue("update_skip", "")
+
 check("콘솔에 파이썬 예외 0 (paintEvent·슬롯 포함)", not sys.stderr.hits, str(sys.stderr.hits[:2]))
 
 # 설정 저장

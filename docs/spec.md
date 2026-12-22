@@ -108,3 +108,22 @@
 - **조작**: 파일 한 번 클릭 = 선택 슬롯에 열기(Ctrl/Shift/Cmd 클릭은 다중 선택만), 폴더는 더블클릭·Enter 로 진입, 우클릭 = 열기·슬롯 N 에 열기·비교로 보내기·보드로 보내기·파인더/탐색기에서 보기·경로 복사·즐겨찾기에 추가(폴더). 열려 있는 항목은 강조(`Item.is_open`). 뷰어의 이전/다음 파일(PageUp/Down)은 패널이 그 폴더를 보여 주는 중이면 패널의 정렬·검색 순서, 아니면 폴더를 바로 나열한다(`MainWindow._neighbors`, 패널 이동은 건드리지 않음).
 - **흐름 배치**: 목록은 열 최소 폭 190px 로 폭에 맞춰 1열→여러 열, 격자는 썸네일 64(작게)/128(크게) 기준으로 열 수가 폭에 따라 늘어난다(세로 스크롤바 폭을 미리 뺀다). 패널과 화면 사이 구분선(5px)을 끌어 조절하고 최대 창의 70%. 보기 방식은 `pn_mode`, 정렬은 `pn_sort` `pn_desc`, 폭은 `panel_width` 로 저장. 목록 보기에서는 썸네일을 요청하지 않고, 안 보이는 동안에도 요청하지 않는다.
 - 브라우저/보드 화면에서는 패널이 숨고 뷰어로 돌아오면 복원(`panel_want`).
+
+## 이름·버전·배포 (0.2.0)
+
+- 화면 이름: ko 「쿠키미디어 뷰어」 / en 「Cookie Media Viewer」(`i18n` 의 `app.name`). 코드 패키지는 `src/oneview`(내부 이름), ASCII 이름 `APP_ID = "CookieMediaViewer"`(`oneview/__init__.py`)를 실행 파일·캐시 폴더·QSettings 조직/앱 이름에 쓴다. 버전은 `pyproject.toml` = `__version__`(테스트가 대조), `CMV_FAKE_VERSION` 환경변수는 업데이트 시험용 덮어쓰기.
+- 맥 번들 `쿠키미디어 뷰어.app`(CFBundleName/DisplayName 한글, CFBundleExecutable `CookieMediaViewer`, 번들 ID `com.appleseed.cookiemediaviewer`). 윈도우: 설치 폴더 `...\CookieMediaViewer`, exe `CookieMediaViewer.exe`, 표시 이름·바로가기 한글, AppId 는 OneView 때와 같아 덮어 설치된다. `.iss` 는 UTF-8 BOM 이어야 한글이 읽힌다.
+- 첫 실행 이전(`migrate.py`): 옛 QSettings(OneView/OneView)가 있고 새 설정이 비었으면 키를 전부 복사(`migrated_from` 표시), 캐시 폴더 `oneview` → `CookieMediaViewer` 로 이동. `ONEVIEW_SETTINGS_DIR` 를 쓰면(점검용) 설정 이전은 하지 않는다. 환경변수 이름 `ONEVIEW_*`·내부 MIME·`.cmvboard` 는 유지.
+- 산출물: `CookieMediaViewer-<버전>-arm64.dmg`, `CookieMediaViewer-Setup-<버전>.exe`, `SHA256SUMS.txt`(`<sha256>  <파일 이름>` 줄).
+
+## 설치본 검수 `--qa` (src/oneview/qa.py)
+
+숨은 옵션 `--qa <미디어 폴더|-> <출력 폴더>`. 점검 본문은 `qa.QA.core(구역들)`(옛 selfcheck 본문: layouts·sync·seq·zoom·color·stills·quad·mixed·aspect·8k·huge·engine) 하나이고, `scripts/selfcheck.py` 는 전 구역, `--qa` 는 layouts·sync·seq·aspect·8k 만 돌린다. `qa.path_checks()`(한글·일본어·공백·괄호·NFD 경로를 mpv vo=null 로 열기)는 `scripts/pathcheck.py` 와 `--qa` 가 같이 쓴다. `--qa` 는 여기에 한글 경로 열기(창)·썸네일 브라우저(항목 수·썸네일 생성·빈 그림 아님)·보드(올리기·`.cmvboard` 저장/열기)·언어 전환·단축키 변경/복원을 더한다. 출력: 캡처 PNG, `result.json`(앱 버전·libmpv·hwdec·GL 정보·항목별 결과), `qa.log`. 종료 코드 0 = 필수 항목 전부 통과. GL 컨텍스트가 없으면(GPU 없는 CI) GL 이 필요한 구역을 「건너뜀」으로 기록한다. 미디어가 없으면 Pillow 로 최소 세트(시퀀스 3벌+큰 JPG)를 만들고 영상 대신 72장 시퀀스를 쓴다. 사용자 설정·캐시는 임시 폴더로 격리(`CMV_QA_PREFS=set|check` 와 `ONEVIEW_SETTINGS_DIR` 를 함께 주면 덮어 설치 뒤 단축키·언어 유지를 확인).
+
+## 자동 업데이트 (src/oneview/updater.py, ui/update_ui.py)
+
+- 대상: `https://api.github.com/repos/<UPDATE_REPO>/releases/latest`(`UPDATE_REPO = "kjyart-star/cookie-media-viewer"`, 환경변수 `CMV_UPDATE_URL` 로 릴리스 JSON 주소를 바꿀 수 있다). semver 비교(시험판 < 정식). 자산: 맥 `CookieMediaViewer-*-arm64.dmg`, 윈도우 `CookieMediaViewer-Setup-*.exe`, 해시 `SHA256SUMS.txt`(없으면 `SHA256SUMS*.txt`). 해시가 없거나 다르면 중단하고 파일 삭제.
+- 네트워크는 urllib(타임아웃 15초)+QThread. 오류는 자동 확인이면 조용히, 수동 확인이면 알린다. 404·401·403(비공개 저장소·릴리스 없음·호출 한도) = 「업데이트 정보를 확인할 수 없습니다」.
+- 설정: `update_auto`(기본 켜짐), `update_skip`(건너뛴 버전, 수동 확인은 무시), `update_last`(자동 확인은 24시간에 한 번). 시작 8초 뒤 자동 확인(`__main__`). 숨은 옵션 `--update-now` 는 시험용으로 묻지 않고 바로 내려받아 교체한다.
+- 맥 교체: `hdiutil attach -nobrowse -readonly -mountpoint` → 앱을 현재 앱 옆 `.CookieMediaViewer-update.app` 로 `ditto` → `codesign --verify --deep --strict`·번들 ID·버전(현재보다 높음) 확인 → `hdiutil detach` → 분리 실행한 셸 스크립트(`updater.SWAP_SCRIPT`)가 앱 종료를 기다려 `현재 → 백업`, `새 앱 → 현재`로 바꾸고 `xattr -cr` 후 `open`, 실패하면 백업을 되돌린다. 쓰기 불가 위치·개발 실행이면 dmg 만 열어 안내한다. 로그: `~/Library/Logs/CookieMediaViewer-update.log`, 앱 쪽 `$TMPDIR/CookieMediaViewer-update.log`.
+- 윈도우 교체: Setup exe 를 `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS` 로 분리 실행하고 앱을 끝낸다. 앱은 시작할 때 뮤텍스 `CookieMediaViewerMutex` 를 쥐고(`AppMutex`), `.iss` 의 AppId 는 그대로다.

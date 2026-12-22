@@ -31,6 +31,7 @@ from .entries import Entry, list_entries, seq_label
 from . import thumbs
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
+from .update_ui import UpdateController
 from .settings import as_bool, as_int, make_settings
 
 SLOT_MIME = "application/x-oneview-slot"
@@ -65,6 +66,7 @@ class MainWindow(QMainWindow):
         self.panel = FilePanel()
         self.browser = Browser()
         self.board = Board(self.cfg)
+        self.updater = UpdateController(self)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
         self.stack.addWidget(self.browser)

@@ -128,11 +128,12 @@ class QA:
         self.media_mode = "files"
         self.VA = self.VB = self.SEQ0 = None
         self.gl_ok = True
+        self._in_gl = False       # core() 안의 점검은 모두 GL 렌더링이 필요하다
 
     # ---- 기록 ----
     def check(self, name, ok, detail="", gl=False):
         """gl=True 인 항목은 GL 이 안 될 때 건너뛴다(호출하는 쪽이 이미 건너뛰므로 여기서는 표시만)."""
-        self.results.append({"name": name, "ok": bool(ok), "detail": str(detail), "skipped": False, "gl": gl})
+        self.results.append({"name": name, "ok": bool(ok), "detail": str(detail), "skipped": False, "gl": gl or self._in_gl})
         self.log(("PASS" if ok else "FAIL"), name, detail)
 
     def skip(self, name, why):
@@ -228,6 +229,13 @@ class QA:
 
     # ---- 본문(옛 selfcheck) ----
     def core(self, S):
+        self._in_gl = True
+        try:
+            self._core(S)
+        finally:
+            self._in_gl = False
+
+    def _core(self, S):
         check, pump, wait, grab, nonblack = self.check, self.pump, self.wait, self.grab, self.nonblack
         ready, frame_diff_zero = self.ready, self.frame_diff_zero
         cv, sync, OUT, MEDIA = self.cv, self.sync, self.out, self.MEDIA

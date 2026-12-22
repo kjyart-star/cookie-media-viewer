@@ -310,6 +310,7 @@ ACTIONS: list = [
 
     # ---------------- 도움말 ----------------
     A("shortcut_list", "help", "", lambda w: w.show_shortcuts()),
+    A("check_update", "help", "", lambda w: w.updater.check(manual=True)),
     A("about", "help", "", lambda w: w.show_about()),
 
     # ---------------- 풍선·도움말 전용(메뉴에 없는 조작) ----------------

@@ -53,6 +53,10 @@ class SettingsDialog(QDialog):
         self.labels.setChecked(win.overlay.show_labels)
         self.labels.setToolTip(AC.tip("labels"))
 
+        self.update_auto = QCheckBox(tr("set.update_auto"))
+        self.update_auto.setChecked(win.updater.auto_enabled())
+        self.update_auto.setToolTip(T(tr("set.update_auto"), tr("set.update_auto.d")))
+
         self.b_keys = QPushButton(AC.BY_ID["keysettings"].name)
         self.b_keys.setToolTip(AC.tip("keysettings"))
         self.b_close = QPushButton(tr("btn.close"))
@@ -68,6 +72,7 @@ class SettingsDialog(QDialog):
             l.setToolTip(T(text, tr(desc)))
             form.addRow(l, w)
         form.addRow("", self.labels)
+        form.addRow("", self.update_auto)
         bottom = QHBoxLayout()
         bottom.addWidget(self.b_keys)
         bottom.addStretch(1)
@@ -82,6 +87,7 @@ class SettingsDialog(QDialog):
         self.folder_open.activated.connect(lambda _i: win.set_folder_open(self.folder_open.currentData()))
         self.fps.editingFinished.connect(self._fps)
         self.labels.toggled.connect(win.toggle_labels)
+        self.update_auto.toggled.connect(win.updater.set_auto)
         self.b_keys.clicked.connect(win.show_key_settings)
         self.b_close.clicked.connect(self.accept)
 
