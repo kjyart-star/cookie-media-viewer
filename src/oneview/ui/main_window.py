@@ -7,7 +7,8 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QImage
+from PySide6.QtCore import QMimeData
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QDrag, QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QInputDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
     QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
@@ -31,6 +32,11 @@ from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
 from .settings import as_bool, as_int, make_settings
 
+SLOT_MIME = "application/x-oneview-slot"
+ASPECT_IDS = {"source": "aspect_src", "16:9": "aspect_169", "4:3": "aspect_43", "1:1": "aspect_11",
+              "21:9": "aspect_219", "9:16": "aspect_916"}
+CROP_IDS = {"none": "crop_none", "16:9": "crop_169", "4:3": "crop_43", "1:1": "crop_11",
+            "2.35:1": "crop_235", "9:16": "crop_916"}
 RECENT_MAX = 10
 POLICIES = ("always", "ask", "never")
 SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub"
@@ -121,6 +127,7 @@ class MainWindow(QMainWindow):
         self.st_pix.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.st_msg.setMinimumWidth(40)
         for w, wd in ((self.st_zoom, 52), (self.st_res, 86), (self.st_fps, 64), (self.st_frame, 96)):
+            w.setToolTip("")
             w.setMinimumWidth(wd)
         self.st_pix.setMinimumWidth(250)
         h.addWidget(self.st_zoom)
@@ -221,6 +228,9 @@ class MainWindow(QMainWindow):
         self.act_remaining, self.act_slot_frame, self.act_osd = q["remaining"], q["slot_frame"], q["osd"]
         self.act_autonext, self.act_plrepeat, self.act_deint = q["autonext"], q["playlist_repeat"], q["deinterlace"]
         self.act_panel_thumbs = q["panel_thumbs"]
+        self.act_link = q["link_play"]
+        self.aspect_acts = {k: q[v] for k, v in ASPECT_IDS.items()}
+        self.crop_acts = {k: q[v] for k, v in CROP_IDS.items()}
 
     def _sync_menu_state(self):
         c = self.canvas
@@ -242,6 +252,10 @@ class MainWindow(QMainWindow):
         self.act_plrepeat.setChecked(self.controls.loop_mode == 2)
         self.act_deint.setChecked(self.deinterlace)
         self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
+        self.act_link.setChecked(self.sync.linked)
+        self.aspect_acts[c.aspect_name()].setChecked(True)
+        self.crop_acts[c.crop_name()].setChecked(True)
+        self._chap_key = None  # 메뉴를 새로 만들었으면 챕터 동작의 켜짐·흐림을 다시 정한다
 
     # ---- 동적 하위 메뉴 ----
     def _fill_recent(self, m):
@@ -294,6 +308,8 @@ class MainWindow(QMainWindow):
         ct.fullscreenRequested.connect(self.toggle_fullscreen)
         ct.panelToggled.connect(self.set_panel)
         ct.browserRequested.connect(self.toggle_browser)
+        ct.swapRequested.connect(lambda: self.swap_slots(0, 1))
+        ct.linkToggled.connect(self.set_link_play)
         ct.speedChanged.connect(self.set_speed)
         ct.volumeChanged.connect(self._volume)
         ct.muteToggled.connect(self.set_muted)
@@ -643,7 +659,7 @@ class MainWindow(QMainWindow):
 
     # ================= 끌어다 놓기 =================
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls() or e.mimeData().hasFormat(MIME) or e.mimeData().hasFormat(ITEMS_MIME):
+        if e.mimeData().hasUrls() or e.mimeData().hasFormat(MIME) or e.mimeData().hasFormat(ITEMS_MIME) or e.mimeData().hasFormat(SLOT_MIME):
             e.acceptProposedAction()
 
     def _slot_under(self, pos) -> int | None:
@@ -664,6 +680,12 @@ class MainWindow(QMainWindow):
         self.overlay.set_drop_slot(None)
         slot = self._slot_under(e.position())
         md = e.mimeData()
+        if md.hasFormat(SLOT_MIME):
+            src = int(bytes(md.data(SLOT_MIME)).decode())
+            if slot is not None:
+                self.swap_slots(src, slot)
+            e.acceptProposedAction()
+            return
         if md.hasFormat(ITEMS_MIME):
             if self.mode == "viewer":
                 es = entries_from_mime(md)
@@ -690,6 +712,12 @@ class MainWindow(QMainWindow):
 
     # ================= 표시 갱신 =================
     def eventFilter(self, obj, ev):
+        if obj is self.canvas and ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and self._pill_press(ev):
+            return True
+        if obj is self.canvas and ev.type() == QEvent.MouseMove and self._pill_move(ev):
+            return True
+        if obj is self.canvas and ev.type() == QEvent.MouseButtonRelease:
+            self._pill = None
         if obj is self.canvas and ev.type() == QEvent.Resize:
             self.overlay.setGeometry(self.canvas.rect())
             self.overlay.raise_()
@@ -713,6 +741,8 @@ class MainWindow(QMainWindow):
 
     def _active_changed(self, slot):
         self.sync.set_audio_slot(slot)
+        self.aspect_acts[self.canvas.aspect_name()].setChecked(True)
+        self.crop_acts[self.canvas.crop_name()].setChecked(True)
         self._update_title()
         self.overlay.update()
 
@@ -789,8 +819,19 @@ class MainWindow(QMainWindow):
         c = self.canvas
         self.st_zoom.setText(f"{c.zoom_percent:.0f}%")
         p = c.player(c.active_slot) or self._ref()
-        w, h = p.size if p else (0, 0)
-        self.st_res.setText(f"{w}×{h}" if w else "")
+        slot = next((i for i, q in enumerate(c.players()) if q is p and p is not None), c.active_slot)
+        w, h = c.source_size(slot)
+        if not w and p:
+            w, h = p.size
+        txt, tip = (f"{w}×{h}" if w else ""), AC.plain_tip(tr("st.res"), tr("st.res.d"))
+        if w and c.is_limited(slot):
+            dw, dh = c.display_size(slot)
+            txt += "  " + tr("st.limited", w=dw, h=dh)
+        elif w and c.is_reduced(slot):
+            dw, dh = c.display_size(slot)
+            txt += "  " + tr("st.reduced", w=dw, h=dh)
+        self.st_res.setText(txt)
+        self.st_res.setToolTip(tip)
         still = bool(p) and p.has_media and p.frame_count <= 1
         self.st_fps.setText(f"{p.fps:g} fps" if p and p.source is not None and not still else "")
         self.st_frame.setText(getattr(self, "_frame_text", ""))
@@ -862,11 +903,12 @@ class MainWindow(QMainWindow):
         return [(float(c.get("time", 0.0)), str(c.get("title") or "")) for c in lst]
 
     def _update_chapters(self, ref, fps):
-        key = (id(ref), str(ref.source) if ref is not None else None, bool(ref is not None and ref.has_media))
-        if key != self._chap_key:
-            self._chap_key = key
-            self._chapters = self._read_chapters(ref) if ref is not None and ref.has_media else []
-            has = bool(self._chapters)
+        """챕터는 파일이 새로 열린 직후에 늦게 채워질 수 있어 틱마다 읽어 바뀔 때만 반영한다"""
+        new = self._read_chapters(ref) if ref is not None and ref.has_media else []
+        if new != self._chapters or self._chap_key is None:
+            self._chap_key = True
+            self._chapters = new
+            has = bool(new)
             for k in ("chapter_next", "chapter_prev"):
                 self.qact[k].setEnabled(has)
             self.menus["play/chapters"].menuAction().setEnabled(has)
@@ -883,8 +925,12 @@ class MainWindow(QMainWindow):
             nxt = [c for c in ch if c[0] > t + 0.05]
             target = nxt[0] if nxt else None
         else:
-            prev = [c for c in ch if c[0] < t - 1.0]
-            target = prev[-1] if prev else ch[0]
+            cur = [c for c in ch if c[0] <= t + 0.02]
+            start = cur[-1] if cur else ch[0]
+            if t - start[0] > 1.0 or start is ch[0]:  # 챕터 안으로 1초 넘게 들어왔으면 그 챕터 처음, 아니면 앞 챕터
+                target = start
+            else:
+                target = ch[ch.index(start) - 1]
         if target is not None:
             self.sync.seek_time(target[0])
             self.say(tr("say.chapter", n=ch.index(target) + 1, title=target[1] or "-"))
@@ -1062,6 +1108,82 @@ class MainWindow(QMainWindow):
         if fv:
             c.flip_vertical()
 
+    # ---- 칸 맞바꾸기·재생 묶기·화면비·자르기 ----
+    def swap_slots(self, i: int, j: int):
+        """슬롯 i↔j 맞바꾸기. mpv 를 다시 불러오지 않고 매핑만 바꾸므로 위치·오프셋이 그대로이고,
+        선택과 소리 슬롯은 내용을 따라간다."""
+        c = self.canvas
+        if i == j or (c.player(i) is None and c.player(j) is None):
+            return
+        a = c.active_slot
+        c.swap_slots(i, j)
+        self.sync.swap_slots(i, j)
+        c.set_active_slot(j if a == i else i if a == j else a)
+        self._slots_changed()
+        self._sync_menu_state()
+        self.say(tr("say.swapped", a=i + 1, b=j + 1))
+
+    def set_link_play(self, on: bool):
+        self.sync.set_linked(bool(on))
+        self.act_link.setChecked(self.sync.linked)
+        self.controls.b_link.blockSignals(True)
+        self.controls.b_link.setChecked(self.sync.linked)
+        self.controls.b_link.blockSignals(False)
+        self.say(tr("say.link_on" if self.sync.linked else "say.link_off"))
+        self._tick()
+
+    def _aspect_label(self, name: str) -> str:
+        return tr("aspect.src") if name == "source" else name
+
+    def set_aspect(self, name: str):
+        c = self.canvas
+        c.set_aspect(name)
+        self.aspect_acts[c.aspect_name()].setChecked(True)
+        self.say(tr("say.aspect", n=c.active_slot + 1, v=self._aspect_label(c.aspect_name())))
+
+    def set_crop(self, name: str):
+        c = self.canvas
+        c.set_crop(name)
+        self.crop_acts[c.crop_name()].setChecked(True)
+        self.say(tr("say.crop", n=c.active_slot + 1, v=tr("crop.none") if c.crop_name() == "none" else c.crop_name()))
+
+    def _pill_press(self, ev) -> bool:
+        """슬롯 라벨을 눌렀으면 끌기 준비(라벨을 다른 칸에 끌어 놓으면 맞바꿈)"""
+        slot = self.overlay.pill_at(QPointF(ev.position()))
+        if slot is None or self.canvas.layout in ("single", "overlay") or self.canvas.player(slot) is None:
+            self._pill = None
+            return False
+        self._pill = (slot, ev.position())
+        self.canvas.set_active_slot(slot)
+        return True
+
+    def _pill_move(self, ev) -> bool:
+        pill = getattr(self, "_pill", None)
+        if not pill or not (ev.buttons() & Qt.LeftButton):
+            return False
+        if (ev.position() - pill[1]).manhattanLength() < 8:
+            return True
+        self._pill = None
+        slot = pill[0]
+        md = QMimeData()
+        md.setData(SLOT_MIME, str(slot).encode())
+        d = QDrag(self.canvas)
+        d.setMimeData(md)
+        pm = QPixmap(150, 26)
+        pm.fill(Qt.transparent)
+        from PySide6.QtGui import QPainter, QColor
+        pp = QPainter(pm)
+        pp.setRenderHint(QPainter.Antialiasing)
+        pp.setBrush(QColor(0, 0, 0, 200))
+        pp.setPen(QColor(theme.ACCENT))
+        pp.drawRoundedRect(0, 0, 149, 25, 4, 4)
+        pp.drawText(pm.rect(), Qt.AlignCenter, f"{slot + 1}  {self.overlay.slot_text(slot).split('  ', 1)[-1][:20]}")
+        pp.end()
+        d.setPixmap(pm)
+        d.exec(Qt.MoveAction)
+        self.overlay.set_drop_slot(None)
+        return True
+
     def set_panel_thumbs(self, on: bool):
         self.panel.set_thumbs(bool(on))
         self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
@@ -1192,6 +1314,7 @@ class MainWindow(QMainWindow):
             self._refresh_actions()
             self.controls.retranslate()
             self.panel.retranslate()
+            self.browser.retranslate()
             KM.save(self.cfg)
 
     def _is_still(self) -> bool:
@@ -1237,6 +1360,7 @@ class MainWindow(QMainWindow):
         self._sync_menu_state()
         self.controls.retranslate()
         self.panel.retranslate()
+        self.browser.retranslate()
         self._update_title()
         self.overlay.update()
         self._tick()

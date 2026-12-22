@@ -85,3 +85,14 @@
 - `i18n.tr("키", 값=…)`, `i18n.set_language("auto"|"ko"|"en")`. 동작 문구는 `act.<id>`(이름) · `act.<id>.d`(설명).
 - `MainWindow.set_language(setting)` 는 메뉴를 다시 만들고 버튼·풍선·목록 머리를 즉시 갱신한다. `show_settings()` `show_key_settings()`.
 - `ui/timefmt.py`(Qt 무관): `position(fr, n, fps, first, fmt, remaining) -> (현재, 전체)`, `hover(fr, n, fps, first)`, `fmt_time(sec)`, `FORMATS`. `ControlBar.time_fmt/remaining`, `Timeline.describe/hover_text(x)`, `SlotOverlay.show_frames/osd/osd_text`, `MainWindow.set_time_format/set_remaining/set_slot_frame/set_osd`.
+
+## 썸네일·브라우저 (ui/browser.py, ui/thumbs.py)
+
+- `thumbs.ThumbManager`(`thumbs.shared()`): `want(owner, [Req], priority)` 보이는 요청 목록을 통째로 교체(스크롤 취소), `pixmap(key)`, `failed(key)`, `durations`, `ready(key, QImage|None, 길이)` 신호, `stats`(made/cached/failed/mpv), `shutdown()`. `req_for(path, kind, mtime_ns, size)`, `thumb_dir()`(환경변수 `ONEVIEW_THUMB_DIR`), `decode_still(path)`.
+- `browser.Browser`: `navigate(folder, select=None)` `show_folder(folder, select)` `reload()` `go_back/go_forward/go_up()` `set_sort(key, desc)` `set_filter(text)` `set_thumb_size(px)` `set_show_names(on)` `select_source(src)` `selected_items()` `entries_in_order()` `send_compare()`; 신호 `openRequested(Entry)` `compareRequested(list)` `viewerRequested` `slotDropped(slot, list)` `folderChanged`. 끌기 데이터 `ITEMS_MIME` = `[{"path","kind","seq"}]`, `entries_from_mime()`.
+- `MainWindow`: `mode`("viewer"|"browser"), `show_browser(folder=None, select=None)`, `show_viewer()`, `toggle_browser()`, `escape()`, `open_from_browser(entry)`, `send_compare(entries)`, `load_into_slot(slot, entries)`, `set_folder_open("thumbs"|"first")`, `set_panel_thumbs(on)`, `goto_position(text=None)`, `speed_mul(f)`, `stop_and_clear()`, `chapter_step(±1)`, `set_autonext(on)`, `set_playlist_repeat(on)`, `set_size_percent(p)`, `fit_window()`, `set_deinterlace(on)`, `transform_reset()`, `swap_slots(i, j)`, `set_link_play(on)`, `set_aspect(name)`, `set_crop(name)`. `timefmt.parse_position(text, fps, first)`.
+
+## 엔진 추가 (Canvas·Sync)
+
+- `Canvas.swap_slots(i, j)`(Player·FBO·뷰 매핑만 교환, mpv 재로드 없음) · `set_aspect(name, slot=None)` / `aspect_name(slot)`(`ASPECTS`: source 16:9 4:3 1:1 21:9 9:16) · `set_crop(name, slot=None)` / `crop_name(slot)`(`CROPS`: none 16:9 4:3 1:1 2.35:1 9:16). 슬롯 기본값은 선택 슬롯, 새로 `load` 하면 초기화. `source_rects`·`pixel_at`·확대 기준 크기는 화면비·자르기를 반영한 보이는 크기를 쓴다.
+- `SyncController.set_linked(on)` / `linked`(재생 묶기. 풀면 재생·정지·탐색·프레임·스크럽·시간 표시가 선택 슬롯만, 다시 묶으면 위치 차이를 `offsets` 로) · `swap_slots(i, j)`(오프셋·소리 슬롯 교환) · `pause_all()`.

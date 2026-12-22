@@ -20,6 +20,7 @@ class SyncController(QObject):
         self.loop = False
         self.ab: tuple[float | None, float | None] = (None, None)
         self._playing = False
+        self._linked = True
         self._speed = 1.0
         self._audio_slot = 0
         self._volume = 100
@@ -40,6 +41,60 @@ class SyncController(QObject):
     def _players(self):
         return [(i, p) for i, p in enumerate(self.canvas.players()) if p is not None and p.source is not None]
 
+    def _ctl(self):
+        """재생·탐색·프레임 이동이 닿는 슬롯들: 묶음이면 전부, 풀면 선택 슬롯만"""
+        ps = self._players()
+        if self._linked:
+            return ps
+        a = self.canvas.active_slot
+        one = [(i, p) for i, p in ps if i == a]
+        return one or ps[:1]
+
+    def _ref_pair(self):
+        """시간·프레임 표시의 기준 슬롯: 묶음이면 첫 슬롯, 풀면 선택 슬롯"""
+        ps = self._ctl()
+        return ps[0] if ps else None
+
+    @property
+    def linked(self) -> bool:
+        return self._linked
+
+    def set_linked(self, on: bool):
+        """재생 묶기. 풀면 재생·탐색·프레임 이동이 선택 슬롯에만 간다.
+        다시 묶을 때는 모두 멈추고, 그 순간 슬롯 사이의 위치 차이를 슬롯 오프셋으로 남긴다(기준 슬롯 = 첫 슬롯)."""
+        on = bool(on)
+        if on == self._linked:
+            return
+        if on:
+            ps = self._players()
+            self.pause_all()
+            self._linked = True
+            if ps:
+                i0, p0 = ps[0]
+                t = max(0.0, p0.time_pos - self.offsets[i0] / p0.fps)
+                for i, p in ps[1:]:
+                    self.offsets[i] = round((p.time_pos - t) * p.fps)
+        else:
+            self._linked = False
+        self.changed.emit()
+
+    def pause_all(self):
+        for _, p in self._players():
+            p.pause()
+        self._set_direction(1)
+        self._playing = False
+
+    def swap_slots(self, i: int, j: int):
+        """슬롯 i·j 의 내용이 맞바뀌었을 때(canvas.swap_slots 뒤) 오프셋·소리 슬롯을 같이 바꾼다."""
+        self.offsets[i], self.offsets[j] = self.offsets[j], self.offsets[i]
+        if self._audio_slot == i:
+            self._audio_slot = j
+        elif self._audio_slot == j:
+            self._audio_slot = i
+        self._rev_last.clear()
+        self._apply_audio()
+        self.changed.emit()
+
     def _target(self, i: int, p, t: float) -> float:
         return max(0.0, t + self.offsets[i] / p.fps)
 
@@ -51,31 +106,31 @@ class SyncController(QObject):
     @property
     def time(self) -> float:
         """공통 시계(초). 기준은 첫 번째로 불러온 슬롯."""
-        ps = self._players()
-        if not ps:
+        r = self._ref_pair()
+        if r is None:
             return 0.0
-        i, p = ps[0]
+        i, p = r
         return max(0.0, p.time_pos - self.offsets[i] / p.fps)
 
     @property
     def duration(self) -> float:
-        ps = self._players()
+        ps = self._ctl()
         return max((p.duration for _, p in ps), default=0.0)
 
     @property
     def fps(self) -> float:
-        ps = self._players()
-        return ps[0][1].fps if ps else 24.0
+        r = self._ref_pair()
+        return r[1].fps if r else 24.0
 
     @property
     def frame(self) -> int:
         """기준 슬롯의 현재 프레임(0 기준)"""
-        ps = self._players()
-        return ps[0][1].frame if ps else 0
+        r = self._ref_pair()
+        return r[1].frame if r else 0
 
     @property
     def frame_count(self) -> int:
-        ps = self._players()
+        ps = self._ctl()
         return max((p.frame_count for _, p in ps), default=0)
 
     @property
@@ -101,7 +156,7 @@ class SyncController(QObject):
 
     # ---- 제어 ----
     def play(self):
-        ps = self._players()
+        ps = self._ctl()
         if not ps:
             return
         self._set_direction(1)
@@ -115,7 +170,7 @@ class SyncController(QObject):
 
     def play_reverse(self):
         """역재생. 영상은 mpv play-direction, 시퀀스는 공통 시계로 직접 탐색(프레임 정확)."""
-        ps = self._players()
+        ps = self._ctl()
         if not ps:
             return
         if self.time <= 0.5 / self.fps:
@@ -129,20 +184,23 @@ class SyncController(QObject):
         self.changed.emit()
 
     def pause(self):
-        for _, p in self._players():
+        for _, p in self._ctl():
             p.pause()
         self._set_direction(1)
         self._playing = False
         self.changed.emit()
 
     def toggle(self):
+        if not self._linked:  # 선택 슬롯 하나의 실제 재생 상태로 판단
+            ps = self._ctl()
+            self._playing = bool(ps) and not ps[0][1].paused
         self.pause() if self._playing else self.play()
 
     def _set_direction(self, d: int):
         self._dir = d
         if d > 0:
             self._rev_timer.stop()
-        for _, p in self._players():
+        for _, p in self._ctl():
             p.set_direction(d)
 
     def _rev_start(self, t: float):
@@ -155,7 +213,7 @@ class SyncController(QObject):
         """역재생 중 시퀀스 슬롯을 공통 시계에 맞춰 이동하고 구간 끝을 처리한다."""
         if not self._playing or self._dir > 0:
             return
-        ps = self._players()
+        ps = self._ctl()
         if not ps:
             return
         has_seq = any(isinstance(p.source, Sequence) for _, p in ps)
@@ -201,7 +259,7 @@ class SyncController(QObject):
     def _align(self, t: float, soft: bool = False):
         """모든 슬롯을 t 에 맞춘다. soft 면 이미 반 프레임 안에 있는 슬롯은 건드리지 않는다
         (정확 탐색은 libmpv 에서 200ms 이상 걸려서, 재생 시작마다 걸면 첫 0.2초를 잃는다)."""
-        for i, p in self._players():
+        for i, p in self._ctl():
             tgt = self._target(i, p, t)
             if soft and abs(p.time_pos - tgt) <= 0.5 / p.fps:
                 continue
@@ -219,7 +277,7 @@ class SyncController(QObject):
         if self._playing:
             self.pause()
         if abs(delta) == 1:
-            for _, p in self._players():
+            for _, p in self._ctl():
                 p.step(delta)
         else:
             self.seek_time(self.time + delta / self.fps)
@@ -237,7 +295,7 @@ class SyncController(QObject):
         """끄는 중 위치(초). 슬롯마다 키프레임으로 빠르게 이동(시퀀스·이미지는 어차피 프레임 단위)."""
         t = max(0.0, t)
         self._scrub_t = t
-        for i, p in self._players():
+        for i, p in self._ctl():
             p.seek_fast(self._target(i, p, t))
         self.changed.emit()
 
@@ -309,7 +367,7 @@ class SyncController(QObject):
 
     # ---- 주기 처리: 드리프트 보정·반복 ----
     def tick(self):
-        ps = self._players()
+        ps = self._ctl()
         if ps and self._playing and self._dir < 0:
             pass  # 역재생은 _rev_step 이 처리
         elif ps and self._playing:

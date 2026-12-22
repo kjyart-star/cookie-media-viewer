@@ -18,6 +18,8 @@ class ClickLabel(QLabel):
 
 class Timeline(QWidget):
     frameRequested = Signal(int)
+    scrubStarted = Signal()
+    scrubFinished = Signal(int)   # 놓은 위치(프레임)
 
     PAD = 7
 
@@ -159,6 +161,8 @@ class Timeline(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             self._down = True
+            if self.isEnabled() and self.count > 1:
+                self.scrubStarted.emit()
             self._scrub(e)
 
     def mouseMoveEvent(self, e):
@@ -168,4 +172,6 @@ class Timeline(QWidget):
             self._show_hover(e.position().toPoint(), e.globalPosition().toPoint())
 
     def mouseReleaseEvent(self, e):
+        if self._down and self.isEnabled() and self.count > 1:
+            self.scrubFinished.emit(self._frame_at(e.position().x()))
         self._down = False

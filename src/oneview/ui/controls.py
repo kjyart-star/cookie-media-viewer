@@ -172,6 +172,8 @@ class ControlBar(QWidget):
     volumeChanged = Signal(int)
     muteToggled = Signal(bool)
     browserRequested = Signal()
+    swapRequested = Signal()
+    linkToggled = Signal(bool)
 
     def __init__(self, sync, canvas, parent=None):
         super().__init__(parent)
@@ -232,6 +234,9 @@ class ControlBar(QWidget):
         self.layout_btns: dict[str, QToolButton] = {}
         self.layout_group = QButtonGroup(self)
         self.layout_group.setExclusive(True)
+        self.b_swap = tool("swap")
+        self.b_link = tool("link", checkable=True)
+        self.b_link.setChecked(True)
         self.b_color = tool("color")
         self.b_full = tool("fullscreen")
 
@@ -259,6 +264,9 @@ class ControlBar(QWidget):
             self.layout_btns[key] = b
             row.addWidget(b)
         row.addSpacing(8)
+        row.addWidget(self.b_swap)
+        row.addWidget(self.b_link)
+        row.addSpacing(8)
         row.addWidget(self.b_color)
         row.addWidget(self.b_full)
 
@@ -269,7 +277,12 @@ class ControlBar(QWidget):
         root.addLayout(row)
 
         self.color_popup = ColorPopup(canvas, self)
-        self.timeline.frameRequested.connect(sync.seek_frame)
+        self._scrubbing = False
+        self.timeline.scrubStarted.connect(self._scrub_start)
+        self.timeline.frameRequested.connect(self._scrub_frame)
+        self.timeline.scrubFinished.connect(self._scrub_end)
+        self.b_swap.clicked.connect(self.swapRequested)
+        self.b_link.clicked.connect(self.linkToggled)
         self.b_play.clicked.connect(sync.toggle)
         self.b_first.clicked.connect(lambda: sync.seek_time(0.0))
         self.b_last.clicked.connect(lambda: sync.seek_time(max(0.0, sync.duration - 1.0 / sync.fps)))
@@ -306,10 +319,30 @@ class ControlBar(QWidget):
             l.setToolTip(T("time_display"))
         self.b_color.setToolTip(T("color_tools", also=("ch_cycle",)))
         self.b_full.setToolTip(T("fullscreen"))
+        self.b_swap.setToolTip(T("swap_12"))
+        self.b_link.setToolTip(T("link_play"))
         for key, b in self.layout_btns.items():
             b.setToolTip(T(f"layout_{key}"))
         self.color_popup.retranslate()
         self.set_loop_mode(self.loop_mode)
+
+    # ---- 스크럽: 끄는 동안 빠른(키프레임) 탐색, 놓으면 정확 탐색 한 번 ----
+    def _t(self, n: int) -> float:
+        return max(0.0, n - 0.25) / self.sync.fps
+
+    def _scrub_start(self):
+        self._scrubbing = True
+        self.sync.scrub_begin()
+
+    def _scrub_frame(self, n: int):
+        if self._scrubbing:
+            self.sync.scrub_to(self._t(n))
+        else:
+            self.sync.seek_frame(n)
+
+    def _scrub_end(self, n: int):
+        self._scrubbing = False
+        self.sync.scrub_end(self._t(n))
 
     # ---- 동작 ----
     def cycle_time_format(self):

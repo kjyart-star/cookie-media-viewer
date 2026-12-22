@@ -107,6 +107,7 @@ class FilePanel(QWidget):
         self.list.setDragEnabled(True)
         self.list.setDragDropMode(QAbstractItemView.DragOnly)
         self.list.setTextElideMode(Qt.ElideMiddle)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setFocusPolicy(Qt.NoFocus)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         v = QVBoxLayout(self)
@@ -156,7 +157,13 @@ class FilePanel(QWidget):
             return
         pm = self.mgr.pixmap(self._req(i).key) if e.kind not in ("audio",) else None
         if pm is not None:
-            it.setIcon(QIcon(pm))
+            box = QPixmap(56, 42)   # 항목 높이가 들쭉날쭉하지 않게 늘 같은 크기의 칸에 가운데 맞춤
+            box.fill(QColor("#1b1b1f"))
+            sc = pm.scaled(56, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            qp = QPainter(box)
+            qp.drawPixmap((56 - sc.width()) // 2, (42 - sc.height()) // 2, sc)
+            qp.end()
+            it.setIcon(QIcon(box))
         else:
             it.setIcon(_placeholder(e.kind))
 

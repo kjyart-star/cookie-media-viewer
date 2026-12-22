@@ -94,6 +94,20 @@ def _browser(p):
             p.drawRoundedRect(QRectF(x, y, 5.5, 5.5), 1, 1)
 
 
+def _swap(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawLine(QPointF(3, 6), QPointF(15, 6))
+    p.drawPolyline(_poly((12, 3), (15, 6), (12, 9)))
+    p.drawLine(QPointF(3, 12), QPointF(15, 12))
+    p.drawPolyline(_poly((6, 9), (3, 12), (6, 15)))
+
+
+def _link(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(1.5, 6.5, 8, 5), 2.5, 2.5)
+    p.drawRoundedRect(QRectF(8.5, 6.5, 8, 5), 2.5, 2.5)
+
+
 def _l_single(p): _frame(p)
 def _l_side(p): _frame(p); p.drawLine(QPointF(9, 3.5), QPointF(9, 14.5))
 def _l_stack(p): _frame(p); p.drawLine(QPointF(2, 9), QPointF(16, 9))
@@ -124,7 +138,7 @@ _DRAW = {
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
     "loop_all": lambda p: _loop(p, "A"), "volume": _volume, "mute": _mute,
-    "fullscreen": _fullscreen, "panel": _panel, "browser": _browser, "color": _color,
+    "fullscreen": _fullscreen, "panel": _panel, "browser": _browser, "swap": _swap, "link": _link, "color": _color,
     "single": _l_single, "side": _l_side, "stack": _l_stack, "quad": _l_quad, "wipe": _l_wipe,
     "diff": _l_diff, "overlay": _l_overlay,
 }

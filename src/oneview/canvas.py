@@ -33,6 +33,9 @@ LAYOUTS = {
     "single": "단일", "side": "좌우", "stack": "상하", "quad": "2x2",
     "wipe": "와이프", "diff": "차이", "overlay": "겹치기",
 }
+# 화면비 강제(칸 안에서 그림을 늘이거나 줄여 이 비율로 봄)와 화면 자르기(가운데를 이 비율로 잘라 봄)
+ASPECTS = {"source": None, "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1.0, "21:9": 21 / 9, "9:16": 9 / 16}
+CROPS = {"none": None, "16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1.0, "2.35:1": 2.35, "9:16": 9 / 16}
 CHANNELS = {"rgb": 0, "r": 1, "g": 2, "b": 3, "a": 4, "luma": 5}
 CHANNEL_NAMES = {"rgb": "RGB", "r": "R", "g": "G", "b": "B", "a": "A", "luma": "휘도"}
 
@@ -61,6 +64,8 @@ uniform vec2 uSizeA;    // 회전 반영한 표시 방향 크기
 uniform vec2 uSizeB;
 uniform vec3 uViewA;    // zoom, 화면 이동 x, y (장치 픽셀, 셀 중심 기준)
 uniform vec3 uViewB;
+uniform vec4 uCropA;    // 자르기: 표시 영역 안의 (x0, y0, w, h) 0~1
+uniform vec4 uCropB;
 uniform int uRot;       // 0..3 (시계 방향 90도 단위)
 uniform int uFlipH;
 uniform int uFlipV;
@@ -88,12 +93,13 @@ vec4 proc(vec4 c){
 }
 
 // 화면 위치 -> 슬롯 텍스처 좌표. inside=false 면 영상 밖.
-vec2 mapUv(vec2 px, vec2 osz, vec3 view, out bool inside){
+vec2 mapUv(vec2 px, vec2 osz, vec3 view, vec4 crop, out bool inside){
   vec2 cs = uCell.zw;
   float s = min(cs.x / osz.x, cs.y / osz.y) * view.x;
   vec2 q = px - (uCell.xy + cs * 0.5) - view.yz;
   vec2 d = vec2(0.5) + q / (s * osz);
   inside = all(greaterThanEqual(d, vec2(0.0))) && all(lessThanEqual(d, vec2(1.0)));
+  d = crop.xy + d * crop.zw;
   if (uFlipH != 0) d.x = 1.0 - d.x;
   if (uFlipV != 0) d.y = 1.0 - d.y;
   vec2 u = d;
@@ -107,8 +113,8 @@ void main(){
   vec4 bg = vec4(vec3(%BG%), 1.0);
   bool inA = false, inB = false;
   vec4 a = bg, b = bg;
-  if (uHasA != 0) { vec2 u = mapUv(vPx, uSizeA, uViewA, inA); if (inA) a = proc(texture(uTexA, u)); }
-  if (uMode != 0 && uHasB != 0) { vec2 u = mapUv(vPx, uSizeB, uViewB, inB); if (inB) b = proc(texture(uTexB, u)); }
+  if (uHasA != 0) { vec2 u = mapUv(vPx, uSizeA, uViewA, uCropA, inA); if (inA) a = proc(texture(uTexA, u)); }
+  if (uMode != 0 && uHasB != 0) { vec2 u = mapUv(vPx, uSizeB, uViewB, uCropB, inB); if (inB) b = proc(texture(uTexB, u)); }
   if (uMode == 0) { o = a; return; }
   if (uMode == 1) {
     float coord = uWipeVert != 0 ? vPx.x : vPx.y;
@@ -143,6 +149,8 @@ class _Slot:
         self.fmt = 0  # FBO 내부 포맷(GL_RGBA16F / GL_RGBA8)
         self.dirty = True
         self.filter_nearest: bool | None = None
+        self.aspect_name = "source"   # 화면비 강제(ASPECTS 키)
+        self.crop_name = "none"       # 화면 자르기(CROPS 키)
 
 
 class Canvas(QOpenGLWidget):
@@ -250,6 +258,7 @@ class Canvas(QOpenGLWidget):
             s = self._slots[slot]
             s.player.load(source, fps)
             s.dirty = True
+            s.aspect_name, s.crop_name = "source", "none"
         finally:
             self.doneCurrent()
         self.slotsChanged.emit()
@@ -390,6 +399,45 @@ class Canvas(QOpenGLWidget):
         if changed:
             self.activeSlotChanged.emit(i)
 
+    def swap_slots(self, i: int, j: int):
+        """슬롯 i 와 j 의 내용을 맞바꾼다. mpv 를 다시 불러오지 않고 슬롯 매핑(Player·FBO·확대 상태)만 바꾼다."""
+        if i == j or not (0 <= i < MAX_SLOTS and 0 <= j < MAX_SLOTS):
+            return
+        self._slots[i], self._slots[j] = self._slots[j], self._slots[i]
+        self._views[i], self._views[j] = self._views[j], self._views[i]
+        for s in (self._slots[i], self._slots[j]):
+            if s:
+                s.dirty = True
+        self.slotsChanged.emit()
+        self.viewChanged.emit()
+        self.update()
+
+    def aspect_name(self, slot: int | None = None) -> str:
+        s = self._slots[self._active if slot is None else slot]
+        return s.aspect_name if s else "source"
+
+    def crop_name(self, slot: int | None = None) -> str:
+        s = self._slots[self._active if slot is None else slot]
+        return s.crop_name if s else "none"
+
+    def set_aspect(self, name: str, slot: int | None = None):
+        """선택 슬롯의 화면비 강제(source 면 원본 그대로). 보이는 크기가 바뀌니 맞춤으로 다시 잡는다."""
+        if name not in ASPECTS:
+            raise ValueError(name)
+        s = self._slots[self._active if slot is None else slot]
+        if s:
+            s.aspect_name = name
+            self.fit()
+
+    def set_crop(self, name: str, slot: int | None = None):
+        """선택 슬롯의 화면 자르기(none 이면 없음). 가운데를 그 비율로 잘라 본다."""
+        if name not in CROPS:
+            raise ValueError(name)
+        s = self._slots[self._active if slot is None else slot]
+        if s:
+            s.crop_name = name
+            self.fit()
+
     def toggle_ab(self):
         """겹치기: 슬롯 0 과 1 중 화면에 보이는 쪽을 전환"""
         self.set_active_slot(1 if self._active == 0 else 0)
@@ -471,8 +519,27 @@ class Canvas(QOpenGLWidget):
         return [(0, 1, (0, 0, W, H))]  # wipe, diff
 
     # ================= 변환 =================
+    def _disp_full(self, s: _Slot) -> tuple[float, float]:
+        """회전·화면비 강제를 반영한 표시 크기(자르기 전)"""
+        rw, rh = (s.oh, s.ow) if self._rot % 2 else (s.ow, s.oh)
+        a = ASPECTS.get(s.aspect_name)
+        return (rh * a, float(rh)) if a else (float(rw), float(rh))
+
+    def _crop_rect(self, s: _Slot) -> tuple[float, float, float, float]:
+        """자르기 영역(표시 크기 기준 0~1): 가운데에서 지정한 비율로"""
+        r = CROPS.get(s.crop_name)
+        if not r:
+            return 0.0, 0.0, 1.0, 1.0
+        rw, rh = self._disp_full(s)
+        a = rw / rh
+        cw, ch = (r / a, 1.0) if r < a else (1.0, a / r)
+        return (1 - cw) / 2, (1 - ch) / 2, cw, ch
+
     def _osize(self, s: _Slot) -> tuple[float, float]:
-        return (s.oh, s.ow) if self._rot % 2 else (s.ow, s.oh)
+        """화면에 실제로 보이는 크기(회전·화면비·자르기 반영)"""
+        rw, rh = self._disp_full(s)
+        _x, _y, cw, ch = self._crop_rect(s)
+        return rw * cw, rh * ch
 
     def _fit(self, s: _Slot, rect) -> float:
         ow, oh = self._osize(s)
@@ -702,6 +769,8 @@ class Canvas(QOpenGLWidget):
         dy = 0.5 + (p.y() - (rect[1] + rect[3] / 2) - v.cy) / (sc * oh)
         if not (0 <= dx <= 1 and 0 <= dy <= 1):
             return None
+        x0, y0, cw, ch = self._crop_rect(s)
+        dx, dy = x0 + dx * cw, y0 + dy * ch
         if self._flip_h:
             dx = 1 - dx
         if self._flip_v:
@@ -785,6 +854,8 @@ class Canvas(QOpenGLWidget):
             GL.glUniform2f(self._u("uSizeA"), *self._osize(sa))
         if sb:
             GL.glUniform2f(self._u("uSizeB"), *self._osize(sb))
+        GL.glUniform4f(self._u("uCropA"), *(self._crop_rect(sa) if sa else (0.0, 0.0, 1.0, 1.0)))
+        GL.glUniform4f(self._u("uCropB"), *(self._crop_rect(sb) if sb else (0.0, 0.0, 1.0, 1.0)))
         GL.glUniform3f(self._u("uViewA"), va.zoom, va.cx, va.cy)
         GL.glUniform3f(self._u("uViewB"), vb.zoom, vb.cx, vb.cy)
         GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)

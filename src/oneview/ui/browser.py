@@ -302,9 +302,10 @@ class ThumbDelegate(QStyledItemDelegate):
         self.mgr = thumbs.shared()
         self.show_names = True
         self.thumb = THUMB_DEFAULT
+        self.cellw = 0   # 보기 폭에 맞춰 칸을 넓혀 남는 폭을 칸 사이로 나눈다(0 이면 기본)
 
     def cell(self) -> QSize:
-        w = self.thumb + 2 * PAD
+        w = max(self.thumb + 2 * PAD, self.cellw)
         h = round(self.thumb * 0.75) + 2 * PAD + (22 if self.show_names else 0)
         return QSize(w, h)
 
@@ -319,9 +320,9 @@ class ThumbDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        tw = r.width() - 2 * PAD
+        tw = min(self.thumb, r.width() - 2 * PAD)
         th = round(tw * 0.75)
-        box = QRectF(r.x() + PAD, r.y() + PAD, tw, th)
+        box = QRectF(r.x() + (r.width() - tw) / 2, r.y() + PAD, tw, th)
         if sel:
             c = QColor(theme.ACCENT)
             c.setAlpha(28)
@@ -406,7 +407,7 @@ class ThumbDelegate(QStyledItemDelegate):
             f.setPixelSize(11)
             p.setFont(f)
             fm = QFontMetrics(f)
-            nr = QRect(r.x() + PAD, round(box.bottom()) + 5, tw, 16)
+            nr = QRect(round(box.left()), round(box.bottom()) + 5, tw, 16)
             p.setPen(QColor(theme.ACCENT if sel else theme.FG))
             p.drawText(nr, Qt.AlignHCenter | Qt.AlignVCenter, fm.elidedText(it.name, Qt.ElideMiddle, tw))
         p.restore()
@@ -460,6 +461,12 @@ class GridView(QListView):
             e.ignore()  # Esc·Tab 은 창 단축키로, Space 는 아무것도 안 함
             return
         super().keyPressEvent(e)
+
+    resized = Signal()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.resized.emit()
 
     def mouseDoubleClickEvent(self, e):
         ix = self.indexAt(e.position().toPoint())
@@ -550,8 +557,11 @@ class Crumbs(QWidget):
     def _build(self):
         while self.h.count():
             it = self.h.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+            w = it.widget()
+            if w:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
         if not self.parts:
             return
         fm = self.fontMetrics()
@@ -676,6 +686,7 @@ class Browser(QWidget):
         self.view.setModel(self.model)
         self.delegate = ThumbDelegate(self.view)
         self.view.setItemDelegate(self.delegate)
+        self.view.resized.connect(self._apply_cell)
         self.view.activatedItem.connect(self._activate)
         self.view.upRequested.connect(self.go_up)
         self.view.backRequested.connect(self.go_back)
@@ -1052,7 +1063,14 @@ class Browser(QWidget):
         self._apply_cell()
 
     def _apply_cell(self):
+        base = self.delegate.thumb + 2 * PAD
+        vw = self.view.viewport().width()
+        cols = max(1, vw // base)
+        self.delegate.cellw = vw // cols if vw > 0 else 0
         c = self.delegate.cell()
+        if c == self.view.gridSize():
+            self._want_soon()
+            return
         self.view.setGridSize(c)
         self.view.doItemsLayout()
         self.view.viewport().update()

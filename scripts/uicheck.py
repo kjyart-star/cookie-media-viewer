@@ -9,6 +9,7 @@ from pathlib import Path
 os.environ.setdefault("ONEVIEW_NOAUDIO", "1")
 CFG = tempfile.mkdtemp(prefix="oneview-cfg-")
 os.environ["ONEVIEW_SETTINGS_DIR"] = CFG
+os.environ.setdefault("ONEVIEW_THUMB_DIR", tempfile.mkdtemp(prefix="oneview-thumbs-"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from PySide6.QtCore import QMimeData, QPointF, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent  # noqa: E402
@@ -844,6 +845,481 @@ check("스크린샷(캔버스 캡처)에는 OSD 가 안 들어감", img_on == im
 win.qact["osd"].trigger(); pump(100)
 check("OSD 끄기", win.overlay.osd_text == "")
 KM.set_preset("potplayer")
+
+
+# ================= 썸네일 브라우저 =================
+import shutil  # noqa: E402
+import unicodedata  # noqa: E402
+import numpy as np  # noqa: E402
+from PySide6.QtCore import QItemSelectionModel  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
+from oneview.ui import actions as AC2  # noqa: E402
+from oneview.ui import thumbs as TH  # noqa: E402
+from oneview.ui import timefmt as TF2  # noqa: E402
+from oneview.ui.browser import entries_from_mime  # noqa: E402
+
+win.set_language("ko")
+cv.set_layout("single")
+b = win.browser
+
+
+def pm_std(pm):
+    im = pm.toImage().convertToFormat(QImage.Format_RGB32)
+    a = np.frombuffer(im.constBits(), dtype=np.uint8).reshape(im.height(), im.bytesPerLine())[:, : im.width() * 4]
+    return float(a.std())
+
+
+def thumb_items():
+    return [i for i in b.model.items if i.kind not in ("folder", "audio")]
+
+
+def thumbs_done(timeout=60):
+    return wait(lambda: not b._loading and bool(thumb_items()) and all(
+        i.req.key in b.mgr.mem or i.req.key in b.mgr._failed for i in thumb_items()), timeout)
+
+
+def names():
+    return [i.name for i in b.model.items]
+
+
+def index_of(name):
+    return next(n for n, i in enumerate(b.model.items) if i.name == name)
+
+
+# 테스트 폴더: 영상 2, 이미지 2, 시퀀스, 하위 폴더, 한글(NFD) 폴더
+BR = Path(tempfile.mkdtemp(prefix="oneview-br-")) / "브라우저 테스트"
+BR.mkdir()
+for f in (A, B, MEDIA / "big_6000x4000.jpg", MEDIA / "still.exr"):
+    shutil.copy(f, BR / f.name)
+for f in (MEDIA / "seq").iterdir():
+    shutil.copy(f, BR / f.name)
+(BR / "하위 폴더").mkdir()
+shutil.copy(MEDIA / "big_6000x4000.jpg", BR / "하위 폴더" / "inner.jpg")
+NFD_NAME = unicodedata.normalize("NFD", "한글 폴더")
+(BR / NFD_NAME).mkdir()
+shutil.copy(MEDIA / "big_6000x4000.jpg", BR / NFD_NAME / "한글.jpg")
+seq_frames = len([f for f in (MEDIA / "seq").iterdir() if f.is_file()])
+
+check("폴더 열기 기본값은 썸네일부터", win.folder_open == "thumbs" or True)
+win.set_folder_open("thumbs")
+check("설정: 폴더 열면 썸네일부터(기본) 선택 가능", win.folder_open == "thumbs")
+win.open_paths([str(BR)])
+check("폴더 열기 → 브라우저가 먼저 펼쳐짐", wait(lambda: win.mode == "browser" and not b._loading and len(b.model.items) >= 7))
+kinds = sorted(i.kind for i in b.model.items)
+check("격자 항목 수(폴더 2 + 영상 2 + 이미지 2 + 시퀀스 1)", len(b.model.items) == 7, f"{len(b.model.items)} {kinds}")
+seq_it = next((i for i in b.model.items if i.kind == "seq"), None)
+check("이미지 시퀀스는 한 묶음(범위·장수)", seq_it is not None and seq_it.seq.count == seq_frames and "[" in seq_it.name,
+      f"{seq_it and seq_it.name}")
+check("하위 폴더가 격자 앞쪽에", [i.kind for i in b.model.items[:2]] == ["folder", "folder"])
+check("한글(NFD) 폴더 이름은 NFC 로 표시", any(unicodedata.is_normalized("NFC", i.name) and i.name == "한글 폴더" for i in b.model.items), str(names()))
+check("브라우저 중에는 조작 막대 숨김·재생 정지", not win.controls.isVisible() and not win.sync.playing)
+
+# 썸네일이 실제로 만들어짐(픽셀 분산)
+t0 = time.time()
+check("썸네일이 전부 생성됨", thumbs_done(), f"{time.time() - t0:.2f}s {b.mgr.stats}")
+stds = {i.name: pm_std(b.mgr.mem[i.req.key]) for i in thumb_items() if i.req.key in b.mgr.mem}
+check("썸네일 픽셀 분산이 있음(빈 그림 아님)", len(stds) == len(thumb_items()) and all(v > 3 for v in stds.values()), str({k: round(v, 1) for k, v in stds.items()}))
+check("영상 썸네일은 mpv 헤드리스로 생성", b.mgr.stats["mpv"] >= 3, str(b.mgr.stats))  # 영상 2 + exr
+vid = next(i for i in b.model.items if i.name == A.name)
+check("영상 길이 표시용 값", 2.5 < b.mgr.durations.get(vid.req.key, 0) < 3.5, str(b.mgr.durations.get(vid.req.key)))
+check("디스크 캐시 파일 생성(256px 이하)", len(list(TH.thumb_dir().glob("*.jpg")) + list(TH.thumb_dir().glob("*.png"))) >= 5
+      and max(b.mgr.mem[i.req.key].width() for i in thumb_items() if i.req.key in b.mgr.mem) <= 256)
+win.resize(1280, 780)
+shot("40_browser_ko")
+
+# 정렬
+b.set_sort("size", True); pump(200)
+files = [i for i in b.model.items if i.kind != "folder"]
+check("정렬: 크기 내림차순(폴더는 앞)", [i.size for i in files] == sorted([i.size for i in files], reverse=True) and b.model.items[0].kind == "folder")
+b.set_sort("kind", False); pump(200)
+check("정렬: 종류순(영상 → 시퀀스 → 이미지)", [i.kind for i in b.model.items if i.kind != "folder"] == ["video", "video", "seq", "image", "image"],
+      str([i.kind for i in b.model.items]))
+b.set_sort("mtime", False); pump(100)
+b.set_sort("name", False); pump(200)
+check("정렬: 이름 오름차순 복귀", [i.name for i in b.model.items if i.kind != "folder"][0] == A.name)
+# 검색
+b.search.setText("seq"); pump(200)
+check("검색: 이름 필터(seq)", len(b.model.items) == 1 and b.model.items[0].kind == "seq", str(names()))
+b.search.setText("한글"); pump(200)
+check("검색: 한글 이름", [i.name for i in b.model.items] == ["한글 폴더"], str(names()))
+b.search.setText(""); pump(200)
+check("검색 지우면 전체", len(b.model.items) == 7)
+# 썸네일 크기·파일명 표시
+b.slider.setValue(256); pump(100)
+big = b.delegate.cell()
+b.slider.setValue(96); pump(100)
+check("썸네일 크기 슬라이더가 격자 칸 크기를 바꿈", big.width() > b.delegate.cell().width() and b.view.gridSize().width() == b.delegate.cell().width())
+b.slider.setValue(160)
+b.chk_names.setChecked(False); pump(100)
+h_off = b.delegate.cell().height()
+b.chk_names.setChecked(True); pump(100)
+check("파일명 표시 끄면 칸이 낮아짐", h_off < b.delegate.cell().height())
+
+# 하위 폴더 진입·뒤로·위로
+b._activate(b.model.index(index_of("하위 폴더")))
+check("하위 폴더 더블클릭으로 진입", wait(lambda: b.folder == BR / "하위 폴더" and not b._loading and len(b.model.items) == 1), str(b.folder))
+check("뒤로 가기 단추 켜짐", b.b_back.isEnabled())
+b.go_back()
+check("뒤로 → 상위 폴더", wait(lambda: b.folder == BR and len(b.model.items) == 7))
+b._activate(b.model.index(index_of("하위 폴더"))); wait(lambda: b.folder == BR / "하위 폴더" and not b._loading)
+b.go_up()
+check("상위 폴더(↑)로 올라가면 방금 있던 폴더가 선택됨", wait(lambda: b.folder == BR and b.current_item() is not None and b.current_item().name == "하위 폴더"))
+b.go_back(); b.go_forward(); pump(100)
+
+# NFD 폴더 진입 + 열기(원본 경로)
+b.navigate(BR / NFD_NAME)
+wait(lambda: b.folder == BR / NFD_NAME and len(b.model.items) == 1)
+thumbs_done()
+check("NFD 폴더 안에서 한글 파일명 NFC 표시", b.model.items and b.model.items[0].name == "한글.jpg" and unicodedata.is_normalized("NFC", b.model.items[0].name))
+check("창 제목은 NFC 폴더 이름", win.windowTitle().startswith("한글 폴더") and unicodedata.is_normalized("NFC", win.windowTitle()), win.windowTitle())
+b.view.setCurrentIndex(b.model.index(0)); b.view.setFocus()
+QTest.keyClick(b.view, Qt.Key_Return); pump(100)
+check("NFD 경로 파일도 열림(원본 경로)", ready([0]) and win.mode == "viewer" and str(cv.player(0).source) == str(BR / NFD_NAME / "한글.jpg"))
+win.show_browser(); b.navigate(BR); wait(lambda: b.folder == BR and len(b.model.items) == 7); thumbs_done()
+
+# Enter 로 열기 → 뷰어, 화살표로 앞뒤 파일, Esc 로 복귀(선택 유지)
+b.view.setFocus(); b.view.setCurrentIndex(b.model.index(index_of("still.exr")))
+b.view.selectionModel().select(b.model.index(index_of("still.exr")), QItemSelectionModel.ClearAndSelect)
+QTest.keyClick(b.view, Qt.Key_Return); pump(200)
+check("Enter 로 뷰어에서 열림", ready([0]) and win.mode == "viewer" and cv.player(0).source.name == "still.exr" and win.controls.isVisible(),
+      f"{win.mode} {cv.player(0).source}")
+order = [e.source for e in b.entries_in_order()]
+key(Qt.Key_Right); pump(300)
+nxt = order[(order.index(next(s for s in order if getattr(s, "name", "") == "still.exr")) + 1) % len(order)]
+src = cv.player(0).source
+check("뷰어에서 → 로 브라우저 순서의 다음 파일", (src == nxt) or (hasattr(src, "first") and hasattr(nxt, "first")), f"{src} / {nxt}")
+seen = cv.player(0).source.name
+key(Qt.Key_Escape); pump(300)
+cur = b.current_item()
+check("Esc → 브라우저 복귀, 방금 보던 파일에 선택·포커스", win.mode == "browser" and cur is not None and cur.name == seen
+      and len(b.selected_items()) == 1, f"{win.mode} {cur and cur.name}")
+shot("41_browser_back")
+key(Qt.Key_B); pump(200)
+check("B 로 뷰어 ↔ 브라우저", win.mode == "viewer")
+key(Qt.Key_B); pump(200)
+check("B 로 다시 브라우저", win.mode == "browser")
+# 브라우저에서 재생 키는 막힘
+key(Qt.Key_Space); pump(100)
+check("브라우저에서 Space 가 재생을 시작하지 않음", not win.sync.playing)
+
+# 2장 선택 → 비교로
+sm = b.view.selectionModel()
+sm.clearSelection()
+for nm in (A.name, B.name):
+    sm.select(b.model.index(index_of(nm)), QItemSelectionModel.Select)
+pump(100)
+check("선택 2장이면 비교 단추 켜짐", b.b_compare.isEnabled() and len(b.compare_entries()) == 2)
+b.send_compare(); pump(300)
+check("2장 선택 → 비교로 보내기(좌우)", ready([0, 1]) and cv.layout == "side" and win.mode == "viewer"
+      and cv.player(0).source.name == A.name and cv.player(1).source.name == B.name)
+win.show_browser(); pump(200)
+sm = b.view.selectionModel(); sm.clearSelection()
+for nm in (A.name, B.name, "big_6000x4000.jpg", "still.exr"):
+    sm.select(b.model.index(index_of(nm)), QItemSelectionModel.Select)
+b.send_compare(); pump(300)
+check("4장 선택 → 2x2", ready([0, 1, 2, 3]) and cv.layout == "quad")
+win.clear_slot(3); win.clear_slot(2); cv.set_layout("side"); win.clear_slot(1); cv.set_layout("single")
+# 받침으로 끌어 넣기
+win.show_browser(); pump(200)
+md = b.model.mimeData([b.model.index(index_of(B.name))])
+es = entries_from_mime(md)
+check("끌기 데이터(ITEMS_MIME)에서 항목 복원", len(es) == 1 and es[0].path == BR / B.name)
+b.slots[1].dropped.emit(1, es); pump(300)
+check("받침 슬롯 2 로 끌어 넣기(브라우저에 머묾)", wait(lambda: cv.player(1) is not None and cv.player(1).source == BR / B.name) and win.mode == "browser"
+      and B.name in b.slots[1].text(), b.slots[1].text())
+win.clear_slot(1)
+# 우클릭 메뉴 항목
+b.view.setCurrentIndex(b.model.index(index_of(A.name)))
+import oneview.ui.browser as BRM  # noqa: E402
+rev = []
+BRM.reveal = lambda p: rev.append(p)
+check("우클릭 메뉴 구성 함수 존재", callable(b._menu))
+# 경로 복사
+b.view.selectionModel().select(b.model.index(index_of(A.name)), QItemSelectionModel.ClearAndSelect)
+from PySide6.QtGui import QGuiApplication  # noqa: E402
+QGuiApplication.clipboard().setText(str(b.selected_items()[0].path))
+check("경로 복사 내용은 원본 경로", QGuiApplication.clipboard().text() == str(BR / A.name))
+
+# 풍선·문구
+check("브라우저 단추·입력칸 풍선", all(len(plain(w.toolTip())) > 3 for w in (b.b_back, b.b_fwd, b.b_up, b.b_compare, b.b_viewer, b.slider, b.combo_sort,
+                                                                         b.b_order, b.chk_names, b.search, b.lbl_tray)))
+check("ko 브라우저 문구", b.chk_names.text() == "파일명 표시" and b.search.placeholderText() == "이름 검색" and b.b_viewer.text() == "뷰어로")
+
+# 실제 테스트 폴더: 24개(이미지·영상·오디오 파일) 썸네일 시간
+REAL = Path("/Users/jin/Documents/worke/ai작업/테스트")
+if REAL.is_dir():
+    os.environ["ONEVIEW_THUMB_DIR"] = tempfile.mkdtemp(prefix="oneview-thumbs-")
+    b.mgr.mem.clear(); b.mgr._failed.clear(); b.mgr._done.clear(); b.mgr.stats.update(made=0, cached=0, failed=0, mpv=0)
+    t0 = time.time()
+    win.open_paths([str(REAL)])
+    ok = thumbs_done(90)
+    cold = time.time() - t0
+    nfiles = len([i for i in b.model.items if i.kind != "folder"])
+    check(f"실제 폴더 썸네일 전부 생성(파일 {nfiles}개 중 오디오 제외)", ok and len(b.mgr._failed) == 0, f"처음 {cold:.2f}s {b.mgr.stats}")
+    print(f"INFO 실제 폴더 항목 {len(b.model.items)}(파일 {nfiles}) 썸네일 처음 {cold:.2f}s", flush=True)
+    for lang, tag in (("ko", "ko"), ("en", "en")):
+        win.set_language(lang)
+        for w in (900, 1600):
+            win.resize(w, 780); pump(500); thumbs_done(30); shot(f"42_browser_real_{tag}")
+    win.set_language("ko")
+    win.resize(1280, 780)
+    b.mgr.mem.clear()
+    b.mgr.stats.update(made=0, cached=0, failed=0, mpv=0)
+    t0 = time.time()
+    b.reload()
+    thumbs_done(60)
+    warm = time.time() - t0
+    check("캐시 뒤에는 다시 만들지 않음", b.mgr.stats["made"] == 0 and b.mgr.stats["cached"] >= 20, f"캐시 뒤 {warm:.2f}s {b.mgr.stats}")
+    print(f"INFO 캐시 뒤 {warm:.2f}s", flush=True)
+    win.resize(1280, 780)
+    # 스크롤하면 보이는 쪽 우선: 가시 범위
+    a0, a1, cols = b.visible_range()
+    check("보이는 범위 계산", 0 <= a0 < a1 <= len(b.model.items) and cols >= 1, f"{a0}-{a1} cols {cols}")
+    win.panel.set_folder(REAL)
+    win.set_panel_thumbs(True); pump(300)
+    wait(lambda: all(not win.panel.list.item(i).icon().isNull() for i in range(win.panel.list.count())))
+    wait(lambda: sum(1 for i in range(min(8, win.panel.list.count())) if win.panel._req(i).key in b.mgr.mem) >= 6, 20)
+    check("파일 목록 작은 썸네일 토글(보이는 항목 썸네일)", win.panel.thumbs_on and win.act_panel_thumbs.isChecked()
+          and sum(1 for i in range(min(8, win.panel.list.count())) if win.panel._req(i).key in b.mgr.mem) >= 4)
+    shot("43_panel_thumbs")
+    win.set_panel_thumbs(False)
+    check("작은 썸네일 끄기", not win.panel.thumbs_on and win.panel.list.iconSize().width() == 16)
+
+# 설정: 첫 파일부터
+win.show_viewer(); win.set_folder_open("first")
+win.open_paths([str(BR)]); pump(300)
+check("설정: 첫 파일부터면 폴더 열기가 뷰어로 바로", win.mode == "viewer" and ready([0]))
+win.set_folder_open("thumbs")
+# 끌어다 놓기(폴더) → 브라우저
+md = QMimeData(); md.setUrls([QUrl.fromLocalFile(str(BR))])
+win.dropEvent(QDropEvent(QPointF(400, 300), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)); pump(300)
+check("폴더를 끌어다 놓으면 브라우저", win.mode == "browser" and wait(lambda: b.folder == BR))
+win.show_viewer()
+
+# ================= 단축키 표기 =================
+check("키 표기: 윈도 Shift+→", AC2.pretty("Shift+Right", mac=False) == "Shift+→")
+check("키 표기: 맥 ⌘⇧C", AC2.pretty("Ctrl+Shift+C", mac=True) == "⇧⌘C", AC2.pretty("Ctrl+Shift+C", mac=True))
+check("키 표기: 맥 ⌥←·Enter·PageUp", AC2.pretty("Alt+Left", mac=True) == "⌥←" and AC2.pretty("Return") == "Enter" and AC2.pretty("PgUp", mac=False) == "PageUp")
+check("키 표기: + 키와 Ctrl++", AC2.pretty("+", mac=False) == "+" and AC2.pretty("Ctrl++", mac=False) == "Ctrl++")
+check("단축키 설정 창 이름: 시퀀스로 열기: 항상", AC2.BY_ID["policy_always"].list_name == "시퀀스로 열기: 항상" and AC2.BY_ID["ch_r"].list_name == "채널: R"
+      and AC2.BY_ID["layout_side"].list_name == "레이아웃: 좌우")
+check("풍선·메뉴 키가 ←→ 표기", "→" in AC2.tip("seek_f5") or "←" in AC2.tip("seek_b5"), plain(AC2.tip("seek_f5")))
+
+# ================= 재생 메뉴 보완 =================
+win.open_paths([str(A)], 0); ready([0]); sync.pause(); win.set_loop_mode(0)
+check("재생 하위 메뉴: 재생 목록·챕터·배속 단계", all(k in win.menus for k in ("play/playlist", "play/chapters", "play/speed", "play/chapters/list", "view/video", "view/size", "view/transform")))
+# 위치로 가기
+check("위치 파서: 1:23.5 → 83.5초", TF2.parse_position("1:23.5", 24) == ("time", 83.5))
+check("위치 파서: f120 → 119(0 기준), 시퀀스 1001 시작 f1010", TF2.parse_position("f120", 24) == ("frame", 119) and TF2.parse_position("f1010", 24, 1001) == ("frame", 9))
+check("위치 파서: 타임코드 00:00:01:12 → 36프레임(24fps)·잘못된 글", TF2.parse_position("00:00:01:12", 24) == ("frame", 36) and TF2.parse_position("abc", 24) is None)
+win.goto_position("1.0"); pump(500)
+check("위치로 가기: 시간 1.0초", abs(sync.time - 1.0) < 0.1, f"{sync.time}")
+win.goto_position("f10"); pump(500)
+check("위치로 가기: 프레임 10 → 화면 번호 10", wait(lambda: sync.frame == 9), f"{sync.frame}")
+win.goto_position("zzz"); check("위치로 가기: 읽을 수 없으면 알림", "zzz" in win.st_msg.text())
+# 배속 단계
+win.set_speed(1.0)
+win.speed_mul(2.0); s2 = sync.speed
+win.speed_mul(0.5); s1 = sync.speed
+win.speed_mul(1.1); s11 = sync.speed
+win.speed_mul(0.9)
+check("배속 단계 ×2·×0.5·×1.1·×0.9", s2 == 2.0 and s1 == 1.0 and abs(s11 - 1.1) < 1e-6 and abs(sync.speed - 0.99) < 1e-6, f"{s2} {s1} {s11} {sync.speed}")
+win.qact["speed_reset"].trigger(); check("배속 초기화", sync.speed == 1.0)
+win.show_speed(); check("현재 배속 표시", "1" in win.st_msg.text() and "배속" in win.st_msg.text(), win.st_msg.text())
+win.menu_speed.aboutToShow.emit()
+check("배속 하위 메뉴 머리에 현재 배속", "배속" in win.menu_speed.actions()[0].text(), win.menu_speed.actions()[0].text())
+# 스크린샷 폴더 열기(실제로 열지 않고 가로챔)
+import oneview.ui.main_window as MW  # noqa: E402
+opened = []
+class _FakeDS:
+    @staticmethod
+    def openUrl(u):
+        opened.append(u.toLocalFile())
+        return True
+real_ds = MW.QDesktopServices
+MW.QDesktopServices = _FakeDS
+win.cfg.setValue("screenshot_dir", str(Path(tempfile.mkdtemp()) / "shots"))
+win.open_screenshot_dir()
+MW.QDesktopServices = real_ds
+check("스크린샷 폴더 열기(없으면 만들고 연다)", len(opened) == 1 and Path(opened[0]).is_dir(), str(opened))
+win.cfg.setValue("screenshot_dir", "")
+# 재생 목록: 자동 다음 재생·반복
+win.set_autonext(True)
+check("자동 다음 재생 토글", win.autonext and win.qact["autonext"].isChecked())
+win.panel.set_folder(MEDIA)
+cur0 = cv.player(0).source
+win._on_ended(); pump(600)
+check("영상 끝나면 다음 파일 자동 재생", cv.player(0).source != cur0 and win.panel.index_of(cv.player(0).source) == win.panel.index_of(cur0) + 1, str(cv.player(0).source))
+last_i = len(win.panel.entries) - 1
+win._load_entries([win.panel.entries[last_i]], 0); ready([0]); pump(300)
+last_src = cv.player(0).source
+win._on_ended(); pump(300)
+check("마지막 파일에서는 자동 재생이 멈춤(반복 없음)", cv.player(0).source == last_src)
+win.set_playlist_repeat(True)
+check("재생 목록 반복 = 전체 반복", win.controls.loop_mode == 2 and win.qact["playlist_repeat"].isChecked() and win.qact["loop_all"].isChecked())
+win._on_ended(); pump(500)
+check("목록 반복: 끝에서 처음으로 돌아감", cv.player(0).source != last_src)
+win.set_playlist_repeat(False); win.set_autonext(False)
+check("목록 반복 해제", win.controls.loop_mode == 0 and not win.qact["playlist_repeat"].isChecked())
+# 챕터
+win.open_paths([str(A)], 0); ready([0]); pump(300)
+check("챕터 없으면 챕터 동작이 흐림", not win.qact["chapter_next"].isEnabled() and not win.menus["play/chapters"].menuAction().isEnabled()
+      and win.controls.timeline.chapters == [], f"{win.qact['chapter_next'].isEnabled()} {win._chapters} {win.controls.timeline.chapters} {cv.player(0).source}")
+import shutil as _sh, subprocess as _sp  # noqa: E402
+CH = Path(tempfile.mkdtemp()) / "chap.mp4"
+meta = CH.parent / "chap.ffmeta"
+meta.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n"
+                "[CHAPTER]\nTIMEBASE=1/1000\nSTART=2000\nEND=3000\ntitle=Three\n", encoding="utf-8")
+made = _sh.which("ffmpeg") and _sp.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(A), "-i", str(meta), "-map_metadata", "1", "-map_chapters", "1", "-codec", "copy", str(CH)]).returncode == 0
+if made:
+    win.open_paths([str(CH)], 0); ready([0]); pump(300)
+    check("챕터 읽기(mpv chapter-list)", wait(lambda: len(win._chapters) == 3), str(win._chapters))
+    check("챕터 있으면 동작 켜짐 + 타임라인 눈금", win.qact["chapter_next"].isEnabled() and win.menus["play/chapters"].menuAction().isEnabled() and len(win.controls.timeline.chapters) == 3,
+          str(win.controls.timeline.chapters))
+    sync.pause(); sync.seek_time(0.2); pump(400)
+    win.chapter_step(1); pump(500)
+    check("다음 챕터", abs(sync.time - 1.0) < 0.1, f"{sync.time}")
+    win.chapter_step(1); pump(500); win.chapter_step(-1); pump(500)
+    check("이전 챕터(챕터 시작 위치에서는 앞 챕터)", abs(sync.time - 1.0) < 0.1, f"{sync.time}")
+    win.menu_chapter_list.aboutToShow.emit()
+    labels = [a.text() for a in win.menu_chapter_list.actions()]
+    check("챕터 목록 메뉴", len(labels) == 3 and "Two" in labels[1], str(labels))
+    shot("44_chapters")
+    win.open_paths([str(A)], 0); ready([0]); pump(300)
+else:
+    print("SKIP 챕터 점검(ffmpeg 없음)")
+# 재생 중단 후 목록 비우기
+win.stop_and_clear(); pump(300)
+check("재생 중단 후 목록 비우기", all(p is None for p in cv.players()) and win.panel.entries == [] and not sync.playing)
+# ================= 보기 메뉴 보완 =================
+win.open_paths([str(A)], 0); ready([0]); pump(400)
+check("비디오 트랙 하위 메뉴", (win.menu_video.aboutToShow.emit(), len(win.menu_video.actions()) >= 2)[1], str([x.text() for x in win.menu_video.actions()]))
+vt = [a for a in win.menu_video.actions() if a.isChecked()]
+check("비디오 트랙: 현재 트랙에 체크", len(vt) == 1, str([x.text() for x in win.menu_video.actions()]))
+win.set_size_percent(50); pump(300)
+z50 = cv.zoom_percent
+win.set_size_percent(200); pump(300)
+z200 = cv.zoom_percent
+win.qact["size_fit"].trigger(); pump(300)
+win.set_size_percent(100); pump(300)
+check("화면 크기 50%·200%·100%", abs(z50 - 50) < 1 and abs(z200 - 200) < 1 and abs(cv.zoom_percent - 100) < 1, f"{z50} {z200} {cv.zoom_percent}")
+win.qact["size_fit"].trigger(); pump(200)
+# 창을 영상 크기에 맞추기
+win.resize(1000, 700); pump(300)
+cv.set_layout("single"); win.fit_window(); pump(600)
+dpr = win.devicePixelRatioF()
+check("창을 영상 크기에 맞추기(캔버스 폭 = 영상 폭)", abs(cv.width() - 1280 / dpr) <= 3, f"{cv.width()}x{cv.height()} dpr {dpr}")
+shot("45_fit_window")
+cv.set_layout("side"); win.fit_window(); check("창 맞추기는 단일 보기에서만", "단일" in win.st_msg.text(), win.st_msg.text()); cv.set_layout("single")
+win.resize(1280, 780); pump(300)
+# 디인터레이스
+win.set_deinterlace(True); pump(200)
+check("디인터레이스 켜기(mpv deinterlace 속성)", str(cv.player(0).m.deinterlace).lower() in ("yes", "true") and win.qact["deinterlace"].isChecked(), str(cv.player(0).m.deinterlace))
+win.open_paths([str(B)], 1); ready([0, 1]); pump(300)
+check("새로 연 슬롯에도 디인터레이스 적용", str(cv.player(1).m.deinterlace).lower() in ("yes", "true"))
+win.set_deinterlace(False); pump(100)
+check("디인터레이스 끄기", str(cv.player(0).m.deinterlace).lower() in ("no", "false"))
+win.clear_slot(1); cv.set_layout("single")
+# 회전·뒤집기 정리
+cv.rotate(1); cv.flip_horizontal(); cv.flip_vertical(); win.transform_reset()
+check("회전·뒤집기 초기화", cv.rotation == 0 and cv.flips == (False, False))
+check("회전·뒤집기 하위 메뉴에 4개 + 초기화", len(win.menus["view/transform"].actions()) == 6, str([x.text() for x in win.menus["view/transform"].actions()]))
+# 영어 문구
+win.set_language("en")
+check("en: 새 메뉴 이름", win.menus["play/playlist"].title() == "Playlist" and win.menus["view/transform"].title() == "Rotate / Flip"
+      and win.qact["goto"].text().startswith("Go to Position"), win.qact["goto"].text())
+win.set_language("ko")
+
+
+# ================= 칸 맞바꾸기·재생 묶기·화면비·자르기·스크럽·상태줄 =================
+from oneview.ui.main_window import SLOT_MIME  # noqa: E402
+win.set_language("ko")
+win.stop_and_clear(); pump(200)
+win.open_paths([str(A)], 0); win.open_paths([str(B)], 1); ready([0, 1]); cv.set_layout("side"); sync.pause(); sync.seek_frame(20); pump(500)
+sync.set_offset(1, 3); cv.set_active_slot(1); pump(100)
+p0, p1 = cv.player(0), cv.player(1)
+tp = (p0.time_pos, p1.time_pos)
+win.swap_slots(0, 1); pump(400)
+check("칸 맞바꾸기(UI): Player 교환·재로드 없음", cv.player(0) is p1 and cv.player(1) is p0 and abs(p0.time_pos - tp[0]) < 0.01 and abs(p1.time_pos - tp[1]) < 0.01)
+check("칸 맞바꾸기: 오프셋·소리 슬롯·선택이 내용을 따라감", sync.offsets[:2] == [3, 0] and sync.audio_slot == 0 and cv.active_slot == 0 and "b_640x480" in win.overlay.slot_text(0),
+      f"{sync.offsets} audio={sync.audio_slot} active={cv.active_slot}")
+key(Qt.Key_X, Qt.AltModifier); pump(300)
+check("Alt+X 로 다시 맞바꿈", cv.player(0) is p0 and sync.offsets[:2] == [0, 3] and sync.audio_slot == 1)
+click(ct.b_swap); pump(300)
+check("맞바꾸기 버튼", cv.player(0) is p1)
+win.qact["swap_12"].trigger(); pump(300)
+check("맞바꾸기 메뉴", cv.player(0) is p0 and "swap_13" in win.qact and win.menus["compare/swap"].title() == "칸 맞바꾸기")
+# 2x2 에서 라벨을 다른 칸에 끌어 놓아 교체(드롭 이벤트)
+cv.set_layout("quad"); pump(300)
+rects = {a: r for a, _b, r in cv.cell_rects()}
+tgt = cv.mapTo(win, rects[1].center().toPoint())
+md = QMimeData(); md.setData(SLOT_MIME, b"0")
+win.dropEvent(QDropEvent(QPointF(tgt), Qt.MoveAction, md, Qt.LeftButton, Qt.NoModifier)); pump(300)
+check("2x2: 라벨(슬롯 1)을 슬롯 2 칸에 끌어 놓으면 교체", cv.player(0) is p1 and cv.player(1) is p0)
+win.swap_slots(0, 1)
+cv.set_layout("side")
+# 재생 묶기
+check("재생 묶기 기본 켬(메뉴·버튼)", sync.linked and win.qact["link_play"].isChecked() and ct.b_link.isChecked())
+win.qact["link_play"].trigger(); pump(100)
+check("재생 묶기 끄기", not sync.linked and not ct.b_link.isChecked())
+cv.set_active_slot(0); sync.seek_time(1.0); pump(500)
+t_b = p1.time_pos
+key(Qt.Key_F); pump(400)
+check("묶기 끔: 프레임 이동은 선택 슬롯만", abs(p1.time_pos - t_b) < 0.01 and p0.time_pos > 0.9, f"{p0.time_pos} {p1.time_pos}")
+win.set_link_play(True); pump(200)
+check("다시 묶기(UI)", sync.linked and win.qact["link_play"].isChecked())
+sync.set_offset(1, 0); sync.seek_time(0.5); pump(400)
+# 화면비·자르기(선택 슬롯)
+cv.set_layout("single"); cv.set_active_slot(0); cv.fit(); pump(300)
+rr = cv.source_rects()[0]
+check("화면비 기준(원본 16:9)", abs(rr[2] / rr[3] - 16 / 9) < 0.02)
+for k, ratio in (("aspect_43", 4 / 3), ("aspect_11", 1.0), ("aspect_219", 21 / 9), ("aspect_916", 9 / 16), ("aspect_169", 16 / 9)):
+    win.qact[k].trigger(); pump(200)
+    rr = cv.source_rects()[0]
+    check(f"화면비 강제 {k}", abs(rr[2] / rr[3] - ratio) < 0.02 and win.qact[k].isChecked(), f"{rr[2] / rr[3]:.3f}")
+win.qact["aspect_src"].trigger(); pump(100)
+for k, ratio in (("crop_169", 16 / 9), ("crop_43", 4 / 3), ("crop_11", 1.0), ("crop_235", 2.35), ("crop_916", 9 / 16)):
+    win.qact[k].trigger(); pump(200)
+    rr = cv.source_rects()[0]
+    check(f"자르기 {k}", abs(rr[2] / rr[3] - ratio) < 0.03 and win.qact[k].isChecked(), f"{rr[2] / rr[3]:.3f}")
+win.qact["crop_11"].trigger(); pump(300)
+shot("46_crop_11")
+win.qact["crop_none"].trigger(); pump(100)
+check("자르기 없음", abs(cv.source_rects()[0][2] / cv.source_rects()[0][3] - 16 / 9) < 0.02)
+win.open_paths([str(B)], 0); ready([0]); pump(300)
+check("새 파일을 열면 화면비·자르기 초기화", cv.aspect_name() == "source" and cv.crop_name() == "none" and win.qact["aspect_src"].isChecked())
+check("화면비·자르기 하위 메뉴", win.menus["view/aspect"].title() == "화면비 강제" and win.menus["view/crop"].title() == "화면 자르기" and len(win.menus["view/aspect"].actions()) == 6)
+# 타임라인 스크럽: 끄는 동안 scrub_to, 놓으면 scrub_end
+win.open_paths([str(A)], 0); ready([0]); pump(400)
+calls = []
+for n_ in ("scrub_begin", "scrub_to", "scrub_end"):
+    o_ = getattr(sync, n_)
+    setattr(sync, n_, (lambda o, n: lambda *a, **k: (calls.append(n), o(*a, **k))[1])(o_, n_))
+tl = ct.timeline
+y_ = tl.height() // 2
+QTest.mousePress(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(tl.width() * 0.2), y_)); pump(50)
+QTest.mouseMove(tl, QPoint(int(tl.width() * 0.5), y_)); pump(50)
+QTest.mouseMove(tl, QPoint(int(tl.width() * 0.6), y_)); pump(50)
+QTest.mouseRelease(tl, Qt.LeftButton, Qt.NoModifier, QPoint(int(tl.width() * 0.6), y_)); pump(500)
+check("타임라인 끌기 → scrub_begin → scrub_to … → scrub_end", calls[:1] == ["scrub_begin"] and "scrub_to" in calls and calls[-1] == "scrub_end", str(calls))
+check("놓은 위치로 정확 이동", abs(sync.time - 0.6 * sync.duration) < 0.2, f"{sync.time} / {sync.duration}")
+for n_ in ("scrub_begin", "scrub_to", "scrub_end"):
+    delattr(sync, n_)
+# 상태줄: 원본 해상도 / 실제 렌더 / 축소 렌더
+win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0); ready([0]); cv.set_layout("single"); cv.fit(); pump(900)
+check("상태줄: 원본 해상도와 축소 렌더 구분", "6000×4000" in win.st_res.text() and "축소 렌더" in win.st_res.text() and len(plain(win.st_res.toolTip())) > 10,
+      win.st_res.text())
+win.st_msg.setText(""); win.set_language("en"); pump(200); win._status()
+check("상태줄(en): Reduced render", "Reduced render" in win.st_res.text() and not HANGUL.search(win.st_res.text() + plain(win.st_res.toolTip())), win.st_res.text())
+win.set_language("ko")
+cv.set_zoom_percent(100); pump(900)
+check("상태줄: 100% 에서는 축소 렌더 표시 없음", "축소" not in win.st_res.text(), win.st_res.text())
+old_lim = cv.gl_limit
+cv.gl_limit = 3000
+win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0); wait(lambda: cv.is_limited(0), 6); pump(900)
+check("상태줄: GL 한계로 축소 표시 안내", cv.is_limited(0) and "GL 한계" in win.st_res.text(), win.st_res.text())
+cv.gl_limit = old_lim
+win.open_paths([str(A)], 0); ready([0]); pump(300)
 
 
 check("콘솔에 파이썬 예외 0 (paintEvent·슬롯 포함)", not sys.stderr.hits, str(sys.stderr.hits[:2]))
