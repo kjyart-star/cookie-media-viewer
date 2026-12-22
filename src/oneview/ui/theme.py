@@ -1,0 +1,90 @@
+"""색·글꼴·QSS. 어두운 단색 + 강조색 하나. 맥·윈도우 동일 모양을 위해 모든 위젯을 QSS 로 칠한다."""
+from __future__ import annotations
+
+ACCENT = "#e8a33d"
+BG0 = "#0f0f11"   # 창 바탕·메뉴 막대
+BG1 = "#17171a"   # 패널
+BG2 = "#1f1f23"   # 입력·버튼 바탕
+BG3 = "#2a2a2f"   # 호버
+LINE = "#2d2d33"
+FG = "#cfcfd4"
+FG_DIM = "#85858d"
+FG_OFF = "#4a4a50"
+CANVAS_BG = "#1a1a1a"  # canvas.BG(0.10) 와 같은 값
+
+QSS = f"""
+QMainWindow, QDialog {{ background: {BG0}; }}
+QWidget {{ color: {FG}; font-size: 12px; }}
+QLabel {{ background: transparent; }}
+QToolTip {{ background: {BG2}; color: {FG}; border: 1px solid {LINE}; padding: 3px 6px; }}
+
+QMenuBar {{ background: {BG0}; border-bottom: 1px solid {LINE}; padding: 0 4px; }}
+QMenuBar::item {{ background: transparent; padding: 4px 10px; border-radius: 3px; }}
+QMenuBar::item:selected {{ background: {BG3}; }}
+QMenu {{ background: {BG1}; border: 1px solid {LINE}; padding: 4px 0; }}
+QMenu::item {{ padding: 5px 28px 5px 24px; }}
+QMenu::item:selected {{ background: {BG3}; color: {ACCENT}; }}
+QMenu::item:disabled {{ color: {FG_OFF}; }}
+QMenu::separator {{ height: 1px; background: {LINE}; margin: 4px 8px; }}
+QMenu::indicator {{ width: 12px; height: 12px; left: 6px; }}
+
+#controlbar, #statusbar, #panel {{ background: {BG1}; }}
+#controlbar {{ border-top: 1px solid {LINE}; }}
+#statusbar {{ border-top: 1px solid {LINE}; }}
+#panel {{ border-right: 1px solid {LINE}; }}
+#statusbar QLabel {{ color: {FG_DIM}; font-size: 11px; }}
+#panelhead {{ color: {FG_DIM}; font-size: 11px; padding: 0 8px; }}
+
+QToolButton {{ background: transparent; border: none; border-radius: 3px; padding: 0; }}
+QToolButton:hover {{ background: {BG3}; }}
+QToolButton:checked {{ background: {BG2}; }}
+QToolButton:pressed {{ background: {LINE}; }}
+QToolButton:disabled {{ background: transparent; }}
+QToolButton#textbtn {{ padding: 0 8px; color: {FG}; }}
+QToolButton#textbtn:disabled {{ color: {FG_OFF}; }}
+
+QPushButton {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; padding: 4px 12px; }}
+QPushButton:hover {{ background: {BG3}; }}
+QPushButton:default {{ border-color: {ACCENT}; }}
+
+QComboBox {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; padding: 1px 6px; min-height: 20px; }}
+QComboBox:hover {{ background: {BG3}; }}
+QComboBox:disabled {{ color: {FG_OFF}; }}
+QComboBox::drop-down {{ border: none; width: 14px; }}
+QComboBox QAbstractItemView {{ background: {BG1}; border: 1px solid {LINE}; selection-background-color: {BG3};
+  selection-color: {ACCENT}; outline: none; }}
+
+QSpinBox, QDoubleSpinBox {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; padding: 1px 4px;
+  min-height: 20px; selection-background-color: {ACCENT}; selection-color: #000; }}
+QSpinBox:disabled, QDoubleSpinBox:disabled {{ color: {FG_OFF}; }}
+QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{ width: 0; }}
+
+
+QListWidget {{ background: {BG1}; border: none; outline: none; }}
+QListWidget::item {{ padding: 4px 8px; border: none; }}
+QListWidget::item:hover {{ background: {BG2}; }}
+QListWidget::item:selected {{ background: {BG3}; color: {FG}; }}
+
+QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}
+QScrollBar::handle:vertical {{ background: {LINE}; border-radius: 4px; min-height: 24px; }}
+QScrollBar::handle:vertical:hover {{ background: {FG_OFF}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 8px; }}
+QScrollBar::handle:horizontal {{ background: {LINE}; border-radius: 4px; min-width: 24px; }}
+
+QSplitter::handle {{ background: {LINE}; }}
+QTableWidget {{ background: {BG1}; border: 1px solid {LINE}; gridline-color: {LINE}; }}
+QHeaderView::section {{ background: {BG2}; color: {FG_DIM}; border: none; padding: 4px 8px; }}
+QCheckBox {{ spacing: 6px; }}
+QFrame#popup {{ background: {BG1}; border: 1px solid {LINE}; }}
+"""
+
+
+def fmt_tc(frame: int, fps: float) -> str:
+    """프레임 번호 -> HH:MM:SS:FF"""
+    base = max(1, round(fps))
+    frame = max(0, int(frame))
+    s, f = divmod(frame, base)
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}:{f:02d}"

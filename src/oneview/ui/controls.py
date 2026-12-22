@@ -1,0 +1,327 @@
+"""하단 조작 막대(2줄)와 색 도구 팝업."""
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFontDatabase, QPainter
+from PySide6.QtWidgets import (
+    QButtonGroup, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSlider, QToolButton,
+    QVBoxLayout, QWidget,
+)
+
+from ..canvas import CHANNEL_NAMES, LAYOUTS
+from . import theme
+from .icons import icon
+from .timeline import ClickLabel, Timeline
+
+SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4, 8]
+LAYOUT_KEYS = {"single": "단일", "side": "좌우  S", "stack": "상하", "quad": "2x2  G",
+               "wipe": "와이프  W", "diff": "차이  D", "overlay": "겹치기  Tab"}
+LOOP_MODES = [("loop_none", "반복 없음"), ("loop_one", "한 개 반복"), ("loop_all", "전체 반복")]
+
+
+class MiniSlider(QSlider):
+    """QSS 의 슬라이더 하위 요소가 플랫폼마다 달라서 직접 그린다."""
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self.setFixedHeight(19)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def _hx(self):
+        span = max(1, self.maximum() - self.minimum())
+        return 6 + (self.value() - self.minimum()) / span * (self.width() - 12)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        cy = self.height() / 2
+        on = self.isEnabled()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.LINE))
+        p.drawRoundedRect(QRectF(6, cy - 1.5, self.width() - 12, 3), 1.5, 1.5)
+        p.setBrush(QColor(theme.FG_DIM if on else theme.FG_OFF))
+        p.drawRoundedRect(QRectF(6, cy - 1.5, self._hx() - 6, 3), 1.5, 1.5)
+        p.setBrush(QColor(theme.FG if on else theme.FG_OFF))
+        p.drawEllipse(QPointF(self._hx(), cy), 5, 5)
+        p.end()
+
+    def _set_from(self, x):
+        span = self.maximum() - self.minimum()
+        v = self.minimum() + round((x - 6) / max(1, self.width() - 12) * span)
+        self.setValue(max(self.minimum(), min(self.maximum(), v)))
+
+    def mousePressEvent(self, e):
+        self._set_from(e.position().x())
+
+    def mouseMoveEvent(self, e):
+        if e.buttons() & Qt.LeftButton:
+            self._set_from(e.position().x())
+
+
+def tool(ic: str, tip: str, checkable=False, size=26) -> QToolButton:
+    b = QToolButton()
+    b.setIcon(icon(ic))
+    b.setIconSize(QSize(18, 18))
+    b.setFixedSize(size, 26)
+    b.setToolTip(tip)
+    b.setCheckable(checkable)
+    b.setFocusPolicy(Qt.NoFocus)
+    b.setAutoRaise(True)
+    return b
+
+
+class ColorPopup(QFrame):
+    """채널·노출·감마·초기화"""
+
+    def __init__(self, canvas, parent=None):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("popup")
+        self.canvas = canvas
+        v = QVBoxLayout(self)
+        v.setContentsMargins(10, 8, 10, 10)
+        v.setSpacing(6)
+        row = QHBoxLayout()
+        row.setSpacing(2)
+        self.group = QButtonGroup(self)
+        self.ch_btn = {}
+        for key, name in CHANNEL_NAMES.items():
+            b = QToolButton()
+            b.setObjectName("textbtn")
+            b.setText(name)
+            b.setCheckable(True)
+            b.setFixedHeight(24)
+            b.setStyleSheet(f"QToolButton:checked{{color:{theme.ACCENT};}}")
+            b.clicked.connect(lambda _c=False, k=key: canvas.set_channel(k))
+            self.group.addButton(b)
+            self.ch_btn[key] = b
+            row.addWidget(b)
+        v.addLayout(row)
+        self.exp = MiniSlider()
+        self.exp.setRange(-50, 50)
+        self.gam = MiniSlider()
+        self.gam.setRange(20, 300)
+        self.gam.setValue(100)
+        self.lbl_exp, self.lbl_gam = QLabel(), QLabel()
+        for name, sl, lbl in (("노출", self.exp, self.lbl_exp), ("감마", self.gam, self.lbl_gam)):
+            r = QHBoxLayout()
+            n = QLabel(name)
+            n.setFixedWidth(30)
+            lbl.setFixedWidth(52)
+            lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            sl.setFixedWidth(150)
+            r.addWidget(n)
+            r.addWidget(sl)
+            r.addWidget(lbl)
+            v.addLayout(r)
+        self.btn_reset = QToolButton()
+        self.btn_reset.setObjectName("textbtn")
+        self.btn_reset.setText("초기화")
+        self.btn_reset.setFixedHeight(24)
+        v.addWidget(self.btn_reset, 0, Qt.AlignRight)
+        self.exp.valueChanged.connect(lambda x: canvas.set_exposure(x / 10.0))
+        self.gam.valueChanged.connect(lambda x: canvas.set_gamma(x / 100.0))
+        self.exp.valueChanged.connect(self._labels)
+        self.gam.valueChanged.connect(self._labels)
+        self.btn_reset.clicked.connect(self._reset)
+        self.sync_from_canvas()
+
+    def _reset(self):
+        self.canvas.reset_color()
+        self.sync_from_canvas()
+
+    def sync_from_canvas(self):
+        c = self.canvas
+        self.ch_btn[c.channel].setChecked(True)
+        for sl, val in ((self.exp, round(c.exposure * 10)), (self.gam, round(c.gamma * 100))):
+            sl.blockSignals(True)
+            sl.setValue(val)
+            sl.blockSignals(False)
+        self.lbl_exp.setText(f"{c.exposure:+.1f} 스톱")
+        self.lbl_gam.setText(f"{c.gamma:.2f}")
+
+    def _labels(self):
+        self.lbl_exp.setText(f"{self.exp.value() / 10:+.1f} 스톱")
+        self.lbl_gam.setText(f"{self.gam.value() / 100:.2f}")
+
+
+class ControlBar(QWidget):
+    layoutRequested = Signal(str)
+    loopModeChanged = Signal(int)
+    timeModeChanged = Signal(bool)  # True 면 프레임 번호
+    fpsChanged = Signal(float)
+    fullscreenRequested = Signal()
+    panelToggled = Signal(bool)
+    speedChanged = Signal(float)
+    volumeChanged = Signal(int)
+    muteToggled = Signal(bool)
+
+    def __init__(self, sync, canvas, parent=None):
+        super().__init__(parent)
+        self.setObjectName("controlbar")
+        self.sync, self.canvas = sync, canvas
+        self.frame_mode = False
+        self.loop_mode = 0
+        mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
+        mono.setPixelSize(12)
+
+        # ---- 1줄: 타임코드 / 타임라인 / 길이 ----
+        self.lbl_cur = ClickLabel("00:00:00:00")
+        self.lbl_tot = ClickLabel("00:00:00:00")
+        for l, al in ((self.lbl_cur, Qt.AlignRight), (self.lbl_tot, Qt.AlignLeft)):
+            l.setFont(mono)
+            l.setFixedWidth(84)
+            l.setAlignment(al | Qt.AlignVCenter)
+            l.setCursor(Qt.PointingHandCursor)
+            l.setToolTip("눌러서 타임코드 / 프레임 번호 전환")
+            l.clicked.connect(self._toggle_time_mode)
+        self.timeline = Timeline()
+        top = QHBoxLayout()
+        top.setContentsMargins(10, 4, 10, 0)
+        top.setSpacing(8)
+        top.addWidget(self.lbl_cur)
+        top.addWidget(self.timeline, 1)
+        top.addWidget(self.lbl_tot)
+
+        # ---- 2줄: 버튼 ----
+        self.b_panel = tool("panel", "파일 목록  Ctrl+B", True)
+        self.b_first = tool("first", "처음  Home")
+        self.b_back = tool("step_back", "한 프레임 뒤  ←")
+        self.b_play = tool("play", "재생 / 정지  Space", size=32)
+        self.b_fwd = tool("step_fwd", "한 프레임 앞  →")
+        self.b_last = tool("last", "끝  End")
+        self.combo_speed = QComboBox()
+        for v in SPEEDS:
+            self.combo_speed.addItem(f"{v:g}x", v)
+        self.combo_speed.setCurrentIndex(SPEEDS.index(1))
+        self.combo_speed.setFixedWidth(62)
+        self.combo_speed.setFocusPolicy(Qt.NoFocus)
+        self.combo_speed.setToolTip("배속  [ ]  /  초기화 Backspace")
+        self.b_loop = tool("loop_none", "반복 없음")
+        self.b_mute = tool("volume", "음소거  M", True)
+        self.vol = MiniSlider()
+        self.vol.setRange(0, 100)
+        self.vol.setValue(100)
+        self.vol.setFixedWidth(64)
+        self.vol.setFocusPolicy(Qt.NoFocus)
+        self.vol.setToolTip("음량")
+        self.spin_fps = QDoubleSpinBox()
+        self.spin_fps.setRange(1, 120)
+        self.spin_fps.setDecimals(2)
+        self.spin_fps.setValue(24)
+        self.spin_fps.setSuffix(" fps")
+        self.spin_fps.setFixedWidth(78)
+        self.spin_fps.setKeyboardTracking(False)
+        self.spin_fps.setToolTip("시퀀스 fps (1~120)")
+        self.spin_fps.setEnabled(False)
+        self.layout_btns: dict[str, QToolButton] = {}
+        self.layout_group = QButtonGroup(self)
+        self.layout_group.setExclusive(True)
+        self.b_color = tool("color", "색 도구  C 채널")
+        self.b_full = tool("fullscreen", "전체 화면  Enter")
+
+        row = QHBoxLayout()
+        row.setContentsMargins(8, 2, 8, 4)
+        row.setSpacing(2)
+        row.addWidget(self.b_panel)
+        row.addSpacing(8)
+        for w in (self.b_first, self.b_back, self.b_play, self.b_fwd, self.b_last):
+            row.addWidget(w)
+        row.addSpacing(8)
+        row.addWidget(self.combo_speed)
+        row.addWidget(self.b_loop)
+        row.addSpacing(6)
+        row.addWidget(self.b_mute)
+        row.addWidget(self.vol)
+        row.addSpacing(8)
+        row.addWidget(self.spin_fps)
+        row.addStretch(1)
+        for key in LAYOUTS:
+            b = tool(key, LAYOUT_KEYS[key], True)
+            b.clicked.connect(lambda _c=False, k=key: self.layoutRequested.emit(k))
+            self.layout_group.addButton(b)
+            self.layout_btns[key] = b
+            row.addWidget(b)
+        row.addSpacing(8)
+        row.addWidget(self.b_color)
+        row.addWidget(self.b_full)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addLayout(top)
+        root.addLayout(row)
+
+        self.color_popup = ColorPopup(canvas, self)
+        self.timeline.frameRequested.connect(sync.seek_frame)
+        self.b_play.clicked.connect(sync.toggle)
+        self.b_first.clicked.connect(lambda: sync.seek_time(0.0))
+        self.b_last.clicked.connect(lambda: sync.seek_time(max(0.0, sync.duration - 1.0 / sync.fps)))
+        self.b_back.clicked.connect(lambda: sync.step(-1))
+        self.b_fwd.clicked.connect(lambda: sync.step(1))
+        self.combo_speed.activated.connect(lambda i: self.speedChanged.emit(SPEEDS[i]))
+        self.b_loop.clicked.connect(self.cycle_loop)
+        self.b_mute.toggled.connect(self.muteToggled)
+        self.vol.valueChanged.connect(self.volumeChanged)
+        self.spin_fps.editingFinished.connect(lambda: self.fpsChanged.emit(self.spin_fps.value()))
+        self.b_full.clicked.connect(self.fullscreenRequested)
+        self.b_panel.toggled.connect(self.panelToggled)
+        self.b_color.clicked.connect(self.show_color)
+
+    # ---- 동작 ----
+    def _toggle_time_mode(self):
+        self.set_frame_mode(not self.frame_mode)
+        self.timeModeChanged.emit(self.frame_mode)
+
+    def set_frame_mode(self, on: bool):
+        self.frame_mode = bool(on)
+
+    def cycle_loop(self):
+        self.set_loop_mode((self.loop_mode + 1) % 3)
+        self.loopModeChanged.emit(self.loop_mode)
+
+    def set_loop_mode(self, m: int):
+        self.loop_mode = m
+        name, tip = LOOP_MODES[m]
+        self.b_loop.setIcon(icon(name))
+        self.b_loop.setToolTip(f"{tip}  (눌러서 전환)")
+        self.b_loop.setChecked(False)
+        self.b_loop.setStyleSheet(f"QToolButton{{background:{theme.BG2};}}" if m else "")
+
+    def show_color(self):
+        self.color_popup.sync_from_canvas()
+        self.color_popup.adjustSize()
+        g = self.b_color.mapToGlobal(self.b_color.rect().topRight())
+        self.color_popup.move(g.x() - self.color_popup.sizeHint().width() + 4,
+                              g.y() - self.color_popup.sizeHint().height() - 6)
+        self.color_popup.show()
+
+    def set_layout_checked(self, name: str):
+        b = self.layout_btns.get(name)
+        if b:
+            b.setChecked(True)
+
+    def set_playing(self, playing: bool):
+        self.b_play.setIcon(icon("pause" if playing else "play"))
+
+    def set_speed(self, v: float):
+        i = min(range(len(SPEEDS)), key=lambda j: abs(SPEEDS[j] - v))
+        if self.combo_speed.currentIndex() != i:
+            self.combo_speed.setCurrentIndex(i)
+
+    def set_muted(self, on: bool):
+        self.b_mute.blockSignals(True)
+        self.b_mute.setChecked(on)
+        self.b_mute.blockSignals(False)
+        self.b_mute.setIcon(icon("mute" if on else "volume"))
+
+    def set_volume(self, v: int):
+        self.vol.blockSignals(True)
+        self.vol.setValue(v)
+        self.vol.blockSignals(False)
+
+    def set_mode(self, still: bool, has_seq: bool):
+        """이미지(정지 화상)면 재생 조작을 흐리게."""
+        for w in (self.b_first, self.b_back, self.b_play, self.b_fwd, self.b_last, self.combo_speed,
+                  self.b_loop, self.timeline, self.lbl_cur, self.lbl_tot):
+            w.setEnabled(not still)
+        self.spin_fps.setEnabled(has_seq)

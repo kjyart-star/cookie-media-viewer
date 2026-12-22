@@ -1,0 +1,132 @@
+"""타임라인(스크럽·A-B 구간·시퀀스 누락 프레임 표시)과 눌러서 전환하는 글자."""
+from __future__ import annotations
+
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QBrush
+from PySide6.QtWidgets import QLabel, QWidget
+
+from . import theme
+
+
+class ClickLabel(QLabel):
+    clicked = Signal()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit()
+
+
+class Timeline(QWidget):
+    frameRequested = Signal(int)
+
+    PAD = 7
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(24)
+        self.setMinimumWidth(80)
+        self.setMouseTracking(True)
+        self.count = 0
+        self.frame = 0
+        self.ab: tuple[int | None, int | None] = (None, None)
+        self.missing: list[int] = []
+        self._down = False
+
+    def set_state(self, count: int, frame: int, ab, missing):
+        key = (count, frame, ab, tuple(missing))
+        if key == getattr(self, "_key", None):
+            return
+        self._key = key
+        self.count, self.frame, self.ab, self.missing = count, frame, ab, missing
+        self.update()
+
+    def _x(self, f: float) -> float:
+        w = self.width() - 2 * self.PAD
+        return self.PAD + (f / max(1, self.count - 1)) * w if self.count > 1 else self.PAD
+
+    def _frame_at(self, x: float) -> int:
+        w = max(1, self.width() - 2 * self.PAD)
+        return max(0, min(self.count - 1, round((x - self.PAD) / w * (self.count - 1))))
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        cy = self.height() / 2
+        track = QRectF(self.PAD, cy - 3, self.width() - 2 * self.PAD, 6)
+        on = self.isEnabled() and self.count > 1
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.BG2 if on else theme.BG1))
+        p.drawRoundedRect(track, 2, 2)
+        if self.count > 1:
+            # 눈금
+            step = 1
+            while self.count / step * 1.0 > (self.width() - 2 * self.PAD) / 6 and step < self.count:
+                step *= 2
+            p.setPen(QColor(theme.LINE))
+            for f in range(0, self.count, step):
+                x = self._x(f)
+                p.drawLine(int(x), int(cy + 5), int(x), int(cy + 8))
+            # 지나온 구간
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.FG_OFF if on else theme.LINE))
+            p.drawRoundedRect(QRectF(track.left(), track.top(), self._x(self.frame) - track.left(), 6), 2, 2)
+            # A-B
+            a, b = self.ab
+            if a is not None or b is not None:
+                xa = self._x(a) if a is not None else track.left()
+                xb = self._x(b) if b is not None else track.right()
+                c = QColor(theme.ACCENT)
+                c.setAlpha(70)
+                p.setBrush(c)
+                p.drawRect(QRectF(min(xa, xb), 2, abs(xb - xa), self.height() - 4))
+                p.setBrush(QColor(theme.ACCENT))
+                if a is not None:
+                    p.drawRect(QRectF(xa - 1, 2, 2, self.height() - 4))
+                if b is not None:
+                    p.drawRect(QRectF(xb - 1, 2, 2, self.height() - 4))
+            # 누락 프레임
+            if self.missing:
+                p.setPen(Qt.NoPen)
+                cell = max(2.0, (self.width() - 2 * self.PAD) / max(1, self.count - 1))
+                for f in self._runs(self.missing):
+                    x0, x1 = self._x(f[0]) - cell / 2, self._x(f[1]) + cell / 2
+                    p.setBrush(QColor(theme.BG0))
+                    p.drawRect(QRectF(x0, cy - 3, x1 - x0, 6))
+                    p.setBrush(QBrush(QColor(theme.FG_DIM), Qt.BDiagPattern))
+                    p.drawRect(QRectF(x0, cy - 3, x1 - x0, 6))
+            # 재생 위치
+            x = self._x(self.frame)
+            p.setBrush(QColor(theme.ACCENT if on else theme.FG_OFF))
+            p.drawRoundedRect(QRectF(x - 1.5, 3, 3, self.height() - 6), 1, 1)
+        p.end()
+
+    @staticmethod
+    def _runs(nums):
+        runs, start, prev = [], None, None
+        for n in nums:
+            if start is None:
+                start = prev = n
+            elif n == prev + 1:
+                prev = n
+            else:
+                runs.append((start, prev))
+                start = prev = n
+        if start is not None:
+            runs.append((start, prev))
+        return runs
+
+    def _scrub(self, e):
+        if self.isEnabled() and self.count > 1:
+            self.frameRequested.emit(self._frame_at(e.position().x()))
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._down = True
+            self._scrub(e)
+
+    def mouseMoveEvent(self, e):
+        if self._down:
+            self._scrub(e)
+
+    def mouseReleaseEvent(self, e):
+        self._down = False

@@ -1,0 +1,153 @@
+"""직접 그린 단순 도형 아이콘(QPainter). 18x18 격자 기준."""
+from __future__ import annotations
+
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+
+from . import theme
+
+N = 18
+
+
+def _poly(*pts):
+    return QPolygonF([QPointF(x, y) for x, y in pts])
+
+
+def _tri_r(p, x, w=8):  # 오른쪽을 향한 삼각형(x 에서 시작)
+    p.drawPolygon(_poly((x, 3), (x + w, 9), (x, 15)))
+
+
+def _tri_l(p, x, w=8):  # 왼쪽을 향한 삼각형(x 가 오른쪽 끝)
+    p.drawPolygon(_poly((x, 3), (x - w, 9), (x, 15)))
+
+
+def _frame(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(2, 3.5, 14, 11), 1, 1)
+
+
+def _play(p): _tri_r(p, 5, 10)
+def _pause(p): p.drawRect(QRectF(4, 3, 3.5, 12)); p.drawRect(QRectF(10.5, 3, 3.5, 12))
+def _step_fwd(p): p.drawRect(QRectF(12.5, 3, 2.5, 12)); _tri_r(p, 3, 8)
+def _step_back(p): p.drawRect(QRectF(3, 3, 2.5, 12)); _tri_l(p, 15, 8)
+def _last(p): p.drawRect(QRectF(13.5, 3, 2.5, 12)); _tri_r(p, 2, 6); _tri_r(p, 7.5, 6)
+def _first(p): p.drawRect(QRectF(2, 3, 2.5, 12)); _tri_l(p, 16, 6); _tri_l(p, 10.5, 6)
+
+
+def _loop(p, mark=None):
+    p.setBrush(Qt.NoBrush)
+    p.drawArc(QRectF(2.5, 4.5, 13, 9), 40 * 16, 280 * 16)
+    p.setBrush(p.pen().color())
+    p.drawPolygon(_poly((12.5, 2.5), (16.5, 5.5), (12, 7)))
+    if mark:
+        f = p.font()
+        f.setPixelSize(8)
+        f.setBold(True)
+        p.setFont(f)
+        p.drawText(QRectF(6, 5.5, 6, 7), Qt.AlignCenter, mark)
+
+
+def _speaker(p):
+    p.drawPolygon(_poly((2.5, 7), (5.5, 7), (9.5, 3.5), (9.5, 14.5), (5.5, 11), (2.5, 11)))
+
+
+def _volume(p):
+    _speaker(p)
+    p.setBrush(Qt.NoBrush)
+    p.drawArc(QRectF(8, 6, 4, 6), -60 * 16, 120 * 16)
+    p.drawArc(QRectF(8, 3.5, 8, 11), -60 * 16, 120 * 16)
+
+
+def _mute(p):
+    _speaker(p)
+    p.drawLine(QPointF(12, 6.5), QPointF(16.5, 11.5))
+    p.drawLine(QPointF(16.5, 6.5), QPointF(12, 11.5))
+
+
+def _fullscreen(p):
+    p.setBrush(Qt.NoBrush)
+    for sx, sy in ((2.5, 2.5), (15.5, 2.5), (2.5, 15.5), (15.5, 15.5)):
+        dx, dy = (1 if sx < 9 else -1), (1 if sy < 9 else -1)
+        p.drawPolyline(_poly((sx, sy + 4.5 * dy), (sx, sy), (sx + 4.5 * dx, sy)))
+
+
+def _panel(p):
+    _frame(p)
+    p.setBrush(p.pen().color())
+    p.drawRect(QRectF(2, 3.5, 5, 11))
+
+
+def _color(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QRectF(2.5, 2.5, 13, 13))
+    path = QPainterPath()
+    path.moveTo(9, 2.5)
+    path.arcTo(QRectF(2.5, 2.5, 13, 13), 90, 180)
+    path.closeSubpath()
+    p.fillPath(path, p.pen().color())
+
+
+def _l_single(p): _frame(p)
+def _l_side(p): _frame(p); p.drawLine(QPointF(9, 3.5), QPointF(9, 14.5))
+def _l_stack(p): _frame(p); p.drawLine(QPointF(2, 9), QPointF(16, 9))
+def _l_quad(p): _frame(p); p.drawLine(QPointF(9, 3.5), QPointF(9, 14.5)); p.drawLine(QPointF(2, 9), QPointF(16, 9))
+
+
+def _l_wipe(p):
+    _frame(p)
+    c = QColor(p.pen().color())
+    c.setAlpha(110)
+    p.fillRect(QRectF(2.5, 4, 6, 10), c)
+    p.drawLine(QPointF(9, 2), QPointF(9, 16))
+
+
+def _l_diff(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QRectF(2, 4.5, 9, 9))
+    p.drawEllipse(QRectF(7, 4.5, 9, 9))
+
+
+def _l_overlay(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(QRectF(2, 3, 10, 9))
+    p.drawRect(QRectF(6, 7, 10, 8))
+
+
+_DRAW = {
+    "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
+    "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
+    "loop_all": lambda p: _loop(p, "A"), "volume": _volume, "mute": _mute,
+    "fullscreen": _fullscreen, "panel": _panel, "color": _color,
+    "single": _l_single, "side": _l_side, "stack": _l_stack, "quad": _l_quad, "wipe": _l_wipe,
+    "diff": _l_diff, "overlay": _l_overlay,
+}
+_FILLED = {"play", "pause", "step_fwd", "step_back", "first", "last"}
+_cache: dict[str, QIcon] = {}
+
+
+def _pixmap(name: str, color: str, size: int) -> QPixmap:
+    s = 2
+    pm = QPixmap(size * s, size * s)
+    pm.setDevicePixelRatio(s)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(size / N, size / N)
+    pen = QPen(QColor(color), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(QColor(color) if name in _FILLED else Qt.NoBrush)
+    _DRAW[name](p)
+    p.end()
+    return pm
+
+
+def icon(name: str, size: int = 18) -> QIcon:
+    key = f"{name}:{size}"
+    if key not in _cache:
+        ic = QIcon()
+        ic.addPixmap(_pixmap(name, theme.FG, size), QIcon.Normal, QIcon.Off)
+        ic.addPixmap(_pixmap(name, theme.ACCENT, size), QIcon.Normal, QIcon.On)
+        ic.addPixmap(_pixmap(name, theme.FG_OFF, size), QIcon.Disabled, QIcon.Off)
+        ic.addPixmap(_pixmap(name, theme.FG_OFF, size), QIcon.Disabled, QIcon.On)
+        _cache[key] = ic
+    return _cache[key]
