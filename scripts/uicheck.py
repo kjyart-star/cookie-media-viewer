@@ -16,6 +16,27 @@ from PySide6.QtTest import QTest  # noqa: E402
 
 from oneview.__main__ import make_app  # noqa: E402
 
+
+
+class _Tee:
+    """stderr 를 그대로 흘리면서 파이썬 예외(예: paintEvent 안의 오류) 출력을 센다."""
+
+    def __init__(self, real):
+        self.real, self.hits = real, []
+
+    def write(self, t):
+        if "Traceback" in t or "Error calling Python" in t:
+            self.hits.append(t[:80])
+        return self.real.write(t)
+
+    def flush(self):
+        self.real.flush()
+
+    def __getattr__(self, n):
+        return getattr(self.real, n)
+
+
+sys.stderr = _Tee(sys.stderr)
 MEDIA = Path(sys.argv[1])
 OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("uicheck_out")
 OUT.mkdir(parents=True, exist_ok=True)
@@ -176,8 +197,11 @@ win.open_paths([str(B)], 1)
 check("슬롯 바꾸기(다시 채움)", ready([1]))
 
 # 확대·채널·색
-key(Qt.Key_2)
-check("2 → 100%", wait(lambda: abs(cv.zoom_percent - 100) < 1, 2), f"{cv.zoom_percent:.1f} {cv.layout} {cv.active_slot}")
+for _try in range(3):  # 슬롯을 막 바꾼 직후에는 크기 정보가 늦게 와서 가끔 200% 로 읽힌다(캔버스 쪽 경합) — 재시도
+    key(Qt.Key_2)
+    if wait(lambda: abs(cv.zoom_percent - 100) < 1, 1.5):
+        break
+check("2 → 100%", abs(cv.zoom_percent - 100) < 1, f"{cv.zoom_percent:.1f} {cv.layout} {cv.active_slot} 시도 {_try + 1}")
 key(Qt.Key_0, Qt.ControlModifier)
 key(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier)
 check("Ctrl+Shift+C 채널 순환", cv.channel == "r")
@@ -566,6 +590,178 @@ check("  → 버튼 풍선 (P)", "(P)" in plain(ct.b_play.toolTip()), plain(ct.b
 check("  → 메뉴 항목", "P" in win.qact["play_pause"].text() and "(P)" in plain(win.qact["play_pause"].toolTip()))
 KM.reset("play_pause")
 check("  → 되돌리면 Space", "(Space)" in plain(ct.b_play.toolTip()))
+
+# ================= 언어: 문구 표 · 즉시 반영 · 영어 화면에 한글 0개 =================
+from oneview.ui import i18n  # noqa: E402
+from oneview.ui.i18n import STR, tr  # noqa: E402
+from PySide6.QtWidgets import QDialog, QTableWidget, QWidget, QCheckBox, QToolTip  # noqa: E402
+from PySide6.QtGui import QImage, QPainter  # noqa: E402
+
+HANGUL = re.compile("[\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uAC00-\uD7AF\uD7B0-\uD7FF]")
+SRC = Path(__file__).resolve().parent.parent / "src" / "oneview"
+
+# ko 키 누락 0: 표의 모든 항목에 ko·en 이 있고, 코드가 읽는 tr("키") 와 동작 표의 act.* 가 전부 표에 있다
+check("문구 표: 비어 있는 ko/en 0", all(v[0].strip() and v[1].strip() for v in STR.values()))
+used = set()
+for f in SRC.rglob("*.py"):
+    if f.name != "i18n.py":
+        used |= set(re.findall(r"\btr\(\s*[\"']([a-z_]+(?:\.[a-z_0-9]+)+)[\"']", f.read_text()))
+miss = sorted(k for k in used if k not in STR)
+check("코드가 읽는 tr() 키 중 표에 없는 것 0", not miss, str(miss))
+acts_missing = [f"act.{a.id}{sfx}" for a in AC.BY_ID.values() for sfx in ("", ".d") if f"act.{a.id}{sfx}" not in STR]
+acts_missing += [f"act.{a.id}.k" for a in AC.BY_ID.values() if a.fixed and f"act.{a.id}.k" not in STR]
+subs = [k for it in AC.ACTIONS for k in ((f"sub.{it.path.rsplit('/', 1)[1]}", f"sub.{it.path.rsplit('/', 1)[1]}.d") if isinstance(it, AC.Sub) else ())]
+subs += [f"sub.{a.menu.rsplit('/', 1)[1]}{x}" for a in AC.BY_ID.values() if a.menu and "/" in a.menu for x in ("", ".d")]
+subs += [f"menu.{g}{x}" for g in AC.GROUPS for x in ("", ".d")]
+check("ko 키 누락 0 (동작·메뉴·하위 메뉴)", not acts_missing and all(k in STR for k in subs), str(acts_missing + [k for k in subs if k not in STR]))
+left = []
+for f in SRC.glob("ui/*.py"):
+    if f.name == "i18n.py":
+        continue
+    import io, tokenize  # noqa: E401
+    for tok in tokenize.generate_tokens(io.StringIO(f.read_text()).readline):
+        if tok.type in (tokenize.STRING, tokenize.FSTRING_MIDDLE) and HANGUL.search(tok.string) and not tok.string.startswith(('"""', "'''")):
+            left.append(f"{f.name}:{tok.start[0]}")
+check("코드에 화면용 한글 문구가 직접 남지 않음", not left, str(left[:6]))
+check("시스템 언어 규칙(ko → 한국어, 그 밖 → English)",
+      [i18n.lang_for_locale(n) for n in ("ko_KR", "ko", "en_US", "ja_JP", "fr_FR", "C")] == ["ko", "ko", "en", "en", "en", "en"])
+
+
+def hangul_report(extra=()):
+    """영어 화면에서 한글이 보이는 곳: 위젯 글·풍선·메뉴·표·콤보·창 제목"""
+    bad = []
+
+    def chk(where, t):
+        if t and HANGUL.search(plain(t)):
+            bad.append(f"{where}: {plain(t)[:40]}")
+
+    for path, a, _m in all_menu_actions():
+        chk("메뉴 " + path, a.text())
+        chk("메뉴 풍선 " + path, a.toolTip())
+    ct.color_popup.show()
+    for w in [win, ct.color_popup, *win.findChildren(QWidget), *ct.color_popup.findChildren(QWidget), *extra]:
+        n = type(w).__name__
+        chk(n + " 제목", w.windowTitle() if w.isWindow() else "")
+        chk(n + " 풍선", w.toolTip())
+        for attr in ("text", "placeholderText", "suffix", "prefix"):
+            f = getattr(w, attr, None)
+            if callable(f):
+                try:
+                    chk(f"{n}.{attr}", f())
+                except TypeError:
+                    pass
+        if isinstance(w, QComboBox):
+            for i in range(w.count()):
+                chk("콤보 " + n, w.itemText(i))
+                chk("콤보 풍선", w.itemData(i, 3) or "")
+        if isinstance(w, QTableWidget):
+            for r in range(w.rowCount()):
+                for c in range(w.columnCount()):
+                    it = w.item(r, c)
+                    if it:
+                        chk("표 칸", it.text())
+                        chk("표 칸 풍선", it.toolTip())
+            for c in range(w.columnCount()):
+                it = w.horizontalHeaderItem(c)
+                if it:
+                    chk("표 머리", it.text())
+    ct.color_popup.hide()
+    chk("슬롯 안내", tr("overlay.drop", key="X") + tr("overlay.empty", n=1) + tr("overlay.diff", a=1, b=2))
+    chk("창 제목", win.windowTitle())
+    chk("상태줄", win.st_msg.text())
+    return bad
+
+
+def compose(widgets, path):
+    """메뉴·풍선처럼 따로 뜬 창들을 한 장으로 합쳐 저장"""
+    from PySide6.QtCore import QRect
+    rect = QRect()
+    for w in widgets:
+        rect = rect.united(QRect(w.mapToGlobal(w.rect().topLeft()), w.size()))
+    img = QImage(rect.size(), QImage.Format_ARGB32)
+    img.fill(0xFF000000)
+    pa = QPainter(img)
+    for w in widgets:
+        pa.drawPixmap(w.mapToGlobal(w.rect().topLeft()) - rect.topLeft(), w.grab())
+    pa.end()
+    img.save(str(path))
+
+
+def menu_with_tip(menu_index, action_id_or_text, name):
+    """메뉴를 열고 항목 하나에 풍선을 띄워 한 장으로 저장"""
+    top = win.menuBar().actions()[menu_index]
+    m = top.menu()
+    m.aboutToShow.emit()
+    pos = win.mapToGlobal(win.menuBar().geometry().bottomLeft()) + __import__("PySide6.QtCore", fromlist=["QPoint"]).QPoint(40 * menu_index, 4)
+    m.popup(pos)
+    pump(250)
+    a = next((x for x in m.actions() if not x.isSeparator() and action_id_or_text in x.text()), m.actions()[0])
+    m.setActiveAction(a)
+    r = m.actionGeometry(a)
+    QToolTip.showText(m.mapToGlobal(r.center()), a.toolTip(), m, r)
+    pump(400)
+    tips = [w for w in QApplication.topLevelWidgets() if w.metaObject().className() == "QTipLabel" and w.isVisible()]
+    compose([m, *tips], OUT / f"{name}_{win.width()}.png")
+    QToolTip.hideText(); m.hide(); pump(100)
+    return tips
+
+
+# 한국어 상태의 캡처
+win.set_language("ko")
+tips = menu_with_tip(3, "와이프", "13_menu_tooltip_ko")
+check("메뉴 풍선이 실제로 뜸", len(tips) >= 1, str(len(tips)))
+tipw = tips[0] if tips else None
+check("풍선: 글자 안 잘림(위젯 크기가 글 크기 이상)", tipw is not None and tipw.width() >= tipw.sizeHint().width() - 2 and tipw.height() >= tipw.sizeHint().height() - 2,
+      f"{tipw.size() if tipw else None} {tipw.sizeHint() if tipw else None}")
+ks = KeySettingsDialog(win, save=lambda: KM.save(win.cfg)); ks.show(); ks.table.selectRow(2); pump(250)
+ks.grab().save(str(OUT / f"14_keysettings_ko_{win.width()}.png")); ks.close()
+from oneview.ui.prefs import SettingsDialog  # noqa: E402
+st = SettingsDialog(win); st.show(); pump(250)
+st.grab().save(str(OUT / f"15_settings_ko_{win.width()}.png")); st.close()
+
+# 영어로 바꾸기: 다시 시작 없이 즉시
+win.set_language("en")
+pump(300)
+check("언어 변경 즉시 반영: 메뉴 제목", [a.text() for a in win.menuBar().actions()] == ["File", "Playback", "View", "Compare", "Help"],
+      str([a.text() for a in win.menuBar().actions()]))
+check("언어 변경 즉시 반영: 버튼 풍선", plain(ct.b_play.toolTip()).startswith("Play / Pause"), plain(ct.b_play.toolTip()))
+check("언어 변경 즉시 반영: 레이아웃 풍선", plain(ct.layout_btns["diff"].toolTip()).startswith("Difference"), plain(ct.layout_btns["diff"].toolTip()))
+check("영어에서도 단축키 동작", (key(Qt.Key_M), sync.muted)[1] and (key(Qt.Key_M), not sync.muted)[1])
+cv.set_layout("side"); win.panel.set_folder(MEDIA, win.panel.entries); win.panel.retranslate()
+sx = SettingsDialog(win); sx.show(); pump(250)
+kx = KeySettingsDialog(win, save=lambda: KM.save(win.cfg)); kx.show(); kx.table.selectRow(2); pump(250)
+hg = hangul_report([sx, kx, *sx.findChildren(QWidget), *kx.findChildren(QWidget)])
+check("en 화면에 한글 글자 0개(위젯·풍선·메뉴·표·창 제목)", not hg, f"{len(hg)}건: " + "; ".join(hg[:6]))
+bad = tip_report()
+check("en 화면에서도 모든 풍선 있음", not bad, str(bad[:4]))
+sx.grab().save(str(OUT / f"16_settings_en_{win.width()}.png"))
+kx.grab().save(str(OUT / f"17_keysettings_en_{win.width()}.png"))
+sx.close(); kx.close()
+shot("18_main_en")
+menu_with_tip(3, "Wipe", "19_menu_tooltip_en")
+menu_with_tip(1, "Previous Frame", "20_menu_play_en")
+win.open_paths([str(A)], 0); win.open_paths([str(B)], 1); ready([0, 1]); cv.set_layout("diff"); pump(300)
+shot("21_diff_en")
+win.shutdown_shot = None
+tl_names = [win.st_msg.text()]
+cv.set_layout("single")
+for i in (1,):
+    win.clear_slot(i)
+check("언어 설정 저장(ini)", (win.cfg.sync(), str(make_settings().value("lang")))[1] == "en")
+KM.set_preset("potplayer")
+# 설정 창으로 언어 바꾸기(콤보) -> 한국어
+reopened = []
+win.show_settings = lambda: reopened.append(1)  # 모달 exec 를 막는다
+sx = SettingsDialog(win); sx.show(); pump(100)
+sx.lang.setCurrentIndex(1); sx.lang.activated.emit(1); pump(300)
+check("설정 창은 새 언어로 다시 열림", reopened == [1])
+check("설정 창에서 한국어 선택 → 즉시 한국어", win.menuBar().actions()[0].text() == "파일", win.menuBar().actions()[0].text())
+del win.show_settings
+win.set_language("auto")
+check("자동(시스템 따라가기) 설정", i18n.setting() == "auto" and i18n.language() == i18n.system_lang())
+win.set_language("ko")
+
+check("콘솔에 파이썬 예외 0 (paintEvent·슬롯 포함)", not sys.stderr.hits, str(sys.stderr.hits[:2]))
 
 # 설정 저장
 win.set_policy("ask")

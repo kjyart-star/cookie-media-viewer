@@ -32,6 +32,7 @@ def shortcut_rows() -> list[tuple[str, str, str, str]]:
 class ShortcutsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle(tr("help.title"))
         self.resize(620, 780)
         rows = shortcut_rows()

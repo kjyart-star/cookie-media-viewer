@@ -9,8 +9,13 @@ _lang = "ko"
 _setting = "auto"
 
 
+def lang_for_locale(name: str) -> str:
+    """시스템 언어가 한국어면 ko, 아니면 en"""
+    return "ko" if name.lower().startswith("ko") else "en"
+
+
 def system_lang() -> str:
-    return "ko" if QLocale.system().name().lower().startswith("ko") else "en"
+    return lang_for_locale(QLocale.system().name())
 
 
 def set_language(setting: str) -> str:
@@ -29,7 +34,7 @@ def setting() -> str:
     return _setting
 
 
-def tr(key: str, **kw) -> str:
+def tr(key: str, /, **kw) -> str:
     v = STR.get(key)
     s = key if v is None else (v[0] if _lang == "ko" else v[1])
     return s.format(**kw) if kw else s
@@ -324,4 +329,40 @@ STR: dict[str, tuple[str, str]] = {
     "recent.none": ("(없음)", "(none)"),
     "recent.clear": ("목록 지우기", "Clear List"),
     "recent.clear.d": ("최근 파일 목록을 비웁니다.", "Empty the recent files list."),
+    "filter.media": ("미디어", "Media"),
+    "filter.all": ("모든 파일", "All Files"),
+    "filter.sub": ("자막", "Subtitles"),
+    "dlg.open_file": ("파일 열기", "Open Files"),
+    "dlg.open_folder": ("폴더 열기", "Open Folder"),
+    "dlg.replace": ("슬롯 {n} 바꾸기", "Replace Slot {n}"),
+    "dlg.shotdir": ("스크린샷 폴더", "Screenshot Folder"),
+    "dlg.sub": ("자막 불러오기", "Load Subtitle"),
+    "dlg.seq.title": ("시퀀스", "Sequence"),
+    "dlg.seq.text": ("{label}  ({n}장)\n같은 폴더의 시퀀스로 열까요?", "{label}  ({n} frames)\nOpen as a sequence from the same folder?"),
+    "dlg.seq.yes": ("시퀀스로 열기", "Open as Sequence"),
+    "dlg.seq.no": ("낱장으로 열기", "Open Single File"),
+    "say.cannot_open": ("열 수 없음: {name}", "Cannot open: {name}"),
+    "say.nudge": ("슬롯 {n} 오프셋 {off}프레임", "Slot {n} offset {off} frames"),
+    "say.speed": ("배속 {v}x", "Speed {v}x"),
+    "say.ab_a": ("A-B 구간 시작 {tc}", "A-B start {tc}"),
+    "say.ab_b": ("A-B 구간 끝 {tc}", "A-B end {tc}"),
+    "say.seqfps": ("시퀀스 {v} fps", "Sequence {v} fps"),
+    "say.channel": ("채널 {name}", "Channel {name}"),
+    "say.shotdir": ("스크린샷 폴더: {path}", "Screenshot folder: {path}"),
+    "say.shot_fail": ("스크린샷 저장 실패", "Screenshot save failed"),
+    "say.saved": ("저장: {path}", "Saved: {path}"),
+    "say.empty_slot": ("선택한 슬롯이 비어 있음", "The selected slot is empty"),
+    "say.sub": ("자막: {name}", "Subtitle: {name}"),
+    "track.off": ("끔", "Off"),
+    "lang.auto": ("시스템 따라가기", "Follow System"),
+    "lang.ko": ("한국어", "Korean"),
+    "lang.en": ("English", "English"),
+    "set.title": ("설정", "Settings"),
+    "set.language": ("언어", "Language"),
+    "set.language.d": ("화면 문구의 언어를 고릅니다. 바로 적용됩니다.", "Choose the display language. Applies immediately."),
+    "set.policy": ("시퀀스 처리", "Sequence handling"),
+    "set.policy.d": ("번호가 이어진 낱장 이미지를 열 때 시퀀스로 열지 정합니다.", "Choose whether a numbered image opens as a whole sequence."),
+    "set.fps": ("기본 fps", "Default fps"),
+    "set.fps.d": ("시퀀스를 재생할 기본 초당 프레임 수입니다(1~120).", "Default frames per second for playing sequences (1-120)."),
+    "set.labels.d": ("슬롯마다 파일 이름·해상도 라벨을 보입니다.", "Show a filename and resolution label on each slot."),
 }

@@ -22,6 +22,7 @@ from . import actions as AC
 from .actions import KM, Action, Sep, Sub
 from .controls import SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
+from . import i18n
 from .i18n import tr
 from .entries import Entry, list_entries, seq_label
 from .filepanel import MIME, FilePanel
@@ -35,7 +36,7 @@ SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub"
 
 def _media_filter() -> str:
     exts = sorted(media.VIDEO_EXT | media.IMAGE_EXT | media.AUDIO_EXT)
-    return "미디어 (" + " ".join(f"*.{e}" for e in exts) + ");;모든 파일 (*)"
+    return f"{tr('filter.media')} (" + " ".join(f"*.{e}" for e in exts) + f");;{tr('filter.all')} (*)"
 
 
 class MainWindow(QMainWindow):
@@ -45,6 +46,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.setStyleSheet(theme.QSS)
         self.cfg = make_settings()
+        i18n.set_language(str(self.cfg.value("lang", "auto")))
         self.resize(1280, 800)
         self.setMinimumSize(760, 480)
 
@@ -132,7 +134,11 @@ class MainWindow(QMainWindow):
     def _build_menus(self):
         """메뉴는 전부 동작 표(actions.ACTIONS)에서 만든다."""
         mb = self.menuBar()
-        mb.clear()
+        for a in mb.actions():
+            m = a.menu()
+            mb.removeAction(a)
+            if m:
+                m.deleteLater()
         mb.setNativeMenuBar(False)  # 맥·윈도우에서 같은 모습
         self.qact: dict[str, QAction] = {}
         menus: dict[str, QMenu] = {}
@@ -306,12 +312,12 @@ class MainWindow(QMainWindow):
         return str(self.cfg.value("last_dir", str(Path.home())))
 
     def open_dialog(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "파일 열기", self._start_dir(), _media_filter())
+        files, _ = QFileDialog.getOpenFileNames(self, tr("dlg.open_file"), self._start_dir(), _media_filter())
         if files:
             self.open_paths(files)
 
     def open_folder_dialog(self):
-        d = QFileDialog.getExistingDirectory(self, "폴더 열기", self._start_dir())
+        d = QFileDialog.getExistingDirectory(self, tr("dlg.open_folder"), self._start_dir())
         if d:
             self.open_paths([d])
 
@@ -322,10 +328,10 @@ class MainWindow(QMainWindow):
             use = True
             if self._seq_policy == "ask":
                 box = QMessageBox(self)
-                box.setWindowTitle("시퀀스")
-                box.setText(f"{seq_label(seq)}  ({seq.count}장)\n같은 폴더의 시퀀스로 열까요?")
-                yes = box.addButton("시퀀스로 열기", QMessageBox.AcceptRole)
-                box.addButton("낱장으로 열기", QMessageBox.RejectRole)
+                box.setWindowTitle(tr("dlg.seq.title"))
+                box.setText(tr("dlg.seq.text", label=seq_label(seq), n=seq.count))
+                yes = box.addButton(tr("dlg.seq.yes"), QMessageBox.AcceptRole)
+                box.addButton(tr("dlg.seq.no"), QMessageBox.RejectRole)
                 box.setDefaultButton(yes)
                 box.exec()
                 use = box.clickedButton() is yes
@@ -351,7 +357,7 @@ class MainWindow(QMainWindow):
                     entries.append(e)
                     folder = folder or p.parent
             else:
-                self.say(f"열 수 없음: {disp(p.name)}")
+                self.say(tr("say.cannot_open", name=disp(p.name)))
         if not entries:
             return
         if len(paths) == 1 and Path(paths[0]).is_dir():
@@ -434,7 +440,7 @@ class MainWindow(QMainWindow):
         self._slots_changed()
 
     def replace_slot(self, slot: int):
-        f, _ = QFileDialog.getOpenFileName(self, f"슬롯 {slot + 1} 바꾸기", self._start_dir(), _media_filter())
+        f, _ = QFileDialog.getOpenFileName(self, tr("dlg.replace", n=slot + 1), self._start_dir(), _media_filter())
         if f:
             self.open_paths([f], slot)
 
@@ -443,7 +449,7 @@ class MainWindow(QMainWindow):
         if self.canvas.player(slot) is None:
             return
         self.sync.nudge_offset(slot, d)
-        self.say(f"슬롯 {slot + 1} 오프셋 {self.sync.offsets[slot]:+d}프레임")
+        self.say(tr("say.nudge", n=slot + 1, off=f"{self.sync.offsets[slot]:+d}"))
         self.overlay.update()
 
     def _slot_menu(self, pos):
@@ -630,7 +636,7 @@ class MainWindow(QMainWindow):
     def set_speed(self, v: float):
         self.sync.set_speed(v)
         self.controls.set_speed(v)
-        self.say(f"배속 {self.sync.speed:g}x")
+        self.say(tr("say.speed", v=f"{self.sync.speed:g}"))
 
     def speed_step(self, d: int):
         i = min(range(len(SPEEDS)), key=lambda j: abs(SPEEDS[j] - self.sync.speed))
@@ -644,7 +650,7 @@ class MainWindow(QMainWindow):
             s.set_ab(t, b if (b is not None and b > t) else None)
         else:
             s.set_ab(a if (a is not None and a < t) else None, t)
-        self.say("A-B 구간 " + ("시작" if which == "a" else "끝") + f" {theme.fmt_tc(round(t * s.fps), s.fps)}")
+        self.say(tr("say.ab_a" if which == "a" else "say.ab_b", tc=theme.fmt_tc(round(t * s.fps), s.fps)))
 
     def set_loop_mode(self, m: int):
         """0 없음 / 1 한 개 / 2 전체(폴더 다음 파일로)"""
@@ -695,14 +701,14 @@ class MainWindow(QMainWindow):
                 self.sync.play()
 
         self._later(ref_slot, restore)
-        self.say(f"시퀀스 {v:g} fps")
+        self.say(tr("say.seqfps", v=f"{v:g}"))
 
     # ---- 보기 ----
     def set_channel(self, key: str):
         self.canvas.set_channel(key)
         self.ch_acts[key].setChecked(True)
         self.controls.color_popup.sync_from_canvas()
-        self.say(f"채널 {CHANNEL_NAMES[key]}")
+        self.say(tr("say.channel", name=AC.BY_ID[f"ch_{key}"].name))
 
     def reset_color(self):
         self.canvas.reset_color()
@@ -756,10 +762,10 @@ class MainWindow(QMainWindow):
         return Path(d)
 
     def choose_screenshot_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "스크린샷 폴더", str(self.screenshot_dir().parent))
+        d = QFileDialog.getExistingDirectory(self, tr("dlg.shotdir"), str(self.screenshot_dir().parent))
         if d:
             self.cfg.setValue("screenshot_dir", d)
-            self.say(f"스크린샷 폴더: {d}")
+            self.say(tr("say.shotdir", path=d))
 
     def save_screenshot(self, path=None) -> Path | None:
         """현재 합성 화면(라벨 제외)을 PNG 로 저장. path 가 없으면 스크린샷 폴더에 시각 이름으로."""
@@ -770,9 +776,9 @@ class MainWindow(QMainWindow):
             path = d / f"oneview_{datetime.now():%Y%m%d_%H%M%S}.png"
         path = Path(path)
         if img.isNull() or not img.save(str(path), "PNG"):
-            self.say("스크린샷 저장 실패")
+            self.say(tr("say.shot_fail"))
             return None
-        self.say(f"저장: {path}")
+        self.say(tr("say.saved", path=path))
         return path
 
     # ---- 트랙·자막 ----
@@ -781,10 +787,10 @@ class MainWindow(QMainWindow):
         p = self.canvas.player(self.canvas.active_slot)
         tracks = p.tracks(kind) if p else []
         if not tracks:
-            menu.addAction("(없음)").setEnabled(False)
+            self._act(menu, tr("recent.none"), lambda: None, tip=tr("recent.none")).setEnabled(False)
             return
         grp = QActionGroup(menu)
-        a = self._act(menu, "끔", lambda: p.select_track(kind, None), checkable=True,
+        a = self._act(menu, tr("track.off"), lambda: p.select_track(kind, None), checkable=True,
                       checked=not any(t["selected"] for t in tracks), group=grp)
         for t in tracks:
             label = f"{t['id']}  " + "  ".join(x for x in (t["lang"], t["title"]) if x)
@@ -794,12 +800,12 @@ class MainWindow(QMainWindow):
     def load_subtitle(self):
         p = self.canvas.player(self.canvas.active_slot)
         if p is None:
-            self.say("선택한 슬롯이 비어 있음")
+            self.say(tr("say.empty_slot"))
             return
-        f, _ = QFileDialog.getOpenFileName(self, "자막 불러오기", self._start_dir(), f"자막 ({SUB_EXT});;모든 파일 (*)")
+        f, _ = QFileDialog.getOpenFileName(self, tr("dlg.sub"), self._start_dir(), f"{tr('filter.sub')} ({SUB_EXT});;{tr('filter.all')} (*)")
         if f:
             p.add_subtitle(f)
-            self.say(f"자막: {disp(Path(f).name)}")
+            self.say(tr("say.sub", name=disp(Path(f).name)))
 
     # ================= 단축키 =================
     def _keys_changed(self):
@@ -831,6 +837,24 @@ class MainWindow(QMainWindow):
         self.controls.set_volume(v)
         self._volume(v)
         self.say(tr("say.volume", v=v))
+
+    def show_settings(self):
+        from .prefs import SettingsDialog
+
+        self._prefs = SettingsDialog(self)
+        self._prefs.exec()
+
+    def set_language(self, setting: str):
+        """언어를 바꾸고 화면 문구를 즉시 다시 만든다(메뉴·버튼·풍선·목록 머리·라벨)."""
+        self.cfg.setValue("lang", setting)
+        i18n.set_language(setting)
+        self._build_menus()
+        self._sync_menu_state()
+        self.controls.retranslate()
+        self.panel.retranslate()
+        self._update_title()
+        self.overlay.update()
+        self._tick()
 
     def show_key_settings(self):
         from .keysettings import KeySettingsDialog

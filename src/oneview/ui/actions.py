@@ -92,6 +92,7 @@ ACTIONS: list = [
     A("screenshot", "file", "Ctrl+E Ctrl+S", lambda w: w.save_screenshot()),
     A("screenshot_dir", "file", "", lambda w: w.choose_screenshot_dir()),
     Sep("file"),
+    A("settings", "file", "Ctrl+,", lambda w: w.show_settings()),
     A("keysettings", "file", "", lambda w: w.show_key_settings()),
     Sep("file"),
     A("quit", "file", "Ctrl+Q", lambda w: w.close()),
@@ -412,6 +413,16 @@ KM = KeyMap()
 
 
 # ---------------- 풍선 ----------------
+def _html(name: str, desc: str, keys: str) -> str:
+    """풍선 본문. 짧으면 한 줄, 길면 폭 380px 로 줄바꿈(Qt 기본은 너무 좁게 접는다)."""
+    k = f" <span style='color:#e8a33d'>({html.escape(keys)})</span>" if keys else ""
+    body = f"<b>{html.escape(name)}</b> — {html.escape(desc)}{k}"
+    px = sum(12.5 if ord(c) > 0x2E80 else 6.8 for c in f"{name} — {desc} ({keys})")
+    if px <= 420:
+        return f"<div style='white-space:nowrap'>{body}</div>"
+    return f"<table width='380'><tr><td>{body}</td></tr></table>"
+
+
 def tip(aid: str, also: tuple = ()) -> str:
     """「이름 — 한 문장 설명 (현재 단축키)」. also 는 키만 더 보여 줄 다른 동작 id."""
     a = BY_ID[aid]
@@ -419,10 +430,8 @@ def tip(aid: str, also: tuple = ()) -> str:
     keys = [k for k in keys if k]
     if a.fixed:
         keys = [tr(f"act.{aid}.k")]
-    key_txt = f" <span style='color:#e8a33d'>({html.escape(' / '.join(keys))})</span>" if keys else ""
-    return (f"<div><b>{html.escape(a.name)}</b> — {html.escape(a.desc)}{key_txt}</div>")
+    return _html(a.name, a.desc, " / ".join(keys))
 
 
 def plain_tip(name: str, desc: str, keys: str = "") -> str:
-    k = f" <span style='color:#e8a33d'>({html.escape(keys)})</span>" if keys else ""
-    return f"<div><b>{html.escape(name)}</b> — {html.escape(desc)}{k}</div>"
+    return _html(name, desc, keys)

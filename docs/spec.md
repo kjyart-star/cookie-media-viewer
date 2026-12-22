@@ -1,12 +1,12 @@
 # OneView 설계 기준 (2026-12-22)
 
-영상·이미지·이미지 시퀀스를 한 창에서 재생하고 비교하는 통합 뷰어. 맥(Apple Silicon)·윈도우(x64) 설치형. UI 문구는 한국어.
+영상·이미지·이미지 시퀀스를 한 창에서 재생하고 비교하는 통합 뷰어. 맥(Apple Silicon)·윈도우(x64) 설치형. UI 문구는 한국어·English(설정에서 선택, 기본은 시스템 언어를 따라가며 한국어가 아니면 English).
 
 ## 구성
 
 - Python 3.14 (uv), PySide6 6.12.x, libmpv 0.42 (python-mpv 1.0.8 의 렌더 컨텍스트), PyInstaller 6.22.x
 - 재생 엔진은 mpv 하나. 영상·이미지·시퀀스 모두 mpv 가 디코딩한다.
-- 화면은 QOpenGLWidget 하나(`Canvas`). 슬롯(최대 4개)마다 mpv 인스턴스 1개가 **미디어 원본 해상도의 FBO(RGBA16F)** 에 그리고, Canvas 의 GLSL 셰이더가 FBO 들을 합성한다.
+- 화면은 QOpenGLWidget 하나(`Canvas`). 슬롯(최대 4개)마다 mpv 인스턴스 1개가 **FBO** 에 그리고(100% 이상 확대하면 원본 해상도, 작게 보이면 1/8~1/2 로 줄인 해상도, GL 텍스처 한계를 넘으면 한계 안으로 축소. 8bit 소스는 RGBA8, 그 이상은 RGBA16F), Canvas 의 GLSL 셰이더가 FBO 들을 합성한다.
 - 확대·이동·채널·노출·감마·차이·와이프는 전부 Canvas 셰이더에서 한다(mpv 의 video-zoom 은 쓰지 않는다). 그래서 모든 슬롯이 같은 좌표계로 동기된다.
 - mpv/ffmpeg 가 못 여는 포맷(카메라 RAW, 일부 HEIC·PSD)은 `decoders.py` 가 16비트 TIFF 로 풀어 캐시 폴더에 두고 그 파일을 mpv 에 넘긴다(rawpy, pillow-heif, psd-tools).
 
@@ -19,7 +19,7 @@
 | `player.py` | mpv 인스턴스 1개 + 렌더 컨텍스트 래퍼. load / play / pause / seek(초·프레임) / step / speed / 속성(길이·fps·해상도·현재 프레임) |
 | `sync.py` | 슬롯들의 동기 제어: 모두 재생·정지·탐색·프레임 이동, 슬롯별 프레임 오프셋, 드리프트 보정, 반복·A-B 구간 |
 | `canvas.py` | GL 합성: 레이아웃(단일 / 좌우 / 상하 / 2x2 / 와이프 / 차이 / 겹치기), 뷰 변환, 채널·노출·감마, 픽셀 값 읽기 |
-| `ui/` | 메인 창, 하단 조작 막대·타임라인, 파일 목록 패널, 메뉴, 단축키, 설정 저장 |
+| `ui/` | 메인 창, 하단 조작 막대·타임라인, 파일 목록 패널, 메뉴, 설정 저장. `ui/actions.py`(동작 표: 메뉴·풍선·단축키·도움말의 단일 원천), `ui/i18n.py`(문구 표 키→{ko,en}, `tr()`), `ui/keysettings.py`(단축키 설정 창), `ui/prefs.py`(설정 창) |
 | `__main__.py` | 진입점. 명령줄 인자·파일 연결로 넘어온 경로 열기 |
 
 ## 기능

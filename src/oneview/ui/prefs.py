@@ -1,0 +1,92 @@
+"""「설정…」 창: 언어, 시퀀스 처리, 기본 fps, 슬롯 라벨 표시, 단축키 설정 열기. 바꾸면 바로 적용된다."""
+from __future__ import annotations
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+)
+
+from . import actions as AC
+from . import i18n
+from .i18n import tr
+
+POLICIES = ("always", "ask", "never")
+
+
+class SettingsDialog(QDialog):
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowTitle(tr("set.title"))
+        self.setMinimumWidth(460)
+        T = AC.plain_tip
+
+        self.lang = QComboBox()
+        for code in ("auto", "ko", "en"):
+            self.lang.addItem(tr(f"lang.{code}"), code)
+        self.lang.setCurrentIndex(("auto", "ko", "en").index(i18n.setting()))
+        self.lang.setToolTip(T(tr("set.language"), tr("set.language.d")))
+
+        self.policy = QComboBox()
+        for k in POLICIES:
+            self.policy.addItem(AC.BY_ID[f"policy_{k}"].name, k)
+            self.policy.setItemData(self.policy.count() - 1, AC.tip(f"policy_{k}"), 3)
+        self.policy.setCurrentIndex(POLICIES.index(win._seq_policy))
+        self.policy.setToolTip(T(tr("set.policy"), tr("set.policy.d")))
+
+        self.fps = QDoubleSpinBox()
+        self.fps.setRange(1, 120)
+        self.fps.setDecimals(2)
+        self.fps.setSuffix(" fps")
+        self.fps.setValue(win.controls.spin_fps.value())
+        self.fps.setKeyboardTracking(False)
+        self.fps.setToolTip(T(tr("set.fps"), tr("set.fps.d")))
+
+        self.labels = QCheckBox(AC.BY_ID["labels"].name)
+        self.labels.setChecked(win.overlay.show_labels)
+        self.labels.setToolTip(AC.tip("labels"))
+
+        self.b_keys = QPushButton(AC.BY_ID["keysettings"].name)
+        self.b_keys.setToolTip(AC.tip("keysettings"))
+        self.b_close = QPushButton(tr("btn.close"))
+        self.b_close.setToolTip(T(tr("btn.close"), tr("btn.close.d")))
+        self.b_close.setDefault(True)
+
+        form = QFormLayout()
+        for text, desc, w in ((tr("set.language"), "set.language.d", self.lang),
+                              (tr("set.policy"), "set.policy.d", self.policy),
+                              (tr("set.fps"), "set.fps.d", self.fps)):
+            l = QLabel(text)
+            l.setToolTip(T(text, tr(desc)))
+            form.addRow(l, w)
+        form.addRow("", self.labels)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.b_keys)
+        bottom.addStretch(1)
+        bottom.addWidget(self.b_close)
+        v = QVBoxLayout(self)
+        v.addLayout(form)
+        v.addSpacing(8)
+        v.addLayout(bottom)
+
+        self.lang.activated.connect(self._lang)
+        self.policy.activated.connect(lambda _i: win.set_policy(self.policy.currentData()))
+        self.fps.editingFinished.connect(self._fps)
+        self.labels.toggled.connect(win.toggle_labels)
+        self.b_keys.clicked.connect(win.show_key_settings)
+        self.b_close.clicked.connect(self.accept)
+
+    def _fps(self):
+        c = self.win.controls
+        c.spin_fps.setValue(self.fps.value())
+        c.fpsChanged.emit(self.fps.value())
+
+    def _lang(self, _i=None):
+        self.win.set_language(self.lang.currentData())
+        self.reopen_for_language()
+
+    def reopen_for_language(self):
+        """열려 있는 이 창도 새 언어로 다시 만든다."""
+        self.done(0)
+        QTimer.singleShot(0, self.win.show_settings)

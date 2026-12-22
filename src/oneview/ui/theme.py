@@ -74,6 +74,7 @@ QScrollBar::handle:horizontal {{ background: {LINE}; border-radius: 4px; min-wid
 
 QSplitter::handle {{ background: {LINE}; }}
 QTableWidget {{ background: {BG1}; border: 1px solid {LINE}; gridline-color: {LINE}; }}
+QTableWidget::item:selected {{ background: {BG3}; color: {ACCENT}; }}
 QHeaderView::section {{ background: {BG2}; color: {FG_DIM}; border: none; padding: 4px 8px; }}
 QCheckBox {{ spacing: 6px; }}
 QFrame#popup {{ background: {BG1}; border: 1px solid {LINE}; }}

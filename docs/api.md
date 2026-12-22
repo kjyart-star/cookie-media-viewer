@@ -28,6 +28,8 @@
 | `flip_horizontal()` / `flip_vertical()` / `flips` | 뒤집기 토글 |
 | `channel` / `set_channel(name)` / `cycle_channel()` | `rgb r g b a luma` (`CHANNEL_NAMES` 한글) |
 | `exposure` / `set_exposure(stops)` / `gamma` / `set_gamma(g)` / `reset_color()` | 노출(스톱)·감마·초기화 |
+| `source_size(i)` / `display_size(i)` | 슬롯 i 의 원본 표시 해상도 / 실제 렌더 FBO 크기. 화면에 작게 보이면 FBO 를 1/8·1/4·1/2 로 줄이고(100% 이상이면 원본), GL 한계(`gl_limit`, 보통 16384)를 넘으면 한계 안으로 줄인다(종횡비 유지) |
+| `is_reduced(i)` / `is_limited(i)` / `gl_limit` | FBO 가 원본보다 작은가 / 원본이 GL 한계를 넘어 100% 에서도 줄여 보이는가(상태줄에 「축소 표시」를 알릴 때) / GL 한계 |
 | `pixel_at(pos) -> dict\|None` | 위젯 좌표 아래 픽셀 `{slot, x, y, size, rgba(0~1 float 4개)}` |
 | `cell_rects()` / `slot_at(pos)` / `wipe_pos` / `wipe_vertical` | 슬롯 라벨·클릭·드롭용: 셀 사각형(위젯 좌표, `[(슬롯, 둘째슬롯|-1, QRectF)]`), 위젯 좌표 아래 슬롯(와이프는 분할선 기준 0/1) |
 | `grabFramebuffer()` | (Qt 기본) 현재 화면 QImage — 스크린샷용 |
@@ -45,6 +47,7 @@
 |---|---|
 | `play()` / `pause()` / `toggle()` / `playing` | 재생·정지(끝에서 재생하면 처음부터) |
 | `seek_time(t)` / `seek_relative(sec)` / `seek_frame(n)` | 절대 초 / 상대 초 / 프레임(0 기준) 이동 |
+| `scrub_begin()` / `scrub_to(t)` / `scrub_end(t=None)` | 타임라인 스크럽: 끄는 동안 `scrub_to` 는 키프레임 탐색(빠름·근사), 놓을 때 `scrub_end` 가 정확 탐색 1회를 하고 끌기 전에 재생 중이었으면 이어서 재생 |
 | `step(delta)` | 프레임 이동(정지로 전환). ±1 은 mpv 프레임 스텝 |
 | `time` / `duration` / `fps` / `frame` / `frame_count` | 현재 위치 등(기준 슬롯 = 불러온 첫 슬롯, 길이는 최대값) |
 | `set_speed(v)` / `speed` | 배속 0.1~8 |
@@ -59,7 +62,8 @@
 ## Player (`oneview.player.Player`) — 슬롯 하나
 
 `canvas.player(i)` 로 얻는다. 속성: `size`(표시 해상도) `fps` `duration` `time_pos` `frame`(mpv estimated-frame-number) `frame_count` `eof` `paused` `title` `source` `has_media`.
-메서드: `set_volume(v)` `set_direction(±1)` `tracks('audio'|'sub')` `select_track(kind, id|None)` `add_subtitle(path)` `load(source, fps)` `play()` `pause()` `seek(sec)` `seek_frame(n)` `step(delta)` `speed`(setter) `set_loop(on)` `set_mute(on)`. 직접 `player.m` 으로 mpv 속성(오디오·자막 트랙 등)에 접근 가능.
+`native_size`(GL 한계 때문에 줄여 읽는 중이어도 원본 해상도) `high_depth`(8bit 초과 소스인가 — 아니면 FBO 를 RGBA8 로 잡는다).
+메서드: `seek_fast(sec)`(키프레임 탐색) `set_volume(v)` `set_direction(±1)` `tracks('audio'|'sub')` `select_track(kind, id|None)` `add_subtitle(path)` `load(source, fps)` `play()` `pause()` `seek(sec)` `seek_frame(n)` `step(delta)` `speed`(setter) `set_loop(on)` `set_mute(on)`. 직접 `player.m` 으로 mpv 속성(오디오·자막 트랙 등)에 접근 가능.
 
 ## media (`oneview.media`, Qt·mpv 무관)
 
@@ -72,3 +76,11 @@
 `main_window.MainWindow`: `open_paths(paths, first_slot=None)`(파일·폴더, 폴더는 안의 시퀀스를 목록으로), `save_screenshot(path=None)`, `set_always_on_top(on)`(QWindow 플래그, GL 유지), `set_policy('always'|'ask'|'never')`(낱장→시퀀스), `step_entry(±1)`, `clear_slot(i)`, `replace_slot(i)`.
 부품: `controls.ControlBar`(타임라인·버튼·`ColorPopup`), `timeline.Timeline`, `overlay.SlotOverlay`(슬롯 라벨·선택 테두리, 캡처에 안 들어감), `filepanel.FilePanel`, `entries.list_entries(folder)`(시퀀스 한 줄 묶기), `settings.make_settings()`(환경변수 `ONEVIEW_SETTINGS_DIR` 로 ini 위치 변경).
 `__main__.OneViewApp.fileOpened(str)`: macOS 파일 열기 이벤트.
+
+## 동작 표·문구 표 (`ui/actions.py`, `ui/i18n.py`)
+
+- `actions.ACTIONS`: `A(id, 메뉴경로, "키 키", lambda w: …, frame="프레임 검토 키", ctx=ANY|STILL|MOTION, check=None|"toggle"|묶음)` 한 줄이 동작 하나. `Sep(메뉴)` 구분선, `Sub(경로, 채움 메서드)` 동적 하위 메뉴. 메뉴 경로가 `None` 이면 풍선·도움말 전용.
+- `actions.KM`(KeyMap): `keys(id)` `set_keys(id, [..])` `reset(id)` `reset_all()` `set_preset(name)` `conflicts(id, key)` `take(id, key)` `lookup(키 문자열들, still)`; 변경은 `changed` 신호, 저장은 `save(cfg)`(QSettings `keymap` JSON).
+- `actions.tip(id)` → 「이름 — 설명 (현재 키)」 풍선 HTML. `actions.event_key(e)` 는 한글 입력기 상태에서도 물리 키로 되돌린다.
+- `i18n.tr("키", 값=…)`, `i18n.set_language("auto"|"ko"|"en")`. 동작 문구는 `act.<id>`(이름) · `act.<id>.d`(설명).
+- `MainWindow.set_language(setting)` 는 메뉴를 다시 만들고 버튼·풍선·목록 머리를 즉시 갱신한다. `show_settings()` `show_key_settings()`.

@@ -18,6 +18,7 @@ class KeySettingsDialog(QDialog):
     def __init__(self, parent=None, save=None):
         super().__init__(parent)
         self._save = save or (lambda: None)
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle(tr("ks.title"))
         self.resize(760, 680)
         self.rows = [a for a in AC.BY_ID.values() if a.cb is not None and not a.fixed]
