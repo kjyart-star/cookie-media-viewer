@@ -1,4 +1,4 @@
-﻿; Inno Setup. 빌드: ISCC /DMyAppVersion=0.2.0 packaging\windows\oneview.iss  (먼저 python packaging/gen_exts.py build/exts.iss)
+﻿; Inno Setup. 빌드: ISCC /DMyAppVersion=0.2.1 packaging\windows\oneview.iss  (먼저 python packaging/gen_exts.py build/exts.iss)
 ; 이 파일은 UTF-8(BOM 포함)이어야 한글이 제대로 읽힌다. 설치 폴더·실행 파일 이름은 ASCII, 화면에 보이는 이름만 한글.
 #ifndef MyAppVersion
   #define MyAppVersion "0.0.0"
