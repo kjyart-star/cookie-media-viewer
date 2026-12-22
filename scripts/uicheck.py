@@ -1,0 +1,302 @@
+"""UI 점검: 실제 창을 띄워 QTest 로 단축키·버튼을 누르고 상태 변화를 확인하며, 화면 상태별 window.grab() PNG 를 저장한다.
+사용: uv run python scripts/uicheck.py <테스트 미디어 폴더> [출력 폴더]"""
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+os.environ.setdefault("ONEVIEW_NOAUDIO", "1")
+CFG = tempfile.mkdtemp(prefix="oneview-cfg-")
+os.environ["ONEVIEW_SETTINGS_DIR"] = CFG
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from PySide6.QtCore import QMimeData, QPointF, QUrl, Qt  # noqa: E402
+from PySide6.QtGui import QDropEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+
+from oneview.__main__ import make_app  # noqa: E402
+
+MEDIA = Path(sys.argv[1])
+OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("uicheck_out")
+OUT.mkdir(parents=True, exist_ok=True)
+app = make_app()
+from oneview.ui.main_window import MainWindow  # noqa: E402
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(bool(ok))
+    print(("PASS" if ok else "FAIL"), name, detail, flush=True)
+
+
+def pump(ms):
+    end = time.time() + ms / 1000
+    while time.time() < end:
+        app.processEvents()
+        time.sleep(0.005)
+
+
+def wait(cond, timeout=8.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        app.processEvents()
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+win = MainWindow()
+win.resize(int(os.environ.get("UI_W", 1280)), 780)
+win.show()
+win.raise_()
+pump(600)
+cv, sync, ct = win.canvas, win.sync, win.controls
+win.set_policy("always")
+
+
+def key(k, mod=Qt.NoModifier):
+    QTest.keyClick(cv, k, mod)
+    pump(60)
+
+
+def click(w):
+    QTest.mouseClick(w, Qt.LeftButton)
+    pump(80)
+
+
+def shot(name):
+    pump(250)
+    win.grab().save(str(OUT / f"{name}_{win.width()}.png"))
+
+
+def ready(slots):
+    return wait(lambda: all(cv.player(i) and cv.player(i).has_media for i in slots))
+
+
+A, B = MEDIA / "a_1280x720.mp4", MEDIA / "b_640x480.mp4"
+win.open_paths([str(A)])
+check("영상 열기", ready([0]))
+shot("01_video")
+
+# 재생 토글
+key(Qt.Key_Space)
+check("Space 재생", sync.playing)
+click(ct.b_play)
+check("재생 버튼 정지", not sync.playing)
+# 프레임 이동
+f0 = sync.frame
+key(Qt.Key_Right); key(Qt.Key_Right)
+check("→ 두 번 프레임 이동", wait(lambda: sync.frame == f0 + 2), f"{f0}->{sync.frame}")
+click(ct.b_back)
+check("프레임 뒤 버튼", wait(lambda: sync.frame == f0 + 1))
+key(Qt.Key_End)
+check("End 끝", wait(lambda: sync.frame >= sync.frame_count - 2), str(sync.frame))
+key(Qt.Key_Home)
+check("Home 처음", wait(lambda: sync.frame == 0))
+# 타임라인 스크럽
+tl = ct.timeline
+QTest.mouseClick(tl, Qt.LeftButton, Qt.NoModifier, tl.rect().center())
+check("타임라인 클릭 스크럽", wait(lambda: abs(sync.frame - sync.frame_count // 2) <= 2), str(sync.frame))
+# 배속·반복·음소거
+key(Qt.Key_BracketRight)
+check("] 배속 올림", sync.speed == 2, str(sync.speed))
+key(Qt.Key_Backspace)
+check("Backspace 배속 1", sync.speed == 1)
+click(ct.b_loop)
+check("반복 모드 한 개", ct.loop_mode == 1 and sync.loop)
+click(ct.b_loop); click(ct.b_loop)
+check("반복 모드 순환", ct.loop_mode == 0 and not sync.loop)
+key(Qt.Key_M)
+check("M 음소거", sync.muted)
+key(Qt.Key_M)
+# 타임코드/프레임 전환
+t0 = ct.lbl_cur.text()
+QTest.mouseClick(ct.lbl_cur, Qt.LeftButton)
+pump(150)
+check("타임코드↔프레임 전환", ct.frame_mode and ct.lbl_cur.text() != t0, f"{t0}->{ct.lbl_cur.text()}")
+QTest.mouseClick(ct.lbl_cur, Qt.LeftButton)
+# A-B
+key(Qt.Key_Home); pump(300)
+sync.seek_time(1.0); pump(300)
+key(Qt.Key_I)
+sync.seek_time(2.0); pump(300)
+key(Qt.Key_O)
+check("I/O A-B 설정", sync.ab[0] is not None and sync.ab[1] is not None and sync.ab[1] > sync.ab[0], str(sync.ab))
+shot("02_ab")
+key(Qt.Key_P)
+check("P A-B 해제", sync.ab == (None, None))
+# 역재생
+sync.seek_time(2.0); pump(300)
+key(Qt.Key_J)
+t1 = sync.time
+check("J 역재생 방향", sync.playing and sync.direction == -1)
+pump(700)
+check("역재생 시간 감소", sync.time < t1 - 0.05, f"{t1:.2f}->{sync.time:.2f}")
+key(Qt.Key_K)
+check("K 정지", not sync.playing)
+key(Qt.Key_L)
+check("L 정방향 재생", sync.playing and sync.direction == 1)
+key(Qt.Key_K)
+
+# 레이아웃 7종 (버튼)
+win.open_paths([str(B)], 1)
+check("슬롯2 열기", ready([0, 1]))
+sync.seek_time(0.5); pump(300)
+for name in ("single", "side", "stack", "quad", "wipe", "diff", "overlay"):
+    click(ct.layout_btns[name])
+    check(f"레이아웃 {name}", cv.layout == name)
+    shot(f"03_layout_{name}")
+click(ct.layout_btns["side"])
+key(Qt.Key_W); check("W 와이프", cv.layout == "wipe")
+key(Qt.Key_D); check("D 차이", cv.layout == "diff")
+key(Qt.Key_G); check("G 2x2", cv.layout == "quad")
+key(Qt.Key_S); check("S 좌우", cv.layout == "side")
+
+# 슬롯 선택·오프셋
+r = [rc for a, b, rc in cv.cell_rects() if a == 1][0]
+QTest.mouseClick(cv, Qt.LeftButton, Qt.NoModifier, r.center().toPoint())
+pump(100)
+check("클릭으로 슬롯2 선택", cv.active_slot == 1 and sync.audio_slot == 1)
+key(Qt.Key_Period); key(Qt.Key_Period)
+check(". 오프셋 +2", sync.offsets[1] == 2, str(sync.offsets))
+key(Qt.Key_Comma)
+check(", 오프셋 -1", sync.offsets[1] == 1)
+shot("04_slot_select_offset")
+r0 = [rc for a, b, rc in cv.cell_rects() if a == 0][0]
+QTest.mouseClick(cv, Qt.LeftButton, Qt.NoModifier, r0.center().toPoint())
+check("슬롯1 선택", cv.active_slot == 0)
+# 슬롯 비우기/바꾸기
+win.clear_slot(1)
+check("슬롯 비우기", cv.player(1) is None)
+win.open_paths([str(B)], 1)
+check("슬롯 바꾸기(다시 채움)", ready([1]))
+
+# 확대·채널·색
+key(Qt.Key_1)
+check("1 → 100%", abs(cv.zoom_percent - 100) < 1)
+key(Qt.Key_F)
+key(Qt.Key_C)
+check("C 채널 순환", cv.channel == "r")
+click(ct.b_color)
+pump(200)
+check("색 팝업 표시", ct.color_popup.isVisible())
+ct.color_popup.exp.setValue(15)
+ct.color_popup.gam.setValue(150)
+check("노출·감마 슬라이더", abs(cv.exposure - 1.5) < 1e-6 and abs(cv.gamma - 1.5) < 1e-6)
+ct.color_popup.grab().save(str(OUT / f"05_color_popup_{win.width()}.png"))
+click(ct.color_popup.btn_reset)
+check("색 초기화", cv.exposure == 0 and cv.gamma == 1 and cv.channel == "rgb")
+ct.color_popup.hide()
+pump(100)
+
+# 스크린샷 / 항상 위 / 전체 화면
+sd = Path(CFG) / "shots"
+win.cfg.setValue("screenshot_dir", str(sd))
+key(Qt.Key_S, Qt.ControlModifier)
+pngs = list(sd.glob("*.png"))
+check("Ctrl+S 스크린샷 파일", len(pngs) == 1 and pngs[0].stat().st_size > 1000, str(pngs))
+n0 = cv.frames_painted
+win.set_always_on_top(True)
+pump(400)
+check("항상 위", win.always_on_top)
+cv.update(); pump(300)
+check("항상 위 후 렌더 계속", cv.frames_painted > n0)
+win.set_always_on_top(False)
+key(Qt.Key_Return)
+check("Enter 전체 화면", wait(lambda: win.isFullScreen(), 4))
+pump(1200)
+shot("06_fullscreen")
+key(Qt.Key_Escape)
+check("Esc 전체 화면 해제", wait(lambda: not win.isFullScreen(), 4))
+pump(1000)
+
+# 파일 목록
+win.open_paths([str(MEDIA / "seq")])
+pump(300)
+labels = [win.panel.list.item(i).text() for i in range(win.panel.list.count())]
+check("목록에 시퀀스 한 줄", any("[" in t and "-" in t for t in labels), str(labels))
+win.panel.set_folder(MEDIA)
+idx = next(i for i, e in enumerate(win.panel.entries) if e.path.name == "b_640x480.mp4")
+cv.set_active_slot(0)
+it = win.panel.list.item(idx)
+win.panel.list.itemDoubleClicked.emit(it)
+check("목록 더블클릭 열기", wait(lambda: cv.player(0) and cv.player(0).title == "b_640x480.mp4"))
+key(Qt.Key_PageDown)
+check("PageDown 다음 파일", wait(lambda: cv.player(0) and cv.player(0).title != "b_640x480.mp4"), cv.player(0).title)
+key(Qt.Key_PageUp)
+check("PageUp 이전 파일", wait(lambda: cv.player(0) and cv.player(0).title == "b_640x480.mp4"))
+shot("07_panel")
+win.set_panel(False); pump(150)
+check("목록 접기", not win.panel.isVisible())
+win.set_panel(True)
+
+# 폴더 드롭 -> 시퀀스 인식
+win.clear_slot(1)
+md = QMimeData()
+md.setUrls([QUrl.fromLocalFile(str(MEDIA / "seq"))])
+ev = QDropEvent(QPointF(400, 300), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+win.dropEvent(ev)
+pump(300)
+from oneview.media import Sequence  # noqa: E402
+p0 = cv.player(0)
+check("폴더 드롭 → 시퀀스 슬롯", ready([0]) and isinstance(p0.source, Sequence), str(p0.source))
+check("시퀀스 프레임 수 30", p0.frame_count == 30, str(p0.frame_count))
+# 낱장 열기 정책
+win.set_policy("always")
+win.open_paths([str(MEDIA / "seq" / "seq_0005.png")], 0)
+check("낱장 열기 → 시퀀스(시작 프레임 5)", ready([0]) and wait(lambda: sync.frame == 4), str(sync.frame))
+win.set_policy("never")
+win.open_paths([str(MEDIA / "seq" / "seq_0005.png")], 0)
+check("정책 안 함 → 낱장", wait(lambda: not isinstance(cv.player(0).source, Sequence)))
+win.set_policy("always")
+win.open_paths([str(MEDIA / "seq" / "seq_0005.png")], 0)
+ready([0])
+# fps
+ct.spin_fps.setValue(12.0)
+ct.spin_fps.editingFinished.emit()
+check("시퀀스 fps 12", wait(lambda: abs(cv.player(0).fps - 12.0) < 1e-6 and cv.player(0).has_media))
+check("fps 상한 120", (ct.spin_fps.setValue(500), ct.spin_fps.value())[1] == 120)
+ct.spin_fps.setValue(24)
+ct.spin_fps.editingFinished.emit(); pump(300)
+shot("08_sequence")
+# 누락 프레임 표시
+import shutil  # noqa: E402
+gap = Path(CFG) / "gap"
+gap.mkdir()
+for f in (MEDIA / "seq").glob("*.png"):
+    if f.stem[-4:] not in ("0010", "0011", "0012", "0020"):
+        shutil.copy(f, gap / f.name)
+win.open_paths([str(gap / "seq_0001.png")], 0)
+ready([0]); pump(300)
+check("누락 프레임 표시(시간선)", win.controls.timeline.missing == [9, 10, 11, 19], str(win.controls.timeline.missing))
+shot("08b_missing")
+# 이미지: 재생 조작 흐림
+win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0)
+check("이미지 열기 → 재생 조작 흐림", wait(lambda: not ct.b_play.isEnabled()))
+shot("09_image")
+# 슬롯 드롭 대상: 두 파일 드롭 → 순서대로
+win.clear_slot(1)
+md = QMimeData()
+md.setUrls([QUrl.fromLocalFile(str(A)), QUrl.fromLocalFile(str(B))])
+win.dropEvent(QDropEvent(QPointF(400, 300), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier))
+check("여러 파일 드롭 순서대로", ready([0, 1]) and cv.player(0).title == "a_1280x720.mp4" and cv.player(1).title == "b_640x480.mp4")
+cv.set_layout("quad")
+win.open_paths([str(MEDIA / "still.exr")], 3)
+ready([3]); shot("10_quad")
+# 메뉴·도움말
+win.menuBar().actions()[3].menu().popup(win.mapToGlobal(win.menuBar().pos()))
+pump(100)
+from oneview.ui.dialogs import ShortcutsDialog  # noqa: E402
+dlg = ShortcutsDialog(win); dlg.show(); pump(200)
+dlg.grab().save(str(OUT / f"11_shortcuts_{win.width()}.png"))
+dlg.close()
+win.menuBar().actions()[3].menu().hide()
+# 설정 저장
+win.set_policy("ask")
+win.close()
+pump(100)
+check("설정 저장(ini)", (Path(CFG) / "oneview.ini").exists())
+print(f"\n{sum(results)}/{len(results)} 통과")
+sys.exit(0 if all(results) else 1)
