@@ -449,7 +449,7 @@ ready([0]); sync.pause(); pump(200)
 
 # 프리셋 「프레임 검토」
 KM.set_preset("frame")
-check("프리셋 전환", KM.preset == "frame" and "Left" in win.qact["step_back"].text(), win.qact["step_back"].text())
+check("프리셋 전환", KM.preset == "frame" and "←" in win.qact["step_back"].text(), win.qact["step_back"].text())
 f0 = sync.frame
 key(Qt.Key_Right); pump(100)
 check("프레임 검토: → 한 프레임 앞", wait(lambda: sync.frame == f0 + 1), f"{f0}->{sync.frame}")

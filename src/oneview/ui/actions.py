@@ -18,7 +18,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence
 
-from .i18n import tr
+from .i18n import has, tr
 
 ANY, STILL, MOTION = "any", "still", "motion"
 PRESETS = ("potplayer", "frame")
@@ -49,6 +49,11 @@ class Action:
     @property
     def desc(self) -> str:
         return tr(f"act.{self.id}.d")
+
+    @property
+    def list_name(self) -> str:
+        """단축키 목록·설정 창처럼 메뉴 문맥 없이 보이는 곳의 이름(앞말이 필요한 항목은 act.<id>.full)"""
+        return tr(f"act.{self.id}.full") if has(f"act.{self.id}.full") else self.name
 
 
 class Sep:
@@ -288,12 +293,29 @@ def event_key(e) -> int:
     return k
 
 
-def pretty(s: str) -> str:
-    """화면에 보이는 키 표기: Return -> Enter, 맥에서는 Ctrl -> Cmd, Alt -> Option"""
-    s = s.replace("Return", "Enter").replace("PgUp", "PageUp").replace("PgDown", "PageDown")
-    if sys.platform == "darwin":
-        s = s.replace("Ctrl+", "Cmd+").replace("Alt+", "Option+")
-    return s
+_ARROWS = {"Left": "←", "Right": "→", "Up": "↑", "Down": "↓"}
+_NAMES = {"Return": "Enter", "PgUp": "PageUp", "PgDown": "PageDown"}
+_MAC_MODS = {"Ctrl": "⌘", "Alt": "⌥", "Shift": "⇧", "Meta": "⌃"}
+
+
+def pretty(s: str, mac: bool | None = None) -> str:
+    """화면에 보이는 키 표기(풍선·메뉴·도움말·설정 창 공통, 여기 한 곳에서 변환).
+    방향키는 ← → ↑ ↓, Return 은 Enter. 맥은 ⌘ ⌥ ⇧ ⌃ 기호를 붙여 쓰고(⌘⇧C), 윈도우는 Ctrl+Shift+C 그대로."""
+    mac = sys.platform == "darwin" if mac is None else mac
+    mods = []
+    while True:
+        for m in ("Ctrl", "Alt", "Shift", "Meta"):
+            if s.startswith(m + "+") and len(s) > len(m) + 1:
+                mods.append(m)
+                s = s[len(m) + 1:]
+                break
+        else:
+            break
+    key = _ARROWS.get(s) or _NAMES.get(s, s)
+    if mac:
+        order = [m for m in ("Meta", "Alt", "Shift", "Ctrl") if m in mods]  # 맥 표준 순서 ⌃⌥⇧⌘
+        return "".join(_MAC_MODS[m] for m in order) + key
+    return "+".join(mods + [key])
 
 
 def conflicts_ctx(a: str, b: str) -> bool:

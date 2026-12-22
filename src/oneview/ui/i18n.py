@@ -40,6 +40,10 @@ def tr(key: str, /, **kw) -> str:
     return s.format(**kw) if kw else s
 
 
+def has(key: str) -> bool:
+    return key in STR
+
+
 def lang_name(code: str) -> str:
     return tr(f"lang.{code}")
 
@@ -82,6 +86,26 @@ STR: dict[str, tuple[str, str]] = {
     "act.policy_ask.d": ("시퀀스로 열지 그때마다 묻습니다.", "Ask each time whether to open as a sequence."),
     "act.policy_never": ("안 함", "Never"),
     "act.policy_never.d": ("항상 낱장 하나만 엽니다.", "Always open the single file only."),
+    "act.policy_always.full": ("시퀀스로 열기: 항상", "Open as Sequence: Always"),
+    "act.policy_ask.full": ("시퀀스로 열기: 묻기", "Open as Sequence: Ask"),
+    "act.policy_never.full": ("시퀀스로 열기: 안 함", "Open as Sequence: Never"),
+    "act.ch_rgb.full": ("채널: RGB", "Channel: RGB"),
+    "act.ch_r.full": ("채널: R", "Channel: R"),
+    "act.ch_g.full": ("채널: G", "Channel: G"),
+    "act.ch_b.full": ("채널: B", "Channel: B"),
+    "act.ch_a.full": ("채널: A (알파)", "Channel: A (Alpha)"),
+    "act.ch_luma.full": ("채널: 휘도", "Channel: Luma"),
+    "act.layout_single.full": ("레이아웃: 단일", "Layout: Single"),
+    "act.layout_side.full": ("레이아웃: 좌우", "Layout: Side by Side"),
+    "act.layout_stack.full": ("레이아웃: 상하", "Layout: Stacked"),
+    "act.layout_quad.full": ("레이아웃: 2x2", "Layout: 2x2"),
+    "act.layout_wipe.full": ("레이아웃: 와이프", "Layout: Wipe"),
+    "act.layout_diff.full": ("레이아웃: 차이", "Layout: Difference"),
+    "act.layout_overlay.full": ("레이아웃: 겹치기", "Layout: Overlay"),
+    "act.fmt_time_frame.full": ("시간 표시: 시간 + 프레임", "Time Display: Time + Frame"),
+    "act.fmt_time.full": ("시간 표시: 시간만", "Time Display: Time Only"),
+    "act.fmt_frame.full": ("시간 표시: 프레임만", "Time Display: Frame Only"),
+    "act.fmt_tc_frame.full": ("시간 표시: 타임코드 + 프레임", "Time Display: Timecode + Frame"),
     "act.screenshot": ("스크린샷 저장", "Save Screenshot"),
     "act.screenshot.d": ("지금 합성된 화면을 PNG 로 저장합니다.", "Save the current composited view as a PNG."),
     "act.screenshot_dir": ("스크린샷 폴더 지정…", "Set Screenshot Folder…"),

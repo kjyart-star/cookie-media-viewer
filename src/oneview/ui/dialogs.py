@@ -25,7 +25,7 @@ def shortcut_rows() -> list[tuple[str, str, str, str]]:
             else:
                 key = KM.key_text(a.id)
             if key:
-                rows.append((tr(f"menu.{g}"), key, a.name, a.desc))
+                rows.append((tr(f"menu.{g}"), key, a.list_name, a.desc))
     return rows
 
 

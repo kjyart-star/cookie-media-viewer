@@ -108,7 +108,7 @@ class KeySettingsDialog(QDialog):
         last = None
         for r, a in enumerate(self.rows):
             g = tr(f"menu.{a.group}") if a.group in AC.GROUPS else ""
-            cells = (g if g != last else "", a.name, KM.key_text(a.id), tr(f"ctx.{a.ctx}") if a.ctx != AC.ANY else "")
+            cells = (g if g != last else "", a.list_name, KM.key_text(a.id), tr(f"ctx.{a.ctx}") if a.ctx != AC.ANY else "")
             last = g
             for c, txt in enumerate(cells):
                 it = t.item(r, c)
@@ -116,7 +116,7 @@ class KeySettingsDialog(QDialog):
                 if new:
                     it = QTableWidgetItem()
                 it.setText(txt)
-                it.setToolTip(AC.plain_tip(a.name, a.desc, KM.key_text(a.id)))
+                it.setToolTip(AC.plain_tip(a.list_name, a.desc, KM.key_text(a.id)))
                 it.setForeground(QColor(theme.FG_DIM if c in (0, 3) else (theme.ACCENT if c == 2 else theme.FG)))
                 if not KM.is_default(a.id) and c == 2:
                     f = it.font()
@@ -160,7 +160,7 @@ class KeySettingsDialog(QDialog):
         cur = KM.keys(aid)
         if key:
             others = KM.conflicts(aid, key)
-            if others and not self._confirm_replace(key, ", ".join(AC.BY_ID[o].name for o in others)):
+            if others and not self._confirm_replace(key, ", ".join(AC.BY_ID[o].list_name for o in others)):
                 return False
             for o in others:
                 KM.set_keys(o, [k for k in KM.keys(o) if k != key])
