@@ -55,7 +55,7 @@ def cache_dir() -> Path:
         base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     else:
         base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    return base / "oneview"
+    return base / "CookieMediaViewer"
 
 
 def cache_key(path, suffix: str) -> str:

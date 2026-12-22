@@ -75,7 +75,7 @@
 
 `main_window.MainWindow`: `open_paths(paths, first_slot=None)`(파일·폴더, 폴더는 안의 시퀀스를 목록으로), `save_screenshot(path=None)`, `set_always_on_top(on)`(QWindow 플래그, GL 유지), `set_policy('always'|'ask'|'never')`(낱장→시퀀스), `step_entry(±1)`, `clear_slot(i)`, `replace_slot(i)`.
 부품: `controls.ControlBar`(타임라인·버튼·`ColorPopup`), `timeline.Timeline`, `overlay.SlotOverlay`(슬롯 라벨·선택 테두리, 캡처에 안 들어감), `filepanel.FilePanel`, `entries.list_entries(folder)`(시퀀스 한 줄 묶기), `settings.make_settings()`(환경변수 `ONEVIEW_SETTINGS_DIR` 로 ini 위치 변경).
-`__main__.OneViewApp.fileOpened(str)`: macOS 파일 열기 이벤트.
+`__main__.CookieApp.fileOpened(str)`: macOS 파일 열기 이벤트.
 
 ## 동작 표·문구 표 (`ui/actions.py`, `ui/i18n.py`)
 

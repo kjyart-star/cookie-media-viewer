@@ -115,7 +115,7 @@ STR: dict[str, tuple[str, str]] = {
     "act.keysettings": ("단축키 설정…", "Keyboard Shortcuts…"),
     "act.keysettings.d": ("프리셋을 고르고 동작별 단축키를 바꿉니다.", "Pick a preset and change the shortcut of each action."),
     "act.quit": ("종료", "Quit"),
-    "act.quit.d": ("OneView 를 끝냅니다.", "Quit OneView."),
+    "act.quit.d": ("쿠키미디어 뷰어를 끝냅니다.", "Quit Cookie Media Viewer."),
 
     # ---- 재생 ----
     "act.play_pause": ("재생 / 정지", "Play / Pause"),
@@ -288,7 +288,7 @@ STR: dict[str, tuple[str, str]] = {
     # ---- 도움말 ----
     "act.shortcut_list": ("단축키 목록", "Shortcut List"),
     "act.shortcut_list.d": ("지금 설정의 단축키를 한눈에 봅니다.", "See all shortcuts of the current setup at a glance."),
-    "act.about": ("OneView 정보", "About OneView"),
+    "act.about": ("쿠키미디어 뷰어 정보", "About Cookie Media Viewer"),
     "act.about.d": ("프로그램 정보를 봅니다.", "Show program information."),
 
     # ---- 풍선·도움말 전용 ----
@@ -324,7 +324,8 @@ STR: dict[str, tuple[str, str]] = {
 
     # ---- 상태 메시지·대화상자 ----
     "say.volume": ("음량 {v}%", "Volume {v}%"),
-    "about.text": ("OneView 0.1\n영상·이미지·시퀀스 통합 비교 뷰어", "OneView 0.1\nVideo, image and sequence compare viewer"),
+    "app.name": ("쿠키미디어 뷰어", "Cookie Media Viewer"),
+    "about.text": ("쿠키미디어 뷰어 {ver}\n영상·이미지·시퀀스 통합 비교 뷰어", "Cookie Media Viewer {ver}\nVideo, image and sequence compare viewer"),
     "help.title": ("단축키", "Shortcuts"),
     "help.col.key": ("키", "Key"),
     "help.col.action": ("동작", "Action"),

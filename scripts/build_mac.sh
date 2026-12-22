@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# OneView 맥(arm64) 빌드: PyInstaller .app -> libmpv·의존 dylib 묶기 -> ad-hoc 서명 -> .dmg
+# 쿠키미디어 뷰어 맥(arm64) 빌드: PyInstaller .app -> libmpv·의존 dylib 묶기 -> ad-hoc 서명 -> .dmg + SHA256SUMS.txt
 # 사용: scripts/build_mac.sh   (저장소 어디서든) / 필요: uv, brew install mpv dylibbundler
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
 ARCH=$(uname -m); [ "$ARCH" = "arm64" ] || { echo "arm64 맥에서만 빌드합니다 ($ARCH)"; exit 1; }
-APP=dist/OneView.app
-DMG=dist/OneView-$VERSION-arm64.dmg
+APP="dist/쿠키미디어 뷰어.app"
+DMG=dist/CookieMediaViewer-$VERSION-arm64.dmg
 command -v dylibbundler >/dev/null || { echo "brew install dylibbundler"; exit 1; }
 LIBMPV=$(brew --prefix mpv)/lib/libmpv.2.dylib
 [ -f "$LIBMPV" ] || { echo "brew install mpv"; exit 1; }
 
-rm -rf build/pyi build/dmg dist/OneView dist/OneView.app dist/OneView-*-arm64.dmg
+rm -rf build/pyi build/dmg dist/CookieMediaViewer "$APP" dist/CookieMediaViewer-*-arm64.dmg dist/SHA256SUMS.txt
 echo "== 아이콘"
 uv run python packaging/make_icons.py mac build/icons
 echo "== PyInstaller"
 uv run --with pyinstaller pyinstaller --noconfirm --distpath dist --workpath build/pyi packaging/oneview.spec
-rm -rf dist/OneView   # COLLECT 중간 산출물(.app 안에 이미 들어 있음)
+rm -rf dist/CookieMediaViewer   # COLLECT 중간 산출물(.app 안에 이미 들어 있음)
 
 echo "== libmpv 묶기"
 FW=$APP/Contents/Frameworks
@@ -55,5 +55,7 @@ echo "== dmg"
 mkdir -p build/dmg
 cp -R "$APP" build/dmg/
 ln -s /Applications build/dmg/Applications
-hdiutil create -volname "OneView $VERSION" -srcfolder build/dmg -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -volname "쿠키미디어 뷰어 $VERSION" -srcfolder build/dmg -ov -format UDZO "$DMG" >/dev/null
+( cd dist && shasum -a 256 "$(basename "$DMG")" > SHA256SUMS.txt )   # 업데이트 확인이 이 해시로 내려받은 파일을 검증한다
 echo "완료: $DMG ($(du -h "$DMG" | cut -f1)), $APP ($(du -sh "$APP" | cut -f1))"
+cat dist/SHA256SUMS.txt

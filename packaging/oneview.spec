@@ -10,7 +10,7 @@ from oneview.media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT  # noqa: E402
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 ICONS = ROOT / "build" / "icons"
 IS_MAC = sys.platform == "darwin"
-ICON = ICONS / ("OneView.icns" if IS_MAC else "OneView.ico")
+ICON = ICONS / ("CookieMediaViewer.icns" if IS_MAC else "CookieMediaViewer.ico")
 
 # 쓰지 않는 Qt 모듈(용량 절감)
 EXCLUDES = [
@@ -32,7 +32,8 @@ a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT / "src")],
     binaries=BINARIES,
-    hiddenimports=["PySide6.QtSvg", "PySide6.QtOpenGLWidgets", "OpenGL.platform.darwin", "OpenGL.platform.win32"],
+    hiddenimports=["PySide6.QtSvg", "PySide6.QtOpenGLWidgets", "OpenGL.platform.darwin", "OpenGL.platform.win32",
+                   "oneview.qa", "oneview.updater", "oneview.migrate"],
     runtime_hooks=[str(ROOT / "packaging" / "rthook_libmpv.py")],
     excludes=EXCLUDES,
 )
@@ -40,30 +41,30 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
-    name="OneView",
+    name="CookieMediaViewer",
     console=False,
     icon=str(ICON) if ICON.exists() else None,
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="OneView")
+coll = COLLECT(exe, a.binaries, a.datas, name="CookieMediaViewer")
 
 if IS_MAC:
     _types = []
     for label, exts, role in (("영상", VIDEO_EXT, "Viewer"), ("이미지", IMAGE_EXT, "Viewer"), ("오디오", AUDIO_EXT, "Viewer")):
         _types.append({
-            "CFBundleTypeName": f"OneView {label}",
+            "CFBundleTypeName": f"쿠키미디어 뷰어 {label}",
             "CFBundleTypeRole": role,
             "LSHandlerRank": "Alternate",
             "CFBundleTypeExtensions": sorted(exts),
         })
     app = BUNDLE(
         coll,
-        name="OneView.app",
+        name="쿠키미디어 뷰어.app",
         icon=str(ICON) if ICON.exists() else None,
-        bundle_identifier="com.appleseed.oneview",
+        bundle_identifier="com.appleseed.cookiemediaviewer",
         version=VERSION,
         info_plist={
-            "CFBundleName": "OneView",
-            "CFBundleDisplayName": "OneView",
+            "CFBundleName": "쿠키미디어 뷰어",
+            "CFBundleDisplayName": "쿠키미디어 뷰어",
             "CFBundleShortVersionString": VERSION,
             "CFBundleVersion": VERSION,
             "LSMinimumSystemVersion": "12.0",

@@ -16,7 +16,7 @@ import mpv  # noqa: E402
 
 DEFAULT_FPS = 24.0
 BACKWARD_BUDGET = 40 * 1024 * 1024  # 역재생 한 구간이 메모리에 올릴 최대 바이트(demuxer-max-bytes 150MiB 안쪽)
-CACHE_DIR = Path(tempfile.gettempdir()) / "oneview-cache"
+CACHE_DIR = Path(tempfile.gettempdir()) / "cookiemediaviewer-cache"
 
 
 class Player:

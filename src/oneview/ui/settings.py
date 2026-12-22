@@ -5,12 +5,14 @@ import os
 
 from PySide6.QtCore import QSettings
 
+from .. import APP_ID
+
 
 def make_settings() -> QSettings:
     d = os.environ.get("ONEVIEW_SETTINGS_DIR")
     if d:
         return QSettings(os.path.join(d, "oneview.ini"), QSettings.IniFormat)
-    return QSettings("OneView", "OneView")
+    return QSettings(APP_ID, APP_ID)
 
 
 def as_bool(v, default=False) -> bool:

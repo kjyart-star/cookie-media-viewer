@@ -126,7 +126,7 @@ def run(ctx: dict):
     check("보드: B → 썸네일 브라우저", win.mode == "browser")
     win.show_board()
     pump(100)
-    check("보드: 창 제목 = 보드 이름", win.windowTitle() == f"{tr('board.untitled')} — OneView", win.windowTitle())
+    check("보드: 창 제목 = 보드 이름", win.windowTitle() == f"{tr('board.untitled')} — {tr('app.name')}", win.windowTitle())
     check("보드: 처음엔 비어 있고 변경 없음", not b.items() and not b.dirty)
     shot("60_board_empty")
 

@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .. import media
+from .. import app_version, media
 from ..canvas import CHANNEL_NAMES, LAYOUTS, MAX_SLOTS, Canvas
 from ..media import Sequence, classify, detect_sequence, disp
 from ..sync import SyncController
@@ -51,7 +51,7 @@ def _media_filter() -> str:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("OneView")
+        self.setWindowTitle(tr("app.name"))
         self.setAcceptDrops(True)
         self.setStyleSheet(theme.QSS)
         self.cfg = make_settings()
@@ -942,15 +942,15 @@ class MainWindow(QMainWindow):
 
     def _update_title(self):
         if self.mode == "board":
-            self.setWindowTitle(f"{self.board.title()} — OneView")
+            self.setWindowTitle(f"{self.board.title()} — {tr('app.name')}")
             return
         if self.mode == "browser" and self.browser.folder is not None:
             f = self.browser.folder
-            self.setWindowTitle(f"{disp(f.name or str(f))} — OneView")
+            self.setWindowTitle(f"{disp(f.name or str(f))} — {tr('app.name')}")
             return
         p = self.canvas.player(self.canvas.active_slot)
         name = (seq_label(p.source) if isinstance(p.source, Sequence) else p.title) if p and p.source else ""
-        self.setWindowTitle(f"{name} — OneView" if name else "OneView")
+        self.setWindowTitle(f"{name} — {tr('app.name')}" if name else tr("app.name"))
 
     def _ref(self):
         """시간·프레임 표시의 기준 플레이어(불러온 첫 슬롯)"""
@@ -1437,7 +1437,7 @@ class MainWindow(QMainWindow):
 
     # ---- 스크린샷 ----
     def screenshot_dir(self) -> Path:
-        d = self.cfg.value("screenshot_dir") or str(Path.home() / "Pictures" / "OneView")
+        d = self.cfg.value("screenshot_dir") or str(Path.home() / "Pictures" / "CookieMediaViewer")
         return Path(d)
 
     def choose_screenshot_dir(self):
@@ -1452,7 +1452,7 @@ class MainWindow(QMainWindow):
         if path is None:
             d = self.screenshot_dir()
             d.mkdir(parents=True, exist_ok=True)
-            path = d / f"oneview_{datetime.now():%Y%m%d_%H%M%S}.png"
+            path = d / f"cmv_{datetime.now():%Y%m%d_%H%M%S}.png"
         path = Path(path)
         if img.isNull() or not img.save(str(path), "PNG"):
             self.say(tr("say.shot_fail"))
@@ -1578,4 +1578,4 @@ class MainWindow(QMainWindow):
         self._ks.exec()
 
     def show_about(self):
-        QMessageBox.about(self, "OneView", tr("about.text"))
+        QMessageBox.about(self, tr("app.name"), tr("about.text", ver=app_version()))
