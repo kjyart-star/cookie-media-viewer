@@ -1163,6 +1163,7 @@ class Browser(QWidget):
         self.b_order.setToolTip(T("browser_order"))
         self._order_text()
         self.chk_names.setText(tr("br.names"))
+        self.chk_names.setMinimumWidth(self.chk_names.sizeHint().width() + 8)   # 한 줄 도구에서 옆 검색칸에 글자가 가려지지 않게
         self.chk_names.setToolTip(T("browser_names"))
         self.search.setPlaceholderText(tr("br.search"))
         self.search.setToolTip(T("browser_search"))
