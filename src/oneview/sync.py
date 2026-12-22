@@ -107,7 +107,7 @@ class SyncController(QObject):
         self._set_direction(1)
         if all(p.eof for _, p in ps):
             self.seek_time(0.0)
-        self._align(self.time)
+        self._align(self.time, soft=True)
         for _, p in ps:
             p.play()
         self._playing = True
@@ -121,7 +121,7 @@ class SyncController(QObject):
         if self.time <= 0.5 / self.fps:
             self.seek_time(max(0.0, self.duration - 1.0 / self.fps))
         self._set_direction(-1)
-        self._align(self.time)
+        self._align(self.time, soft=True)
         for _, p in ps:
             p.pause() if isinstance(p.source, Sequence) else p.play()
         self._rev_start(self.time)
@@ -198,9 +198,14 @@ class SyncController(QObject):
         self.set_speed(1.0)
         self.play() if direction > 0 else self.play_reverse()
 
-    def _align(self, t: float):
+    def _align(self, t: float, soft: bool = False):
+        """모든 슬롯을 t 에 맞춘다. soft 면 이미 반 프레임 안에 있는 슬롯은 건드리지 않는다
+        (정확 탐색은 libmpv 에서 200ms 이상 걸려서, 재생 시작마다 걸면 첫 0.2초를 잃는다)."""
         for i, p in self._players():
-            p.seek(self._target(i, p, t))
+            tgt = self._target(i, p, t)
+            if soft and abs(p.time_pos - tgt) <= 0.5 / p.fps:
+                continue
+            p.seek(tgt)
 
     def seek_time(self, t: float):
         self._align(max(0.0, t))
@@ -219,6 +224,32 @@ class SyncController(QObject):
         else:
             self.seek_time(self.time + delta / self.fps)
         self.changed.emit()
+
+    # ---- 타임라인 스크럽: 끄는 동안 키프레임(빠름), 놓으면 정확 탐색 ----
+    def scrub_begin(self):
+        """스크럽 시작. 재생 중이었으면 멈추고, scrub_end 에서 되돌린다."""
+        self._scrub_was_playing = self._playing
+        self._scrub_t = None
+        if self._playing:
+            self.pause()
+
+    def scrub_to(self, t: float):
+        """끄는 중 위치(초). 슬롯마다 키프레임으로 빠르게 이동(시퀀스·이미지는 어차피 프레임 단위)."""
+        t = max(0.0, t)
+        self._scrub_t = t
+        for i, p in self._players():
+            p.seek_fast(self._target(i, p, t))
+        self.changed.emit()
+
+    def scrub_end(self, t: float | None = None):
+        """놓았을 때 정확 탐색 한 번. t 없으면 마지막 scrub_to 위치. 끌기 전에 재생 중이었으면 다시 재생."""
+        t = self._scrub_t if t is None else t
+        if t is not None:
+            self.seek_time(t)
+        self._scrub_t = None
+        if getattr(self, "_scrub_was_playing", False):
+            self._scrub_was_playing = False
+            self.play()
 
     def seek_relative(self, seconds: float):
         self.seek_time(self.time + seconds)

@@ -20,6 +20,9 @@ from .player import DEFAULT_FPS, Player  # noqa: E402
 MAX_SLOTS = 4
 GL_RGBA16F = 0x881A
 GL_HALF_FLOAT = 0x140B
+GL_RGBA8 = 0x8058
+# FBO 해상도 단계(원본 대비). 화면에 보이는 크기를 덮는 가장 작은 단계를 쓰고, 100% 이상이면 원본(GL 한계 안)
+FBO_LEVELS = (0.125, 0.25, 0.5, 1.0)
 MAX_ZOOM_SCALE = 64.0  # 6400%
 MIN_ZOOM = 0.05
 NEAREST_FROM = 4.0  # 400% 이상은 최근접
@@ -133,8 +136,11 @@ class _Slot:
         self.player = player
         self.fbo = 0
         self.tex = 0
-        self.w = 0
+        self.w = 0   # FBO 크기(화면용·GL 한계 안)
         self.h = 0
+        self.ow = 0  # 원본 표시 해상도
+        self.oh = 0
+        self.fmt = 0  # FBO 내부 포맷(GL_RGBA16F / GL_RGBA8)
         self.dirty = True
         self.filter_nearest: bool | None = None
 
@@ -169,6 +175,7 @@ class Canvas(QOpenGLWidget):
         self._drag = None  # ("pan", slot, rect) | ("wipe",)
         self._last = QPointF()
         self._ready = False
+        self.gl_limit = 16384  # min(GL_MAX_TEXTURE_SIZE, GL_MAX_RENDERBUFFER_SIZE) — initializeGL 에서 읽는다
         self.frames_painted = 0
         self._prog = 0
         self._vao = 0
@@ -185,6 +192,10 @@ class Canvas(QOpenGLWidget):
         locale.setlocale(locale.LC_NUMERIC, "C")
         self._prog = self._link(VERT, FRAG)
         self._vao = GL.glGenVertexArrays(1)
+        try:
+            self.gl_limit = int(min(GL.glGetIntegerv(GL.GL_MAX_TEXTURE_SIZE), GL.glGetIntegerv(GL.GL_MAX_RENDERBUFFER_SIZE)))
+        except Exception:  # noqa: BLE001
+            pass
         self._loc = {}
         self._ready = True
         for args in self._pending_loads:
@@ -278,34 +289,81 @@ class Canvas(QOpenGLWidget):
                 self._slots[i] = None
         self.doneCurrent()
 
-    def _alloc(self, s: _Slot, w: int, h: int):
+    def _alloc(self, s: _Slot, w: int, h: int, fmt: int):
         if not s.fbo:
             s.fbo = int(GL.glGenFramebuffers(1))
             s.tex = int(GL.glGenTextures(1))
         GL.glBindTexture(GL.GL_TEXTURE_2D, s.tex)
-        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL.GL_RGBA, GL_HALF_FLOAT, None)
+        if fmt == GL_RGBA16F:
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL.GL_RGBA, GL_HALF_FLOAT, None)
+        else:
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, None)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
         s.filter_nearest = None
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, s.fbo)
         GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0, GL.GL_TEXTURE_2D, s.tex, 0)
-        s.w, s.h = w, h
+        s.w, s.h, s.fmt = w, h, fmt
 
-    def _update_slot(self, s: _Slot):
+    def _want_scale(self, i: int, ow: int, oh: int) -> float:
+        """슬롯 i 가 화면에서 원본 대비 얼마나 크게 보이는지(보이는 칸 중 최대). 안 보이면 0."""
+        rw, rh = (oh, ow) if self._rot % 2 else (ow, oh)
+        best = 0.0
+        for a, b, rect in self._cells():
+            if i in (a, b):
+                best = max(best, min(rect[2] / rw, rect[3] / rh) * self._views[i].zoom)
+        return best
+
+    def _fbo_size(self, i: int, ow: int, oh: int) -> tuple[int, int]:
+        want = self._want_scale(i, ow, oh)
+        lvl = next((l for l in FBO_LEVELS if l >= want - 1e-6), 1.0)
+        w, h = max(1, round(ow * lvl)), max(1, round(oh * lvl))
+        k = min(1.0, self.gl_limit / max(w, h))  # GL 한계 안으로(종횡비 유지)
+        if k < 1.0:
+            w, h = max(1, int(w * k)), max(1, int(h * k))
+        return w, h
+
+    def _update_slot(self, i: int, s: _Slot):
         if s.player.take_update():
             s.dirty = True
         size = s.player.size
         if size == (0, 0):
             # 영상이 없는 소스(오디오)를 새로 열면 이전 그림이 남지 않게 한다
             if s.w and isinstance(s.player.source, Path) and classify(s.player.source) == "audio":
-                s.w = s.h = 0
+                s.w = s.h = s.ow = s.oh = 0
             return
-        if size != (s.w, s.h):
-            self._alloc(s, *size)
+        if max(size) > self.gl_limit and s.player.cap_size(self.gl_limit):
+            return  # 줄여 읽도록 필터를 걸었다. 다음 프레임부터 새 크기로
+        size = s.player.native_size
+        fmt = GL_RGBA16F if s.player.high_depth else GL_RGBA8
+        w, h = self._fbo_size(i, *size)
+        if (w, h, fmt) != (s.w, s.h, s.fmt):
+            self._alloc(s, w, h, fmt)
             s.dirty = True
+        s.ow, s.oh = size
         if s.dirty:
-            s.player.render(s.fbo, s.w, s.h, GL_RGBA16F)
+            s.player.render(s.fbo, s.w, s.h, s.fmt)
             s.dirty = False
+
+    # ---- 해상도 정보(상태줄용) ----
+    def source_size(self, i: int) -> tuple[int, int]:
+        """슬롯 i 의 원본 표시 해상도(회전 전). 없으면 (0, 0)"""
+        s = self._slots[i] if 0 <= i < MAX_SLOTS else None
+        return (s.ow, s.oh) if s else (0, 0)
+
+    def display_size(self, i: int) -> tuple[int, int]:
+        """슬롯 i 를 실제로 렌더하는 FBO 크기. 화면에 작게 보이거나 GL 한계(gl_limit)를 넘으면 원본보다 작다."""
+        s = self._slots[i] if 0 <= i < MAX_SLOTS else None
+        return (s.w, s.h) if s else (0, 0)
+
+    def is_reduced(self, i: int) -> bool:
+        """원본보다 작게 렌더 중인가. 100% 이상 확대하면 False(GL 한계에 걸린 경우만 계속 True)"""
+        return self.display_size(i) != self.source_size(i) and self.source_size(i) != (0, 0)
+
+    def is_limited(self, i: int) -> bool:
+        """원본이 GL 한계(gl_limit)를 넘어 100% 에서도 줄여 보이는가 — UI 가 「축소 표시」를 알릴 때"""
+        ow, oh = self.source_size(i)
+        return max(ow, oh) > self.gl_limit
 
     # ================= 레이아웃 =================
     @property
@@ -414,7 +472,7 @@ class Canvas(QOpenGLWidget):
 
     # ================= 변환 =================
     def _osize(self, s: _Slot) -> tuple[float, float]:
-        return (s.h, s.w) if self._rot % 2 else (s.w, s.h)
+        return (s.oh, s.ow) if self._rot % 2 else (s.ow, s.oh)
 
     def _fit(self, s: _Slot, rect) -> float:
         ow, oh = self._osize(s)
@@ -649,7 +707,8 @@ class Canvas(QOpenGLWidget):
         if self._flip_v:
             dy = 1 - dy
         u, w = {0: (dx, dy), 1: (dy, 1 - dx), 2: (1 - dx, 1 - dy), 3: (1 - dy, dx)}[self._rot]
-        ix, iy = min(s.w - 1, int(u * s.w)), min(s.h - 1, int(w * s.h))
+        ox, oy = min(s.ow - 1, int(u * s.ow)), min(s.oh - 1, int(w * s.oh))  # 원본 좌표
+        ix, iy = min(s.w - 1, int(u * s.w)), min(s.h - 1, int(w * s.h))      # FBO 좌표(축소 중이면 다름)
         self.makeCurrent()
         try:
             GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, s.fbo)
@@ -657,16 +716,16 @@ class Canvas(QOpenGLWidget):
         finally:
             self.doneCurrent()
         rgba = tuple(float(x) for x in px.reshape(-1)[:4])
-        return {"slot": slot, "x": ix, "y": iy, "size": (s.w, s.h), "rgba": rgba}
+        return {"slot": slot, "x": ox, "y": oy, "size": (s.ow, s.oh), "rgba": rgba}
 
     # ================= 그리기 =================
     def paintGL(self):
         self.frames_painted += 1
         dpr = self._dpr()
         W, H = max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr))
-        for s in self._slots:
+        for i, s in enumerate(self._slots):
             if s:
-                self._update_slot(s)
+                self._update_slot(i, s)
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.defaultFramebufferObject())
         GL.glViewport(0, 0, W, H)
         for cap in (GL.GL_DEPTH_TEST, GL.GL_BLEND, GL.GL_SCISSOR_TEST, GL.GL_CULL_FACE):

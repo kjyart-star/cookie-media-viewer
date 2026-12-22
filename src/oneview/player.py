@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import locale
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -14,6 +15,7 @@ locale.setlocale(locale.LC_NUMERIC, "C")  # mpv 요구. Qt 초기화 뒤에도 c
 import mpv  # noqa: E402
 
 DEFAULT_FPS = 24.0
+BACKWARD_BUDGET = 40 * 1024 * 1024  # 역재생 한 구간이 메모리에 올릴 최대 바이트(demuxer-max-bytes 150MiB 안쪽)
 CACHE_DIR = Path(tempfile.gettempdir()) / "oneview-cache"
 
 
@@ -30,6 +32,11 @@ class Player:
         if headless:  # 창·GL 없이 속성만 읽는 점검용(scripts/pathcheck.py)
             opts["vo"] = "null"
             opts["ao"] = "null"
+        if os.environ.get("ONEVIEW_HWDEC"):  # 측정·진단용 덮어쓰기(예: no, videotoolbox-copy)
+            opts["hwdec"] = os.environ["ONEVIEW_HWDEC"]
+        for kv in filter(None, os.environ.get("ONEVIEW_MPVOPTS", "").split(",")):  # 측정용: "k=v,k=v"
+            k, v = kv.split("=", 1)
+            opts[k.replace("-", "_")] = v
         if os.environ.get("ONEVIEW_NOAUDIO"):
             opts["ao"] = "null"
         self.m = mpv.MPV(**opts)
@@ -41,7 +48,16 @@ class Player:
         self._seq_fps = DEFAULT_FPS
         self._seq_len = 0
         self._fallback_src: Path | None = None  # mpv 가 열다 실패하면 폴백 디코드할 원본
+        self._native: tuple[int, int] | None = None  # GL 한계를 넘어 줄여서 읽는 중일 때 원본 해상도
+        self._force = False
         self.m.event_callback("end-file")(self._on_end_file)
+        self.m.event_callback("playback-restart")(self._on_restart)
+
+    def _on_restart(self, _event):
+        """탐색이 끝났다. libmpv 는 가끔(느린 4K 시퀀스) 탐색 뒤 새 프레임을 알리는 콜백을 빼먹어 이전 그림이 남는다
+        -> 한 번 더 그리게 한다(그릴 새 프레임이 없으면 같은 그림을 다시 그릴 뿐)."""
+        self._force = True
+        self._signal()
 
     def _on_end_file(self, event):
         src, self._fallback_src = self._fallback_src, None
@@ -69,7 +85,9 @@ class Player:
             return False
         if self._pending:
             self._pending = False
-            return bool(self.ctx.update())
+            new = bool(self.ctx.update())
+            force, self._force = self._force, False
+            return new or force
         return False
 
     def render(self, fbo: int, w: int, h: int, internal_format: int):
@@ -86,6 +104,9 @@ class Player:
     def load(self, source, fps: float = DEFAULT_FPS):
         """파일 경로(str/Path) 또는 Sequence. 불러온 뒤 정지 상태."""
         self.m.pause = True
+        if self._native is not None:
+            self._native = None
+            self.m.vf = ""
         if isinstance(source, Sequence):
             self.source = source
             self._seq_fps = float(fps)
@@ -108,6 +129,23 @@ class Player:
                 self._fallback_src = target  # mpv 실패(end-file error) 시 폴백으로 재시도
             self.m.loadfile(str(target))
         self._pending = True
+
+    def cap_size(self, limit: int) -> bool:
+        """원본 한 변이 GL 텍스처 한계(limit)를 넘으면 mpv 가 올리기 전에 줄여 읽게 한다(안 그러면 검은/깨진 화면).
+        줄였으면 True. 원본 해상도는 native_size 로 계속 알 수 있다."""
+        w, h = self.size
+        if self._native is not None or max(w, h) <= limit:
+            return False
+        self._native = (w, h)
+        k = limit / max(w, h)
+        nw, nh = max(2, int(w * k) & ~1), max(2, int(h * k) & ~1)
+        self.m.vf = f"scale=w={nw}:h={nh}:flags=area"
+        return True
+
+    @property
+    def native_size(self) -> tuple[int, int]:
+        """원본 표시 해상도(한계 때문에 줄여 읽는 중이어도 원본 값)"""
+        return self._native or self.size
 
     def stop(self):
         self.m.command("stop")
@@ -137,6 +175,11 @@ class Player:
         if self.has_media:
             self.m.command_async("seek", max(0.0, float(seconds)), "absolute+exact")
 
+    def seek_fast(self, seconds: float):
+        """키프레임 탐색(부정확하지만 빠름) — 타임라인을 끄는 동안 쓴다."""
+        if self.has_media:
+            self.m.command_async("seek", max(0.0, float(seconds)), "absolute+keyframes")
+
     def seek_frame(self, n: int):
         # mpv 의 정확 탐색은 프레임 사이 시각이면 다음 프레임을 보여 준다 -> n 프레임 직전으로 겨냥
         n = max(0, int(n))
@@ -162,9 +205,24 @@ class Player:
         if isinstance(self.source, Sequence):
             return
         try:
+            if d < 0:
+                self._tune_backward()
             self.m.play_direction = "backward" if d < 0 else "forward"
         except Exception:
             pass
+
+    def _tune_backward(self):
+        """역재생은 mpv 가 demuxer-backward-playback-step(기본 60초) 만큼을 한꺼번에 메모리에 올린다.
+        ProRes 처럼 비트레이트가 높으면 그 양이 demuxer-max-bytes(150MiB)를 넘어 역재생이 멈춘다
+        -> 구간 길이를 초당 바이트에 맞춰 줄인다(최소 1초)."""
+        try:
+            size, dur = float(self.m.file_size or 0), self.duration
+        except Exception:
+            return
+        if size <= 0 or dur <= 0:
+            return
+        step = max(1.0, min(60.0, BACKWARD_BUDGET / (size / dur)))
+        self.m["demuxer-backward-playback-step"] = step
 
     # ---- 오디오·자막 트랙 ----
     def tracks(self, kind: str) -> list[dict]:
@@ -198,6 +256,15 @@ class Player:
         except Exception:
             return (0, 0)
         return (int(w), int(h)) if w and h else (0, 0)
+
+    @property
+    def high_depth(self) -> bool:
+        """원본이 8bit 를 넘는가(10/12/16bit·float). 아니면 8bit FBO 로 충분하다."""
+        try:
+            fmt = (self.m.video_params or {}).get("pixelformat") or ""
+        except Exception:
+            return True
+        return bool(re.search(r"p1[0-6]|f16|f32|48|64|gray1[0-6]|p010", str(fmt)))
 
     @property
     def fps(self) -> float:

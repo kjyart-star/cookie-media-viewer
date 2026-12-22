@@ -263,18 +263,18 @@ check("노출 +1.5 밝아짐", ex.mean() > base.mean() + 5, f"{base.mean():.1f} 
 
 # ---------- 6. 큰 JPG, EXR ----------
 cv.load(0, MEDIA / "big_6000x4000.jpg")
-ok = wait(lambda: cv._slots[0].w == 6000 and cv._slots[0].h == 4000, 15)
+ok = wait(lambda: cv.source_size(0) == (6000, 4000), 15)
 pump(800)
 cv.fit()
 pump(300)
 img = grab("big_jpg")
-check("큰 JPG 6000x4000", ok and nonblack(img)[0] > 20, f"size={(cv._slots[0].w, cv._slots[0].h)}")
+check("큰 JPG 6000x4000", ok and nonblack(img)[0] > 20, f"size={cv.source_size(0)}")
 cv.load(0, MEDIA / "still.exr")
-ok = wait(lambda: (cv._slots[0].w, cv._slots[0].h) == (400, 300), 15)
+ok = wait(lambda: cv.source_size(0) == (400, 300), 15)
 pump(800)
 cv.fit()
 img = grab("exr")
-check("EXR 1장", ok and nonblack(img)[0] > 20, f"size={(cv._slots[0].w, cv._slots[0].h)}")
+check("EXR 1장", ok and nonblack(img)[0] > 20, f"size={cv.source_size(0)}")
 
 # ---------- 7. 4슬롯 동시 재생 ----------
 srcs = [VA, VB, VA, VB]
@@ -329,7 +329,7 @@ cv.load(0, AR_A)
 cv.load(1, AR_B)
 cv.clear(2)
 cv.clear(3)
-wait(lambda: (cv._slots[0].w, cv._slots[0].h) == (2688, 1520) and (cv._slots[1].w, cv._slots[1].h) == (3840, 329), 10)
+wait(lambda: cv.source_size(0) == (2688, 1520) and cv.source_size(1) == (3840, 329), 10)
 pump(800)
 RATIO = {0: 2688 / 1520, 1: 3840 / 329}
 cv.set_rotation(0)
@@ -409,6 +409,117 @@ check("100%는 선택 슬롯 기준", abs(cv.zoom_percent - 100) < 0.5 and abs(c
       f"{cv.zoom_percent:.1f}%")
 cv.set_active_slot(0)
 cv.fit()
+
+# ---------- 12. 4K 초과: 8K·16K·파노라마 이미지, 4K 영상, GL 한계, FBO 축소 ----------
+import subprocess  # noqa: E402
+
+cv.set_layout("single")
+cv.clear(1)
+rng = np.random.default_rng(7)
+
+
+def big_png(name, w_, h_):
+    path = OUT / name
+    gx = np.linspace(0, 255, w_, dtype=np.uint8)[None, :].repeat(h_, 0)
+    gy = np.linspace(0, 255, h_, dtype=np.uint8)[:, None].repeat(w_, 1)
+    noise = rng.integers(0, 256, (h_, w_), dtype=np.uint8)
+    arr = np.stack([gx, gy, noise], -1)
+    Image.fromarray(arr).save(path)
+    return path, arr
+
+
+P8, A8 = big_png("big_8k.png", 7680, 4320)
+cv.load(0, P8)
+ok = wait(lambda: cv.source_size(0) == (7680, 4320), 30)
+pump(1200)
+cv.fit()
+pump(500)
+img = grab("big_8k_fit")
+w_, h_ = cv.display_size(0)
+check("8K 이미지 열림·비검정", ok and nonblack(img)[0] > 20, f"source={cv.source_size(0)}")
+check("8K 맞춤 보기: FBO 축소(메모리 절약)", cv.is_reduced(0) and w_ * h_ < 7680 * 4320 / 3 and abs(w_ / h_ - 7680 / 4320) < 0.01,
+      f"display={(w_, h_)}")
+check("GL 한계 읽음", cv.gl_limit >= 4096, f"limit={cv.gl_limit}")
+cv.actual_size()
+pump(800)
+check("8K 100%: 원본 해상도로 올림", cv.display_size(0) == cv.source_size(0) or cv.is_limited(0), f"display={cv.display_size(0)}")
+bad = 0
+cw, ch = cv.width(), cv.height()
+for fx, fy in ((0.5, 0.5), (0.3, 0.4), (0.7, 0.6), (0.45, 0.55)):
+    pos = QPointF(cw * fx, ch * fy)
+    r = cv.pixel_at(pos)
+    if not r:
+        bad += 1
+        continue
+    exp = A8[r["y"], r["x"]].astype(float)
+    got = np.array(r["rgba"][:3]) * 255
+    if np.abs(exp - got).max() > 2.5:
+        bad += 1
+check("8K 100% 픽셀 값 = 원본 픽셀", bad == 0, f"불일치 {bad}/4")
+cv.set_zoom_percent(400)
+pump(800)
+bad = 0
+for fx, fy in ((0.5, 0.5), (0.4, 0.45), (0.6, 0.55)):
+    r = cv.pixel_at(QPointF(cw * fx, ch * fy))
+    if not r:
+        bad += 1
+        continue
+    exp = A8[r["y"], r["x"]].astype(float)
+    got = np.array(r["rgba"][:3]) * 255
+    if np.abs(exp - got).max() > 2.5:
+        bad += 1
+check("8K 400% 픽셀 값 = 원본 픽셀", bad == 0 and cv.display_size(0) == cv.source_size(0), f"불일치 {bad}/3")
+cv.fit()
+pump(300)
+
+P16, _ = big_png("big_16k.png", 15360, 8640)
+cv.load(0, P16)
+ok = wait(lambda: cv.source_size(0) == (15360, 8640), 60)
+pump(1500)
+cv.fit()
+pump(500)
+img = grab("big_16k_fit")
+check("16K 이미지 열림·비검정", ok and nonblack(img)[0] > 20, f"source={cv.source_size(0)} display={cv.display_size(0)}")
+cv.actual_size()
+pump(1500)
+dw, dh = cv.display_size(0)
+img = grab("big_16k_100")
+check("16K 100%: GL 한계 안으로 줄여 렌더(종횡비 유지·검은 화면 아님)",
+      max(dw, dh) <= cv.gl_limit and abs(dw / dh - 15360 / 8640) < 0.01 and nonblack(img)[0] > 20,
+      f"display={(dw, dh)} limit={cv.gl_limit} limited={cv.is_limited(0)}")
+cv.fit()
+
+PP, _ = big_png("pano_30000x2000.png", 30000, 2000)
+cv.load(0, PP)
+ok = wait(lambda: cv.source_size(0) == (30000, 2000) and max(cv.player(0).size) <= cv.gl_limit, 60)
+pump(2500)
+cv.fit()
+pump(500)
+img = grab("pano")
+dw, dh = cv.display_size(0)
+check("파노라마 30000x2000 열림·한계 안", ok and max(dw, dh) <= cv.gl_limit and nonblack(img)[0] > 20, f"display={(dw, dh)}")
+
+V4K = OUT / "v4k.mp4"
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=3840x2160:rate=24:duration=3",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(V4K)], check=True)
+cv.load(0, V4K)
+ok = wait(lambda: cv.source_size(0) == (3840, 2160), 20)
+pump(600)
+sync.pause()
+sync.seek_time(1.0)
+pump(600)
+f1 = cv.player(0).frame
+sync.step(1)
+pump(300)
+f2 = cv.player(0).frame
+sync.play()
+pump(1000)
+t_play = sync.time
+sync.pause()
+check("4K 영상: 열기·탐색·프레임 이동·재생", ok and f1 == 24 and f2 == 25 and t_play > 1.5, f"frames={f1},{f2} t={t_play:.2f} hwdec={cv.player(0).m.hwdec_current}")
+img = grab("v4k")
+check("4K 영상 비검정", nonblack(img)[0] > 20)
+cv.clear(0)
 
 win.close()
 pump(200)
