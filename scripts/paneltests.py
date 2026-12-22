@@ -49,7 +49,8 @@ def run(ctx: dict):
 
     def set_panel_width(w):
         total = win.splitter.width()
-        win.splitter.setSizes([w, max(100, total - w)])
+        sw = win.browser.sidebar.width() if win.browser.sidebar.isVisible() else 0
+        win.splitter.setSizes([sw, w, max(100, total - sw - w)])
         pump(300)
 
     old = win.size()
@@ -78,7 +79,7 @@ def run(ctx: dict):
     check("패널: 목록은 좁을 때 1열", res["list"][0][1] == 1, str(res["list"]))
     check("패널: 항목이 폭 밖으로 넘치지 않음(가로 스크롤 없음)", not view.horizontalScrollBar().isVisible())
     # 패널 폭 70% 제한
-    win.splitter.setSizes([4000, 100])
+    win.splitter.setSizes([win.browser.sidebar.width() if win.browser.sidebar.isVisible() else 0, 4000, 100])
     pump(300)
     check("패널: 끌어서 넓혀도 창의 70% 까지", P.width() <= int(win.width() * 0.7) + 2, f"{P.width()} / {win.width()}")
     set_panel_width(300)

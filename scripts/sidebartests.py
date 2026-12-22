@@ -162,15 +162,22 @@ def run(ctx: dict):
         check("즐겨찾기: 정리 후 사용자 즐겨찾기 없음", not rows("fav_user"))
 
         # ---- 접기·보이기·폭 ----
+        sp = win.splitter
+        check("사이드바: 메인 창 가로 스플리터의 맨 왼쪽(Browser 밖)", sp.widget(0) is sb and b.split is None and sb.parent() is sp)
+        QTest.keyClick(b.view, Qt.Key_Tab)
+        pump(200)
+        check("사이드바: Tab 으로 숨김(메뉴·단추 체크 동기)", not sb.isVisible() and not win.act_sidebar.isChecked() and not b.b_sidebar.isChecked())
         QTest.keyClick(b.view, Qt.Key_F7)
         pump(200)
-        check("사이드바: F7 로 숨김(메뉴·단추 체크 동기)", not sb.isVisible() and not win.act_sidebar.isChecked() and not b.b_sidebar.isChecked())
+        check("사이드바: F7 도 접기/펴기(Tab 과 같음)", sb.isVisible() and win.act_sidebar.isChecked() and b.b_sidebar.isChecked())
+        win.set_sidebar(False)
+        pump(100)
         win.set_sidebar(True)
         pump(300)
-        check("사이드바: 다시 보이면 이전 폭", sb.isVisible() and abs(b.split.sizes()[0] - b.sidebar_w) < 6 and win.act_sidebar.isChecked(),
-              f"{b.split.sizes()} {b.sidebar_w}")
-        b.split.setSizes([300, 900])
-        b._sidebar_moved(0, 1)
+        check("사이드바: 다시 보이면 이전 폭", sb.isVisible() and abs(sp.sizes()[0] - b.sidebar_w) < 6 and win.act_sidebar.isChecked(),
+              f"{sp.sizes()} {b.sidebar_w}")
+        sp.setSizes([300, 0, 900])
+        win._split_moved(0, 1)
         win.cfg.sync()
         fresh = make_settings()
         b3 = Browser()
@@ -178,7 +185,7 @@ def run(ctx: dict):
         check("사이드바: 폭이 저장·복원됨", int(fresh.value("sb_width")) == 300 and b3.sidebar_w == 300, str(fresh.value("sb_width")))
         b3.shutdown()
         b3.deleteLater()
-        b.split.setSizes([b.sidebar_w, 900])
+        win._layout_split()
         QTest.mouseClick(sb.list.viewport(), Qt.LeftButton, Qt.NoModifier, sb.list.visualItemRect(sb.list.item(0)).center())
         pump(250)
         check("사이드바: 구역 이름을 누르면 접힘", "recent" in sb._folded and not rows("recent"))
@@ -187,7 +194,8 @@ def run(ctx: dict):
         check("사이드바: 다시 누르면 펼침", "recent" not in sb._folded)
         for w, k in ((b.b_sidebar, "sidebar_toggle"), (sb.list, "sidebar_list"), (sb.tree, "sidebar_tree")):
             check(f"사이드바: 풍선 {k}", len(plain(w.toolTip())) > 10, plain(w.toolTip())[:40])
-        b.split.setSizes([260, 1000])
+        b.sidebar_w = 260
+        win._layout_split()
         b.navigate(sub)
         wait(lambda: b.folder == sub and not b._loading)
         pump(2500)

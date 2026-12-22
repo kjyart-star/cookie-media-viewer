@@ -11,7 +11,7 @@ CFG = tempfile.mkdtemp(prefix="oneview-cfg-")
 os.environ["ONEVIEW_SETTINGS_DIR"] = CFG
 os.environ.setdefault("ONEVIEW_THUMB_DIR", tempfile.mkdtemp(prefix="oneview-thumbs-"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from PySide6.QtCore import QMimeData, QPointF, QUrl, Qt  # noqa: E402
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
@@ -1017,6 +1017,95 @@ key(Qt.Key_B); pump(150)
 # 브라우저에서 재생 키는 막힘
 key(Qt.Key_Space); pump(100)
 check("브라우저에서 Space 가 재생을 시작하지 않음", not win.sync.playing)
+
+# ---- 통합 화면(Finder + 플레이어): 클릭 열기·더블클릭/Esc 복귀·사이드바·다중 선택 ----
+def click_row(name, mods=Qt.NoModifier, wait_ms=200):
+    ix = b.model.index(index_of(name))
+    b.view.scrollTo(ix); pump(60)
+    QTest.mouseClick(b.view.viewport(), Qt.LeftButton, mods, b.view.visualRect(ix).center()); pump(wait_ms)
+
+
+win.set_panel(False); win.set_sidebar(True); win.show_browser(BR); pump(200)
+wait(lambda: b.folder == BR and len(b.model.items) == 7 and not b._loading)
+check("옛 파일 패널은 꺼 둔 상태에서 통합 화면 점검(패널 숨김)", not win.panel.isVisible() and not win.panel_want)
+win.cfg.setValue("last_dir", str(BR))
+win.show_viewer(); win.show_start(); pump(300)
+check("시작 화면: 마지막 폴더(last_dir)의 Finder 화면", win.mode == "browser" and wait(lambda: b.folder == BR) and win.browser.sidebar.isVisible()
+      and not win.controls.isVisible())
+click_row(B.name, wait_ms=0)
+QTest.mouseDClick(cv, Qt.LeftButton, Qt.NoModifier, cv.rect().center()); pump(100)
+check("열자마자 이어진 더블클릭(더블클릭 열기의 둘째 클릭)은 뷰어를 닫지 않음", win.mode == "viewer")
+check("썸네일 한 번 클릭 → 같은 자리에서 뷰어(stack=canvas), 사이드바 그대로 보임",
+      ready([0]) and win.mode == "viewer" and win.stack.currentWidget() is cv and win.browser.sidebar.isVisible()
+      and cv.player(0).source.name == B.name and win.controls.isVisible(), f"{win.mode} {cv.player(0) and cv.player(0).source}")
+check("뷰어 화면의 위쪽 줄에는 「보드」 단추만(뷰어/썸네일 단추 없음)", set(win.mode_btns) == {"board"} and win.mode_btns["board"].isVisible())
+pump(700)
+QTest.mouseDClick(cv, Qt.LeftButton, Qt.NoModifier, cv.rect().center()); pump(300)
+cur = b.current_item()
+check("뷰어 더블클릭 → 썸네일 복귀, 보던 파일 선택·사이드바 유지", win.mode == "browser" and cur is not None and cur.name == B.name
+      and [i.name for i in b.selected_items()] == [B.name] and win.browser.sidebar.isVisible(), f"{win.mode} {cur and cur.name}")
+b.slider.setValue(256); pump(300)   # 칸을 키워 스크롤이 생기게 한 뒤, 맨 아래 파일을 열고 복귀해도 화면에 보이는지
+last_name = [i.name for i in b.model.items][-1]
+click_row(last_name); ready([0])
+check("(큰 썸네일) 맨 아래 파일 클릭 → 뷰어", win.mode == "viewer")
+key(Qt.Key_Escape); pump(300)
+vix = b.model.index(index_of(last_name))
+check("Esc → 썸네일 복귀: 보던 파일이 선택되고 스크롤 위치에 보임",
+      win.mode == "browser" and [i.name for i in b.selected_items()] == [last_name]
+      and b.view.viewport().rect().intersects(b.view.visualRect(vix)) and b.view.verticalScrollBar().maximum() > 0,
+      f"{win.mode} {b.view.visualRect(vix)} {b.view.viewport().rect()} max={b.view.verticalScrollBar().maximum()}")
+b.slider.setValue(160); pump(200)
+click_row("still.exr"); ready([0])
+key(Qt.Key_Return); wait(lambda: win.isFullScreen(), 6); pump(1200)
+check("Enter = 전체 화면(뷰어 중, 사이드바 숨김)", win.isFullScreen() and win.mode == "viewer" and not win.browser.sidebar.isVisible())
+key(Qt.Key_Escape); wait(lambda: not win.isFullScreen(), 6); pump(1200)
+check("전체 화면 중 Esc 는 전체 화면만 나감(썸네일로 안 감, 사이드바 복원)", not win.isFullScreen() and win.mode == "viewer" and win.browser.sidebar.isVisible())
+key(Qt.Key_Right); pump(400)
+check("뷰어에서 화살표(이미지) = 다음 파일, 썸네일로 안 돌아감", win.mode == "viewer" and cv.player(0).source.name != "still.exr",
+      f"{win.mode} {cv.player(0).source}")
+key(Qt.Key_Tab); pump(200)
+check("Tab = 사이드바 접기(뷰어 화면)", not win.browser.sidebar.isVisible() and not win.act_sidebar.isChecked())
+key(Qt.Key_Tab); pump(200)
+check("Tab 다시 = 사이드바 펴기", win.browser.sidebar.isVisible() and win.act_sidebar.isChecked(),
+      f"vis={win.browser.sidebar.isVisible()} want={win.browser.sidebar_on} fs={win.isFullScreen()} mode={win.mode}")
+# 뷰어 중 사이드바 폴더 클릭 → 썸네일 화면으로 그 폴더
+sbl = win.browser.sidebar.list
+home_it = next((sbl.item(i) for i in range(sbl.count()) if sbl.item(i).data(0x100) == str(Path.home())), None)
+if home_it is not None:
+    sbl.scrollToItem(home_it); pump(60)
+    QTest.mouseClick(sbl.viewport(), Qt.LeftButton, Qt.NoModifier, sbl.visualItemRect(home_it).center()); pump(300)
+    check("뷰어 중 사이드바 폴더 클릭 → 썸네일 화면으로 그 폴더", win.mode == "browser" and wait(lambda: b.folder == Path.home()) and not win.controls.isVisible(),
+          f"{win.mode} {b.folder}")
+else:
+    check("(사이드바에 홈 항목이 없어 건너뜀)", True)
+win.show_browser(BR); wait(lambda: b.folder == BR and len(b.model.items) == 7 and not b._loading); pump(300)
+# 다중 선택
+b.clear_selection()
+click_row(A.name, Qt.ControlModifier); click_row(B.name, Qt.ControlModifier)
+check("Ctrl/Cmd+클릭: 열지 않고 2개 선택·개수 표시", win.mode == "browser" and {i.name for i in b.selected_items()} == {A.name, B.name}
+      and "2" in b.lbl_count.text() and b.b_compare.isEnabled(), b.lbl_count.text())
+click_row(A.name, Qt.ControlModifier)
+check("선택된 것을 Ctrl/Cmd+클릭하면 해제", [i.name for i in b.selected_items()] == [B.name] and win.mode == "browser")
+b.clear_selection()
+rows_ = [i.name for i in b.model.items]
+r0, r1 = 3, 6
+click_row(rows_[r0], Qt.ControlModifier); click_row(rows_[r1], Qt.ShiftModifier)
+check("Shift+클릭: 이름 순서 범위 선택", [i.name for i in b.selected_items()] == rows_[r0:r1 + 1] and win.mode == "browser",
+      str([i.name for i in b.selected_items()]))
+vp_ = b.view.viewport()
+QTest.mouseClick(vp_, Qt.LeftButton, Qt.NoModifier, QPoint(vp_.width() - 6, vp_.height() - 6)); pump(150)
+check("빈 곳 클릭 → 전체 해제(열리지 않음)", not b.selected_items() and win.mode == "browser")
+click_row(A.name, Qt.ControlModifier); click_row(B.name, Qt.ControlModifier)
+key(Qt.Key_Escape); pump(150)
+check("Esc → 전체 해제", not b.selected_items() and win.mode == "browser",
+      f"{len(b.selected_items())} {win.mode} fs={win.isFullScreen()}")
+click_row(A.name, Qt.ControlModifier); click_row(B.name, Qt.ControlModifier)
+b.send_compare(); pump(300)
+check("선택 2개 → 비교로 보내기 유지(뷰어·좌우)", ready([0, 1]) and win.mode == "viewer" and cv.layout == "side",
+      f"{win.mode} {cv.layout} sel={[i.name for i in b.selected_items()]}")
+win.clear_slot(1); cv.set_layout("single")
+win.show_browser(BR); pump(200); b.clear_selection()
+key(Qt.Key_Space); pump(100)
 
 # 2장 선택 → 비교로
 sm = b.view.selectionModel()
