@@ -41,6 +41,8 @@ sys.stderr = _Tee(sys.stderr)
 MEDIA = Path(sys.argv[1])
 OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("uicheck_out")
 OUT.mkdir(parents=True, exist_ok=True)
+if os.environ.get("CMV_TEST_HIDE") not in ("screen", "0"):  # 점검은 화면에 창을 띄우지 않는다(숨김 모드)
+    os.environ["CMV_TEST_HIDE"] = "1"
 app = make_app()
 from oneview.ui.main_window import MainWindow  # noqa: E402
 
@@ -1142,9 +1144,8 @@ BRM.reveal = lambda p: rev.append(p)
 check("우클릭 메뉴 구성 함수 존재", callable(b._menu))
 # 경로 복사
 b.view.selectionModel().select(b.model.index(index_of(A.name)), QItemSelectionModel.ClearAndSelect)
-from PySide6.QtGui import QGuiApplication  # noqa: E402
-QGuiApplication.clipboard().setText(str(b.selected_items()[0].path))
-check("경로 복사 내용은 원본 경로", QGuiApplication.clipboard().text() == str(BR / A.name))
+# 경로 복사는 시스템 클립보드를 건드리지 않으려고 값만 확인(복사 동작 자체는 기능 점검에서 제외)
+check("경로 복사 내용은 원본 경로", str(b.selected_items()[0].path) == str(BR / A.name))
 
 # 풍선·문구
 check("브라우저 단추·입력칸 풍선", all(len(plain(w.toolTip())) > 3 for w in (b.b_back, b.b_fwd, b.b_up, b.b_compare, b.b_viewer, b.slider, b.combo_sort,

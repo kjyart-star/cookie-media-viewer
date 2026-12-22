@@ -27,6 +27,8 @@ def make_app(argv=None) -> CookieApp:
     fmt.setProfile(QSurfaceFormat.CoreProfile)
     QSurfaceFormat.setDefaultFormat(fmt)
     app = CookieApp(argv if argv is not None else sys.argv)
+    from . import testmode
+    testmode.install(app)  # CMV_TEST_HIDE=1|screen 일 때만 동작(점검이 화면에 창을 띄우지 않게)
     app.setApplicationName(APP_ID)
     app.setOrganizationName(APP_ID)
     app.setApplicationVersion(__version__)
@@ -62,6 +64,10 @@ def main() -> int:
         r = updater.check_for_update()
         print(f"{r.status} current={r.current} latest={r.release.version if r.release else None} error={r.error_kind}:{r.error}" if r.status == "error" else f"{r.status} current={r.current} latest={r.release.version if r.release else None}")
         return 0
+    if args[:1] == ["--qa"]:  # 설치본 검수도 숨김 모드(사용자가 screen/0 을 명시했을 때만 예외)
+        from . import testmode
+
+        testmode.force_hide()
     _mutex = _hold_windows_mutex()  # noqa: F841  (프로세스가 끝날 때까지 유지)
     app = make_app()
     if args[:1] == ["--qa"]:  # 숨은 옵션: 설치본 검수 `--qa <미디어 폴더> <출력 폴더>` (src/oneview/qa.py). 사용자 설정·캐시는 건드리지 않는다

@@ -10,5 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from oneview import qa  # noqa: E402
 from oneview.__main__ import make_app  # noqa: E402
 
+if os.environ.get("CMV_TEST_HIDE") not in ("screen", "0"):  # 점검은 화면에 창을 띄우지 않는다(숨김 모드)
+    os.environ["CMV_TEST_HIDE"] = "1"
 app = make_app()
 sys.exit(qa.run_full(app, Path(sys.argv[1]), Path(sys.argv[2]) if len(sys.argv) > 2 else Path("selfcheck_out")))

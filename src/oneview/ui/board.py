@@ -1140,8 +1140,9 @@ class Board(QWidget):
 
     def paste(self):
         """클립보드: 파일 경로(파인더에서 복사·경로 글자)와 이미지 데이터 둘 다"""
-        cb = QGuiApplication.clipboard()
-        md = cb.mimeData()
+        md = getattr(self, "_paste_mime", None)  # 점검용: 시스템 클립보드를 건드리지 않고 붙여넣기 내용을 직접 준다
+        if md is None:
+            md = QGuiApplication.clipboard().mimeData()
         if md is None:
             return
         paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()] if md.hasUrls() else []
@@ -1158,7 +1159,8 @@ class Board(QWidget):
             self.add_paths(paths)
             return
         if md.hasImage():
-            self.add_image(cb.image(), tr("board.pasted"))
+            img = md.imageData()
+            self.add_image(img if isinstance(img, QImage) else QImage(img), tr("board.pasted"))
 
     def add_dialog(self):
         exts = " ".join(f"*.{e}" for e in sorted(IMAGE_EXT | VIDEO_EXT))

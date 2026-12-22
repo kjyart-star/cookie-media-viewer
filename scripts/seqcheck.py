@@ -93,6 +93,8 @@ VARIANTS = {
 for name, (pat, nums, first) in VARIANTS.items():
     gen_code_seq(S / name, pat, nums)
 
+if os.environ.get("CMV_TEST_HIDE") not in ("screen", "0"):  # 점검은 화면에 창을 띄우지 않는다(숨김 모드)
+    os.environ["CMV_TEST_HIDE"] = "1"
 app = make_app()
 from oneview.ui.main_window import MainWindow  # noqa: E402
 

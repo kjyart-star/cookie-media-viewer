@@ -40,7 +40,14 @@ def child(scenario: str, out: str, src: str):
 
     from oneview.__main__ import make_app
 
+    if os.environ.get("CMV_TEST_HIDE") not in ("screen", "0"):  # 점검은 화면에 창을 띄우지 않는다(숨김 모드)
+        os.environ["CMV_TEST_HIDE"] = "1"
     app = make_app()
+    import importlib.util as _iu  # 비교용 옛 src 에는 testmode 가 없으므로 작업 트리의 것으로 설치한다
+    _sp = _iu.spec_from_file_location("cmv_testmode", ROOT / "src/oneview/testmode.py")
+    _tm = _iu.module_from_spec(_sp)
+    _sp.loader.exec_module(_tm)
+    _tm.install(app)
     from oneview import canvas as CV
     from oneview import player as PL
     from oneview.ui import actions as AC

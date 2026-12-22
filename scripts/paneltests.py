@@ -260,6 +260,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
     from oneview.__main__ import make_app
 
+    if os.environ.get("CMV_TEST_HIDE") not in ("screen", "0"):  # 점검은 화면에 창을 띄우지 않는다(숨김 모드)
+        os.environ["CMV_TEST_HIDE"] = "1"
     app = make_app()
     from oneview.ui.main_window import MainWindow
 

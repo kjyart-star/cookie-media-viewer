@@ -369,20 +369,23 @@ def run(ctx: dict):
 
     # ================= 붙여 넣기 =================
     n = len(b.items())
-    cb = QGuiApplication.clipboard()
     pasted = make(tmp / "clip.png", 420, 300, 330, "CLIP", "PNG")
-    cb.setImage(QImage(str(pasted)))
+    mi = QMimeData()
+    mi.setImageData(QImage(str(pasted)))
+    b._paste_mime = mi  # 시스템 클립보드를 거치지 않는다
     pump(100)
     key(Qt.Key_V, Qt.ControlModifier)
     check("보드: Ctrl+V 이미지 데이터 붙여 넣기", len(b.items()) == n + 1 and b.selected() and b.selected()[0].src.mem is not None)
     mem_item = b.selected()[0]
     md = QMimeData()
     md.setUrls([QUrl.fromLocalFile(str(files[0]))])
-    cb.setMimeData(md)
+    b._paste_mime = md
     pump(100)
     key(Qt.Key_V, Qt.ControlModifier)
     check("보드: Ctrl+V 파일 경로(파일 복사) 붙여 넣기", len(b.items()) == n + 2 and b.selected()[0].src.path == files[0])
-    cb.setText(str(files[2]))
+    mt = QMimeData()
+    mt.setText(str(files[2]))
+    b._paste_mime = mt
     pump(100)
     b.paste()
     check("보드: 경로 글자 붙여 넣기", len(b.items()) == n + 3 and b.selected()[0].src.path == files[2])
@@ -441,7 +444,9 @@ def run(ctx: dict):
     # ================= 저장 → 새로 열기(한글 경로) =================
     drop(files)
     check("보드(저장): 5장 준비", len(b.items()) == 5 and loaded())
-    cb.setImage(QImage(str(pasted)))
+    mi = QMimeData()
+    mi.setImageData(QImage(str(pasted)))
+    b._paste_mime = mi  # 시스템 클립보드를 거치지 않는다
     b.paste()
     loaded()
     b.arrange_pack()
@@ -756,6 +761,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
     from oneview.__main__ import make_app
 
+    if os.environ.get("CMV_TEST_HIDE") not in ("screen", "0"):  # 점검은 화면에 창을 띄우지 않는다(숨김 모드)
+        os.environ["CMV_TEST_HIDE"] = "1"
     app = make_app()
     from oneview.ui.main_window import MainWindow
 

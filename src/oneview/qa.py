@@ -986,6 +986,9 @@ class QA:
 # ---------------------------------------------------------------- 실행기
 def run_full(app, media: Path, out: Path) -> int:
     """scripts/selfcheck.py: 모든 구역"""
+    from . import testmode
+    testmode.force_hide()  # 점검은 화면에 창을 띄우지 않는다(사용자가 screen/0 을 명시했을 때만 예외)
+    testmode.install(app)
     from .ui.main_window import MainWindow
 
     win = MainWindow()
@@ -1013,6 +1016,9 @@ def summary(results) -> int:
 
 def run_installed(app, args: list[str]) -> int:
     """`--qa <미디어 폴더> <출력 폴더>`: 묶인 앱 안에서 도는 검수. 사용자 설정·캐시는 건드리지 않는다(환경변수로 따로 줄 때만 예외)."""
+    from . import testmode
+    testmode.force_hide()
+    testmode.install(app)
     media = Path(args[0]) if args and args[0] not in ("", "-") else None
     out = Path(args[1]) if len(args) > 1 else Path.cwd() / "qa_out"
     out.mkdir(parents=True, exist_ok=True)
