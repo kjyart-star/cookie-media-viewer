@@ -62,9 +62,20 @@ def recent_dirs(cfg) -> list[str]:
 def note_dir(cfg, folder):
     if cfg is None:
         return
-    r = [x for x in recent_dirs(cfg) if x != str(folder)]
+    r = [x for x in recent_dirs(cfg) if x != str(folder) and is_dir(x)]
     cfg.setValue(RECENT_KEY, ([str(folder)] + r)[:RECENT_MAX])
     hub.changed.emit()
+
+
+def prune_recent(cfg) -> int:
+    """최근 폴더 저장 목록에서 없어진 경로를 지운다(시작할 때 한 번). 지운 개수를 돌려준다."""
+    if cfg is None:
+        return 0
+    old = recent_dirs(cfg)
+    keep = [x for x in old if is_dir(x)]
+    if len(keep) != len(old):
+        cfg.setValue(RECENT_KEY, keep)
+    return len(old) - len(keep)
 
 
 def is_dir(p) -> bool:

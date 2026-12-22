@@ -878,3 +878,5 @@ STR: dict[str, tuple[str, str]] = {
     "br.crumb_go": ("{p} 로 이동", "Go to {p}"),
     "br.crumb_more": ("앞쪽 폴더 더 보기 — 눌러서 위 폴더로 이동", "Earlier folders - click to jump to a parent folder"),
 }
+    "sb.more": ("더 보기 ({n})", "Show More ({n})"),
+    "sb.less": ("접기", "Show Less"),

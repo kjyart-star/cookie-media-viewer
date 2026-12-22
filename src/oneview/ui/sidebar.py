@@ -1,59 +1,180 @@
-"""썸네일 화면 왼쪽 폴더 사이드바: 위는 바로가기 목록(최근 폴더 / 즐겨찾기 / 위치), 아래는 현재 폴더까지 펼쳐지는 폴더 트리.
+"""썸네일 화면 왼쪽 폴더 사이드바: 스크롤 하나짜리 트리 한 개.
 
-- 즐겨찾기·최근 폴더는 뷰어 왼쪽 파일 패널과 같은 QSettings 키를 쓴다(ui/places.py). 여기서는 읽고 쓰기만 한다.
-- 없는 경로·빠진 볼륨은 목록에서 빼고(최근·위치), 사용자가 추가한 즐겨찾기가 사라졌거나 권한이 없으면 회색으로 둔다.
-- 폴더 트리는 QFileSystemModel(폴더만, 지연 로딩). 표시 이름은 NFC, 경로는 원본 그대로.
+최상위 구역 = 최근 / 즐겨찾기 / 위치. 즐겨찾기·위치의 각 항목을 펼치면 하위 폴더가 바로 내려온다.
+- 하위 폴더는 펼칠 때만 읽는다(작업 스레드에서 scandir, 이름순·숨김 제외). 메인 스레드는 결과 항목만 붙인다.
+- 현재 폴더(set_current)는 그 폴더를 품은 가장 깊은 즐겨찾기/위치 아래로 경로 구성요소를 한 단계씩 비동기로 펼쳐 한 곳만 선택한다.
+- 즐겨찾기·최근 폴더는 뷰어 왼쪽 파일 패널과 같은 QSettings 키를 쓴다(ui/places.py).
+- 없는 경로·빠진 볼륨은 최근·위치에서 빼고, 사용자가 추가한 즐겨찾기가 사라졌거나 권한이 없으면 회색으로 둔다.
 - 폴더를 끌어다 놓으면(격자의 폴더·파인더의 폴더) 즐겨찾기에 더한다.
 """
 from __future__ import annotations
 
 import json
+import os
+import re
 import sys
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePath
 
-from PySide6.QtCore import QDir, QModelIndex, QPoint, QSize, QTimer, Qt, Signal
-from PySide6.QtWidgets import (
-    QAbstractItemView, QFileIconProvider, QFileSystemModel, QHeaderView, QListWidget, QListWidgetItem, QMenu, QSplitter, QTreeView,
-    QVBoxLayout, QWidget,
+from PySide6.QtCore import (
+    QObject, QPersistentModelIndex, QPoint, QRect, QRunnable, QSize, QThreadPool, QTimer, Qt, Signal,
 )
+from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette, QPen, QStandardItem, QStandardItemModel
+from PySide6.QtWidgets import QAbstractItemView, QMenu, QStyle, QStyledItemDelegate, QTreeView, QVBoxLayout, QWidget
 
 from ..media import disp
 from . import actions as AC
 from . import places
-from .i18n import tr
+from .i18n import language, tr
 from .icons import icon
+from .theme import ACCENT, BG1, BG2, BG3, FG, FG_DIM, FG_OFF
 
-R_PATH, R_KIND, R_SEC = Qt.UserRole, Qt.UserRole + 1, Qt.UserRole + 2
+R_PATH, R_KIND, R_SEC, R_STATE = Qt.UserRole, Qt.UserRole + 1, Qt.UserRole + 2, Qt.UserRole + 3
 SECTIONS = (("recent", "sb.recent"), ("fav", "sb.favorites"), ("loc", "sb.locations"))
 ROW_H, HEAD_H = 24, 26
+INDENT = 13                     # 단계당 들여쓰기(px)
+RECENT_SHOW = 5                 # 최근은 5개만, 나머지는 「더 보기」
+CHUNK = 100                     # 폴더가 아주 많을 때 한 번에 붙이는 항목 수
+_SKIP_SUFFIX = (".app", ".bundle", ".framework", ".plugin", ".photoslibrary", ".lrlibrary", ".xcodeproj")
+_NUM = re.compile(r"(\d+)")
+ST_NONE, ST_LOADING, ST_DONE = 0, 1, 2
 
 
 def _key(p) -> str:
     return unicodedata.normalize("NFC", str(p))
 
 
-class _Icons(QFileIconProvider):
-    """트리의 폴더 아이콘을 앱 테마 색의 직접 그린 아이콘으로 통일한다(맥·윈도우 같은 모양)."""
-
-    def icon(self, *a):
-        return icon("folder", 16)
+def _sortkey(name: str):
+    s = unicodedata.normalize("NFC", name).casefold()
+    return [int(t) if t.isdigit() else t for t in _NUM.split(s)]
 
 
-class _DirModel(QFileSystemModel):
-    """폴더만(숨김 제외), 읽기 전용, 표시 이름은 NFC"""
+def _is_sub(e: os.DirEntry) -> bool:
+    n = e.name
+    if n.startswith(".") or n.lower().endswith(_SKIP_SUFFIX):
+        return False
+    try:
+        if not e.is_dir():
+            return False
+        if sys.platform == "darwin" and (e.stat().st_flags & 0x8000):      # UF_HIDDEN
+            return False
+    except (OSError, AttributeError):
+        return False
+    return True
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setFilter(QDir.AllDirs | QDir.NoDotAndDotDot | QDir.Drives)
-        self.setReadOnly(True)
-        self.setIconProvider(_Icons())
 
-    def data(self, index, role=Qt.DisplayRole):
-        v = super().data(index, role)
-        if role == Qt.DisplayRole and isinstance(v, str):
-            return disp(v)
-        return v
+class _Bridge(QObject):
+    done = Signal(int, object)          # (작업 번호, [(이름, 경로, 읽기 가능)] | None)
+
+
+class _Scan(QRunnable):
+    """폴더 하나의 하위 폴더 이름순 목록을 작업 스레드에서 읽는다."""
+
+    def __init__(self, jid: int, path: str, bridge: _Bridge):
+        super().__init__()
+        self.jid, self.path, self.bridge = jid, path, bridge
+
+    def run(self):
+        out = None
+        try:
+            with os.scandir(self.path) as it:
+                out = [(e.name, e.path, os.access(e.path, os.R_OK | os.X_OK)) for e in it if _is_sub(e)]
+            out.sort(key=lambda x: _sortkey(x[0]))
+        except OSError:
+            out = None
+        try:
+            self.bridge.done.emit(self.jid, out)
+        except RuntimeError:            # 창이 먼저 닫혔다
+            pass
+
+
+class _Delegate(QStyledItemDelegate):
+    """한 줄 그리기: 펼침 화살표 + 아이콘 + 말줄임 이름. 선택 강조 하나, 호버는 약하게."""
+
+    def sizeHint(self, option, index):
+        return QSize(10, HEAD_H if index.data(R_KIND) == "header" else ROW_H)
+
+    def paint(self, p: QPainter, option, index):
+        kind = index.data(R_KIND)
+        view = option.widget
+        r = option.rect
+        row = QRect(0, r.y(), view.viewport().width(), r.height())
+        sel = bool(option.state & QStyle.State_Selected)
+        enabled = bool(index.flags() & Qt.ItemIsEnabled)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        x = r.left()
+        if view.model().hasChildren(index) and kind != "loading":
+            cx, cy = x + 9, r.center().y()
+            pen = QPen(QColor(FG_DIM), 1.4)
+            pen.setCapStyle(Qt.RoundCap)
+            pen.setJoinStyle(Qt.RoundJoin)
+            p.setPen(pen)
+            if view.isExpanded(index):
+                p.drawPolyline([QPoint(cx - 3, cy - 1), QPoint(cx, cy + 2), QPoint(cx + 3, cy - 1)])
+            else:
+                p.drawPolyline([QPoint(cx - 1, cy - 3), QPoint(cx + 2, cy), QPoint(cx - 1, cy + 3)])
+        tx = x + 19
+        text = index.data(Qt.DisplayRole) or ""
+        f = option.font
+        if kind == "header":
+            f.setBold(True)
+            col = FG_DIM
+        else:
+            ic = index.data(Qt.DecorationRole)
+            if ic is not None:
+                ic.paint(p, QRect(tx, r.center().y() - 8, 16, 16), Qt.AlignCenter,
+                         QIcon.Normal if enabled else QIcon.Disabled)
+                tx += 22
+            col = ACCENT if sel else (FG_DIM if kind == "more" else (FG if enabled else FG_OFF))
+        p.setFont(f)
+        p.setPen(QColor(col))
+        fm = QFontMetrics(f)
+        avail = max(0, row.right() - 8 - tx)
+        p.drawText(QRect(tx, r.y(), avail, r.height()), Qt.AlignVCenter | Qt.AlignLeft,
+                   fm.elidedText(text, Qt.ElideMiddle if kind != "header" else Qt.ElideRight, avail))
+        p.restore()
+
+
+class _View(QTreeView):
+    """들여쓰기 칸까지 한 줄 전체에 선택(강조)·호버(약하게) 바탕을 깐다"""
+
+    def __init__(self):
+        super().__init__()
+        self.press_x = 0
+        self._hover = QPersistentModelIndex()
+        pal = self.palette()
+        for role in (QPalette.Highlight, QPalette.HighlightedText):
+            pal.setColor(QPalette.Active, role, Qt.transparent)
+            pal.setColor(QPalette.Inactive, role, Qt.transparent)
+        self.setPalette(pal)
+
+    def drawRow(self, painter, option, index):
+        kind = index.data(R_KIND)
+        row = QRect(4, option.rect.y() + 1, self.viewport().width() - 8, option.rect.height() - 2)
+        if self.selectionModel().isSelected(index):
+            painter.fillRect(row, QColor(BG3))
+        elif self._hover.isValid() and QPersistentModelIndex(index) == self._hover and kind not in ("header", "none", "loading") \
+                and index.flags() & Qt.ItemIsEnabled:
+            painter.fillRect(row, QColor(BG2))
+        super().drawRow(painter, option, index)
+
+    def mouseMoveEvent(self, e):
+        ix = self.indexAt(e.position().toPoint())
+        h = QPersistentModelIndex(ix) if ix.isValid() else QPersistentModelIndex()
+        if h != self._hover:
+            self._hover = h
+            self.viewport().update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover = QPersistentModelIndex()
+        self.viewport().update()
+        super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        self.press_x = int(e.position().x())
+        super().mousePressEvent(e)
 
 
 class Sidebar(QWidget):
@@ -67,104 +188,112 @@ class Sidebar(QWidget):
         self.setMinimumWidth(0)
         self.cfg = None
         self._current: Path | None = None
-        self._origin: tuple[str, str] | None = None   # 마지막으로 누른 (구역, 경로): 같은 폴더가 여러 구역에 있어도 누른 곳을 강조
+        self._origin: QPersistentModelIndex | None = None   # 마지막으로 누른 항목: 같은 폴더가 여러 곳에 있어도 누른 곳을 강조
         self._folded: set[str] = set()
-        self._want: str | None = None                 # 트리에서 보여 줄 폴더(지연 로딩이 끝나는 대로 맞춘다)
+        self._recent_all = False
+        self._sig: dict[str, object] = {}
+        self._building = False
+        self._walk = False                          # 현재 폴더까지 펼치는 중
+        self._jobs: dict[int, QPersistentModelIndex] = {}
+        self._jid = 0
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(3)
+        self._bridge = _Bridge(self)
+        self._bridge.done.connect(self._scanned)
 
-        self.list = QListWidget()
-        self.list.setObjectName("sblist")
-        self.list.setFrameShape(QListWidget.NoFrame)
-        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.list.setTextElideMode(Qt.ElideMiddle)
-        self.list.setIconSize(QSize(16, 16))
-        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.list.setMouseTracking(True)
-        self.list.itemClicked.connect(self._item_clicked)
-        self.list.customContextMenuRequested.connect(self._list_menu)
-
-        self.model = _DirModel(self)
-        self.tree = QTreeView()
+        self.model = QStandardItemModel(self)
+        self.tree = _View()
         self.tree.setObjectName("sbtree")
         self.tree.setFrameShape(QTreeView.NoFrame)
         self.tree.setModel(self.model)
+        self.tree.setItemDelegate(_Delegate(self.tree))
         self.tree.setHeaderHidden(True)
-        for c in (1, 2, 3):
-            self.tree.setColumnHidden(c, True)
-        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.tree.header().setStretchLastSection(False)
-        self.tree.setUniformRowHeights(True)
-        self.tree.setIndentation(14)
-        self.tree.setIconSize(self.list.iconSize())
+        self.tree.setRootIsDecorated(False)
+        self.tree.setIndentation(INDENT)
+        self.tree.setUniformRowHeights(False)
+        self.tree.setExpandsOnDoubleClick(False)
         self.tree.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.tree.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.tree.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.tree.setTextElideMode(Qt.ElideMiddle)
+        self.tree.setMouseTracking(True)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.tree.clicked.connect(self._tree_clicked)
-        self.tree.customContextMenuRequested.connect(self._tree_menu)
-        if sys.platform.startswith("win"):
-            self.model.setRootPath("")
-        else:
-            self.model.setRootPath("/")
-            self.tree.setRootIndex(self.model.index("/"))
-        self.model.directoryLoaded.connect(self._dir_loaded)
-
-        self.split = QSplitter(Qt.Vertical)
-        self.split.setChildrenCollapsible(False)
-        self.split.setHandleWidth(1)
-        self.split.addWidget(self.list)
-        self.split.addWidget(self.tree)
-        self.split.setStretchFactor(0, 1)
-        self.split.setStretchFactor(1, 2)
-        self.split.setSizes([260, 340])
+        self.tree.setStyleSheet(f"QTreeView#sbtree {{ background: {BG1}; border: none; outline: none; }}"
+                                "QTreeView#sbtree::branch { background: transparent; image: none; border-image: none; }")
+        self.tree.clicked.connect(self._clicked)
+        self.tree.expanded.connect(self._expanded)
+        self.tree.collapsed.connect(self._collapsed)
+        self.tree.customContextMenuRequested.connect(self._menu_at)
+        self.heads: dict[str, QStandardItem] = {}
+        for sec, _k in SECTIONS:
+            h = QStandardItem()
+            h.setFlags(Qt.ItemIsEnabled)
+            h.setData("header", R_KIND)
+            h.setData(sec, R_SEC)
+            self.model.appendRow(h)
+            self.heads[sec] = h
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 6, 0, 0)
         v.setSpacing(0)
-        v.addWidget(self.split)
+        v.addWidget(self.tree)
 
-        self._rt = QTimer(self)             # 목록 다시 그리기는 한 번에 모아서(누르는 도중에 항목을 지우지 않도록 한 박자 미룬다)
+        self._rt = QTimer(self)             # 다시 그리기는 한 번에 모아서(누르는 도중에 항목을 지우지 않도록 한 박자 미룬다)
         self._rt.setSingleShot(True)
         self._rt.setInterval(0)
         self._rt.timeout.connect(self.refresh)
-        self._pend = QTimer(self)           # 트리가 현재 폴더를 찾는 동안만 지연 로딩 신호에 맞춰 다시 맞춘다
-        self._pend.setSingleShot(True)
-        self._pend.setInterval(2500)
         places.hub.changed.connect(self._rt.start)
         self.retranslate()
 
     def minimumSizeHint(self):
-        return QSize(1, 1)        # 안쪽 목록·트리의 최소 폭이 창의 최소 폭을 키우지 않게(접기 가능)
+        return QSize(1, 1)        # 안쪽 트리의 최소 폭이 창의 최소 폭을 키우지 않게(접기 가능)
 
     # ---------- 설정 ----------
     def load(self, cfg):
         self.cfg = cfg
         v = cfg.value("sb_fold", [])
         self._folded = set([v] if isinstance(v, str) else [str(x) for x in (v or [])])
-        sizes = cfg.value("sb_split", None)
-        try:
-            a = [int(x) for x in (sizes or [])]
-            if len(a) == 2 and min(a) > 40:
-                self.split.setSizes(a)
-        except (TypeError, ValueError):
-            pass
+        places.prune_recent(cfg)
+        self._sig.clear()
         self.refresh()
 
     def save(self, cfg):
         cfg.setValue("sb_fold", sorted(self._folded))
-        cfg.setValue("sb_split", self.split.sizes())
 
     def retranslate(self):
-        T = AC.tip
-        self.list.setToolTip(T("sidebar_list"))
-        self.tree.setToolTip(T("sidebar_tree"))
+        self.tree.setToolTip(AC.tip("sidebar_list"))
+        for sec, k in SECTIONS:
+            self.heads[sec].setText(tr(k))
+            self.heads[sec].setToolTip(AC.tip("sidebar_list"))
+        self._sig.pop("recent", None)
         self.refresh()
 
-    # ---------- 바로가기 목록 ----------
+    # ---------- 항목 만들기 ----------
+    @staticmethod
+    def _mk(kind, name, path, ic, ok, sec, lazy):
+        it = QStandardItem(icon(ic, 16), name)
+        it.setData(str(path), R_PATH)
+        it.setData(kind, R_KIND)
+        it.setData(sec, R_SEC)
+        it.setData(ST_NONE, R_STATE)
+        it.setToolTip(disp(path))
+        it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if ok else Qt.NoItemFlags)
+        if lazy and ok:
+            it.appendRow(Sidebar._placeholder())
+        return it
+
+    @staticmethod
+    def _placeholder():
+        ph = QStandardItem("")
+        ph.setData("loading", R_KIND)
+        ph.setFlags(Qt.NoItemFlags)
+        return ph
+
     def _rows(self):
         """구역별 (종류, 표시 이름, 경로, 아이콘, 사용 가능) 목록"""
         cfg = self.cfg
-        recent = [(("recent", disp(Path(x).name or x), Path(x), "folder", places.readable(x)))
-                  for x in places.recent_dirs(cfg)[:places.RECENT_MAX] if places.is_dir(x)]
+        recent = [("recent", disp(Path(x).name or x), Path(x), "folder", places.readable(x))
+                  for x in places.recent_dirs(cfg) if places.is_dir(x)]
         std = places.standard_places()
         fav = [("fav_default", n, p, "folder", places.readable(p)) for _k, n, p in std]
         have = {_key(p) for _k, _n, p in std}
@@ -175,130 +304,311 @@ class Sidebar(QWidget):
         return {"recent": recent, "fav": fav, "loc": loc}
 
     def refresh(self):
+        if self.cfg is None:
+            return
         rows = self._rows()
-        sb = self.list.verticalScrollBar().value()
-        self.list.blockSignals(True)
-        self.list.clear()
-        for sec, tkey in SECTIONS:
-            folded = sec in self._folded
-            h = QListWidgetItem(("▸ " if folded else "▾ ") + tr(tkey))
-            h.setData(R_KIND, "header")
-            h.setData(R_SEC, sec)
-            h.setFlags(Qt.ItemIsEnabled)
-            f = h.font()
-            f.setBold(True)
-            f.setPointSizeF(max(8.0, f.pointSizeF() - 1))
-            h.setFont(f)
-            h.setSizeHint(QSize(10, HEAD_H))
-            h.setToolTip(AC.tip("sidebar_list"))
-            self.list.addItem(h)
-            if folded:
-                continue
-            items = rows[sec]
-            if not items and sec == "recent":
-                n = QListWidgetItem(tr("sb.none"))
+        changed = False
+        self._building = True
+        try:
+            for sec, _k in SECTIONS:
+                items = rows[sec]
+                if sec == "recent":
+                    sig = (tuple((r[2], r[1]) for r in items), self._recent_all, language())
+                else:
+                    sig = tuple((r[0], r[1], str(r[2]), r[4]) for r in items)
+                if self._sig.get(sec) == sig:
+                    continue
+                self._sig[sec] = sig
+                changed = True
+                self._fill_section(sec, items)
+            for sec, _k in SECTIONS:
+                self.tree.setExpanded(self.heads[sec].index(), sec not in self._folded)
+        finally:
+            self._building = False
+        if changed:
+            self._locate()
+
+    def _fill_section(self, sec, items):
+        h = self.heads[sec]
+        was = {}
+        if sec != "recent":
+            for r in range(h.rowCount()):
+                c = h.child(r)
+                if self.tree.isExpanded(c.index()):
+                    was[(c.data(R_KIND), c.data(R_PATH))] = True
+        org = self._origin if self._origin is not None and self._origin.isValid() else None
+        origin = (org.data(R_KIND), org.data(R_PATH), org.data(R_SEC)) if org is not None else None
+        h.removeRows(0, h.rowCount())
+        self._jobs = {j: ix for j, ix in self._jobs.items() if ix.isValid()}
+        new_origin = None
+        if sec == "recent":
+            if not items:
+                n = QStandardItem(tr("sb.none"))
                 n.setFlags(Qt.NoItemFlags)
-                n.setData(R_KIND, "none")
-                n.setSizeHint(QSize(10, ROW_H))
-                self.list.addItem(n)
+                n.setData("none", R_KIND)
+                h.appendRow(n)
+            shown = items if self._recent_all else items[:RECENT_SHOW]
+            for kind, name, path, ic, ok in shown:
+                h.appendRow(self._mk(kind, name, path, ic, ok, sec, False))
+            if len(items) > RECENT_SHOW:
+                m = QStandardItem(tr("sb.less") if self._recent_all else tr("sb.more", n=len(items) - RECENT_SHOW))
+                m.setData("more", R_KIND)
+                m.setData(sec, R_SEC)
+                m.setFlags(Qt.ItemIsEnabled)
+                h.appendRow(m)
+        else:
             for kind, name, path, ic, ok in items:
-                it = QListWidgetItem(icon(ic, 16), name)
-                it.setData(R_PATH, str(path))
-                it.setData(R_KIND, kind)
-                it.setData(R_SEC, sec)
-                it.setToolTip(disp(path))
-                it.setSizeHint(QSize(10, ROW_H))
-                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if ok else Qt.NoItemFlags)
-                self.list.addItem(it)
-        self.list.blockSignals(False)
-        self.list.verticalScrollBar().setValue(sb)
-        self._select_list()
+                h.appendRow(self._mk(kind, name, path, ic, ok, sec, True))
+        for r in range(h.rowCount()):
+            c = h.child(r)
+            key = (c.data(R_KIND), c.data(R_PATH))
+            if origin is not None and origin[2] == sec and origin[:2] == key:
+                new_origin = QPersistentModelIndex(c.index())
+            if was.get(key):
+                self.tree.setExpanded(c.index(), True)
+        if origin is not None and origin[2] == sec:
+            self._origin = new_origin
 
-    def _select_list(self):
-        cur = _key(self._current) if self._current is not None else None
-        best, rank = None, 99
-        order = {"fav": 0, "loc": 1, "recent": 2}
-        for i in range(self.list.count()):
-            it = self.list.item(i)
-            if it.data(R_KIND) in ("header", "none") or cur is None or _key(it.data(R_PATH)) != cur:
-                continue
-            sec = it.data(R_SEC)
-            r = -1 if self._origin == (sec, cur) else order[sec]
-            if r < rank:
-                best, rank = it, r
-        self.list.blockSignals(True)
-        self.list.clearSelection()
-        if best is not None:
-            self.list.setCurrentItem(best)
-            best.setSelected(True)
-        self.list.blockSignals(False)
+    # ---------- 누르기 ----------
+    def _item(self, ix):
+        return self.model.itemFromIndex(ix) if ix.isValid() else None
 
-    def _item_clicked(self, it: QListWidgetItem):
+    def _clicked(self, ix):
+        it = self._item(ix)
+        if it is None:
+            return
         kind = it.data(R_KIND)
         if kind == "header":
-            sec = it.data(R_SEC)
-            self._folded.symmetric_difference_update({sec})
+            self.tree.setExpanded(ix, not self.tree.isExpanded(ix))
+            return
+        if kind == "more":
+            self._recent_all = not self._recent_all
             QTimer.singleShot(0, self.refresh)
             return
-        if kind == "none":
+        if kind in ("none", "loading"):
+            return
+        x = self.tree.press_x
+        if self.model.hasChildren(ix) and x < self.tree.visualRect(ix).left() + 18:
+            self.tree.setExpanded(ix, not self.tree.isExpanded(ix))      # 화살표 영역: 펼침/접힘만
             return
         p = Path(it.data(R_PATH))
         if not places.is_dir(p):
             self._rt.start()
             return
-        self._origin = (it.data(R_SEC), _key(p))
+        self._origin = QPersistentModelIndex(ix)
         self.navigateRequested.emit(p)
 
-    # ---------- 폴더 트리 ----------
-    def _tree_clicked(self, ix: QModelIndex):
-        p = Path(self.model.filePath(ix))
-        if places.is_dir(p):
-            self._origin = None
-            self._want = str(p)
-            self.navigateRequested.emit(p)
-
-    def _dir_loaded(self, _path):
-        if self._pend.isActive():
-            self._sync_tree()
-
-    def _sync_tree(self):
-        """현재 폴더까지 펼치고 선택한다(폴더만, 지연 로딩이라 목록이 도착할 때마다 한 번 더 맞춘다)"""
-        if not self._want:
+    def _expanded(self, ix):
+        it = self._item(ix)
+        if it is None:
             return
-        ix = self.model.index(self._want)
-        if not ix.isValid():
+        if it.data(R_KIND) == "header":
+            if not self._building:
+                self._folded.discard(it.data(R_SEC))
+                self._save_fold()
             return
-        chain = []
-        q = ix
-        while q.isValid() and q != self.tree.rootIndex():
-            chain.append(q)
-            q = q.parent()
-        for q in reversed(chain):
-            self.tree.expand(q)
-        sm = self.tree.selectionModel()
-        sm.blockSignals(True)
-        self.tree.setCurrentIndex(ix)
-        sm.blockSignals(False)
-        self.tree.scrollTo(ix, QAbstractItemView.PositionAtCenter)
+        self._load(it)
+
+    def _collapsed(self, ix):
+        it = self._item(ix)
+        if it is not None and it.data(R_KIND) == "header" and not self._building:
+            self._folded.add(it.data(R_SEC))
+            self._save_fold()
+
+    def _save_fold(self):
+        if self.cfg is not None:
+            self.cfg.setValue("sb_fold", sorted(self._folded))
+
+    # ---------- 하위 폴더 지연 로딩(스레드) ----------
+    def _load(self, it: QStandardItem):
+        if it.data(R_STATE) == ST_LOADING or not it.data(R_PATH):
+            return
+        pix = QPersistentModelIndex(it.index())
+        if any(v == pix for v in self._jobs.values()):
+            return
+        it.setData(ST_LOADING, R_STATE)
+        self._jid += 1
+        self._jobs[self._jid] = pix
+        self._pool.start(_Scan(self._jid, str(it.data(R_PATH)), self._bridge))
+
+    def _scanned(self, jid: int, names):
+        pix = self._jobs.pop(jid, None)
+        if pix is None or not pix.isValid():
+            return
+        it = self.model.itemFromIndex(self.model.index(pix.row(), 0, pix.parent()))
+        if it is None:
+            return
+        self._merge(it, names or [], first=(it.rowCount() == 0 or it.child(0).data(R_KIND) == "loading"))
+
+    def _merge(self, it: QStandardItem, subs: list, first: bool):
+        sec = it.data(R_SEC)
+        if first:
+            it.removeRows(0, it.rowCount())          # 자리표시 지우기
+            pix = QPersistentModelIndex(it.index())
+            self._fill_chunk(pix, sec, subs, 0)
+            return
+        have = {}
+        for r in range(it.rowCount()):
+            c = it.child(r)
+            have[_key(c.data(R_PATH))] = c
+        want = {_key(p) for _n, p, _o in subs}
+        for k, c in list(have.items()):
+            if k not in want:
+                it.removeRow(c.row())
+        row = 0
+        for n, p, ok in subs:
+            k = _key(p)
+            c = have.get(k)
+            if c is not None and c.parent() is it:
+                row = c.row() + 1
+                continue
+            it.insertRow(row, self._sub(n, p, ok, sec))
+            row += 1
+        it.setData(ST_DONE, R_STATE)
+        self._after_load()
+
+    @staticmethod
+    def _sub(name, path, ok, sec):
+        return Sidebar._mk("sub", disp(name), path, "folder", ok, sec, True)
+
+    def _fill_chunk(self, pix, sec, subs, at):
+        if not pix.isValid():
+            return
+        it = self.model.itemFromIndex(self.model.index(pix.row(), 0, pix.parent()))
+        if it is None:
+            return
+        part = subs[at:at + CHUNK]
+        if part:
+            it.appendRows([self._sub(n, p, ok, sec) for n, p, ok in part])
+        if at + CHUNK < len(subs):
+            QTimer.singleShot(0, lambda: self._fill_chunk(pix, sec, subs, at + CHUNK))
+            return
+        it.setData(ST_DONE, R_STATE)
+        self._after_load()
+
+    def _after_load(self):
+        if self._walk:
+            self._advance()
 
     # ---------- 현재 폴더 따라가기 ----------
     def set_current(self, path):
         self._current = Path(path) if path else None
-        if self._origin is not None and self._current is not None and self._origin[1] != _key(self._current):
+        if self._origin is not None:
+            oi = self._item(self.model.index(self._origin.row(), 0, self._origin.parent())) if self._origin.isValid() else None
+            if oi is not None and self._current is not None and _key(oi.data(R_PATH)) == _key(self._current):
+                self._select(oi)
+                return
             self._origin = None
-        self._select_list()
-        self._want = str(self._current) if self._current else None
-        if not self._want:
-            self.tree.clearSelection()
-        elif self.isVisible():          # 보일 때만, 그것도 한 박자 미뤄 폴더 이동(나열 시작)을 막지 않는다
-            self._pend.start()
-            QTimer.singleShot(0, self._sync_tree)
+        if self.isVisible():
+            self._locate()
 
     def showEvent(self, e):
         super().showEvent(e)
-        if self._want:
-            self._pend.start()
-            QTimer.singleShot(0, self._sync_tree)
+        self.refresh()
+        self._locate()
+
+    def _select(self, it):
+        sm = self.tree.selectionModel()
+        sm.blockSignals(True)
+        if it is None:
+            self.tree.clearSelection()
+            self.tree.setCurrentIndex(self.model.index(-1, -1))
+        else:
+            self.tree.setCurrentIndex(it.index())
+        sm.blockSignals(False)
+        self.tree.viewport().update()
+
+    def _roots(self):
+        for sec in ("fav", "loc"):
+            h = self.heads[sec]
+            for r in range(h.rowCount()):
+                c = h.child(r)
+                if c.flags() & Qt.ItemIsEnabled:
+                    yield sec, c
+
+    def _locate(self):
+        """현재 폴더를 한 곳에서만 강조: 품은 가장 깊은 즐겨찾기/위치 아래로 펼쳐 선택(없으면 최근 항목, 그것도 없으면 해제)"""
+        self._walk = False
+        cur = self._current
+        if cur is None:
+            self._select(None)
+            return
+        ck = PurePath(_key(cur))
+        best = None
+        for sec, c in self._roots():
+            try:
+                rel = ck.relative_to(PurePath(_key(c.data(R_PATH))))
+            except ValueError:
+                continue
+            score = len(PurePath(_key(c.data(R_PATH))).parts) * 2 + (1 if sec == "fav" else 0)
+            if best is None or score > best[0]:
+                best = (score, c, rel.parts)
+        if best is None:
+            h = self.heads["recent"]
+            for r in range(h.rowCount()):
+                c = h.child(r)
+                if c.data(R_KIND) == "recent" and _key(c.data(R_PATH)) == _key(cur):
+                    self._select(c)
+                    return
+            self._select(None)
+            return
+        self._root, self._parts = best[1], best[2]
+        self._walk = True
+        self._advance()
+
+    def _advance(self):
+        it = self._root
+        if not it.index().isValid():
+            return
+        for part in self._parts:
+            if it.data(R_STATE) != ST_DONE:
+                if not self.tree.isExpanded(it.index()):
+                    self.tree.expand(it.index())            # 펼치면 읽기 시작
+                self._load(it)
+                self._select(it)
+                return                                      # 읽기가 끝나면 _after_load 가 다시 부른다
+            self.tree.expand(it.index())
+            nxt = None
+            for r in range(it.rowCount()):
+                c = it.child(r)
+                if _key(os.path.basename(str(c.data(R_PATH)))) == part:
+                    nxt = c
+                    break
+            if nxt is None:
+                break                                       # 숨김 폴더 등 목록에 없다: 가장 가까운 윗 폴더를 선택
+            it = nxt
+        self._walk = False
+        self._select(it)
+        self.tree.scrollTo(it.index(), QAbstractItemView.EnsureVisible)
+
+    # ---------- 점검·바깥에서 항목 찾기 ----------
+    def find_item(self, path, sec=None, kind=None):
+        """보이는 트리에서 경로가 같은 첫 항목(구역 sec·종류 kind 로 좁힐 수 있다)"""
+        k = _key(path)
+
+        def walk(parent):
+            for r in range(parent.rowCount()):
+                c = parent.child(r)
+                if c is None:
+                    continue
+                if c.data(R_PATH) and _key(c.data(R_PATH)) == k and (sec is None or c.data(R_SEC) == sec) \
+                        and (kind is None or c.data(R_KIND) == kind):
+                    return c
+                if self.tree.isExpanded(c.index()):
+                    f = walk(c)
+                    if f is not None:
+                        return f
+            return None
+        for s in ("recent", "fav", "loc"):
+            h = self.heads[s]
+            if self.tree.isExpanded(h.index()):
+                f = walk(h)
+                if f is not None:
+                    return f
+        return None
+
+    def selected_paths(self) -> list[str]:
+        return [str(self.model.itemFromIndex(i).data(R_PATH)) for i in self.tree.selectionModel().selectedIndexes()]
 
     # ---------- 우클릭 ----------
     def _fav_menu(self, path: str, extra=()):
@@ -318,25 +628,15 @@ class Sidebar(QWidget):
             m.addAction(text, fn).setToolTip(T("sidebar_list"))
         return m
 
-    def _list_menu(self, pos: QPoint):
-        it = self.list.itemAt(pos)
-        if it is None or it.data(R_KIND) in ("header", "none"):
+    def _menu_at(self, pos: QPoint):
+        it = self._item(self.tree.indexAt(pos))
+        if it is None or it.data(R_KIND) in ("header", "none", "more", "loading", "fav_default"):
             return
         kind, path = it.data(R_KIND), it.data(R_PATH)
-        if kind == "fav_default":
-            return
         extra = ()
         if kind == "recent":
             extra = ((tr("sb.forget"), lambda: self._forget(path)),)
         m = self._fav_menu(path, extra)
-        self._menu = m
-        m.exec(self.list.viewport().mapToGlobal(pos))
-
-    def _tree_menu(self, pos: QPoint):
-        ix = self.tree.indexAt(pos)
-        if not ix.isValid():
-            return
-        m = self._fav_menu(self.model.filePath(ix))
         self._menu = m
         m.exec(self.tree.viewport().mapToGlobal(pos))
 

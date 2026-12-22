@@ -1069,11 +1069,11 @@ key(Qt.Key_Tab); pump(200)
 check("Tab 다시 = 사이드바 펴기", win.browser.sidebar.isVisible() and win.act_sidebar.isChecked(),
       f"vis={win.browser.sidebar.isVisible()} want={win.browser.sidebar_on} fs={win.isFullScreen()} mode={win.mode}")
 # 뷰어 중 사이드바 폴더 클릭 → 썸네일 화면으로 그 폴더
-sbl = win.browser.sidebar.list
-home_it = next((sbl.item(i) for i in range(sbl.count()) if sbl.item(i).data(0x100) == str(Path.home())), None)
+sbv = win.browser.sidebar.tree
+home_it = win.browser.sidebar.find_item(Path.home(), sec="fav", kind="fav_default")
 if home_it is not None:
-    sbl.scrollToItem(home_it); pump(60)
-    QTest.mouseClick(sbl.viewport(), Qt.LeftButton, Qt.NoModifier, sbl.visualItemRect(home_it).center()); pump(300)
+    sbv.scrollTo(home_it.index()); pump(60)
+    QTest.mouseClick(sbv.viewport(), Qt.LeftButton, Qt.NoModifier, sbv.visualRect(home_it.index()).center()); pump(300)
     check("뷰어 중 사이드바 폴더 클릭 → 썸네일 화면으로 그 폴더", win.mode == "browser" and wait(lambda: b.folder == Path.home()) and not win.controls.isVisible(),
           f"{win.mode} {b.folder}")
 else:
