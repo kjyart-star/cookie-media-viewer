@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractListModel, QItemSelectionModel as SM, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool,
+    QAbstractListModel, QItemSelection, QItemSelectionModel as SM, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool,
     QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
@@ -475,6 +475,7 @@ class ThumbDelegate(QStyledItemDelegate):
 # ================= 보기 =================
 class GridView(QListView):
     activatedItem = Signal(object)
+    itemClicked = Signal(object)    # 수정키 없이 왼쪽 버튼으로 한 번 눌렀다 뗀 항목(= 열기). Cmd/Ctrl/Shift 클릭은 선택용이라 보내지 않는다.
     upRequested = Signal()
     backRequested = Signal()
     forwardRequested = Signal()
@@ -495,6 +496,44 @@ class GridView(QListView):
         self.setMouseTracking(True)
         self.setFrameShape(QListView.NoFrame)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
+        self._press_ix = QModelIndex()
+        self._press_mods = Qt.NoModifier
+        self._anchor = -1           # Shift+클릭 범위의 기준(마지막으로 일반·Cmd/Ctrl 클릭한 행)
+
+    def focusNextPrevChild(self, _next):
+        return False                # Tab 은 포커스 이동이 아니라 창 단축키(사이드바 접기/펴기)로 쓴다
+
+    def mousePressEvent(self, e):
+        mods = e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier | Qt.AltModifier)
+        ix = self.indexAt(e.position().toPoint())
+        if e.button() == Qt.LeftButton:
+            self._press_ix, self._press_mods = ix, mods
+            if not ix.isValid():
+                if not mods:
+                    self.clearSelection()       # 빈 곳을 누르면 전체 해제
+                    self.setCurrentIndex(QModelIndex())
+                self._anchor = -1
+                super().mousePressEvent(e)
+                return
+            if mods & Qt.ShiftModifier and not mods & (Qt.AltModifier | Qt.MetaModifier):
+                # 아이콘 보기의 기본 Shift 선택은 그림 위치의 사각형이라, 이름 순서대로 앵커~누른 곳 범위를 직접 고른다
+                a = self._anchor if self._anchor >= 0 else (self.currentIndex().row() if self.currentIndex().isValid() else ix.row())
+                lo, hi = sorted((a, ix.row()))
+                sel = QItemSelection(self.model().index(lo, 0), self.model().index(hi, 0))
+                sm = self.selectionModel()
+                sm.select(sel, SM.Select if mods & Qt.ControlModifier else SM.ClearAndSelect)
+                sm.setCurrentIndex(ix, SM.NoUpdate)
+                e.accept()
+                return
+            self._anchor = ix.row()
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        if e.button() == Qt.LeftButton and not self._press_mods and self._press_ix.isValid() \
+                and self.indexAt(e.position().toPoint()) == self._press_ix:
+            ix, self._press_ix = self._press_ix, QModelIndex()
+            self.itemClicked.emit(ix)
 
     def keyPressEvent(self, e):
         k, m = e.key(), e.modifiers()
@@ -663,13 +702,17 @@ class Browser(QWidget):
     slotDropped = Signal(int, list)      # (슬롯 0~3, [Entry])
     folderChanged = Signal(object)
     sidebarToggled = Signal(bool)        # 사이드바를 접거나 폈다(메뉴 체크·단추 동기)
+    folderPicked = Signal(object)        # 바깥에 놓인 사이드바에서 폴더를 골랐다(external_sidebar=True 일 때)
 
-    def __init__(self, parent=None, compact: bool = False):
+    def __init__(self, parent=None, compact: bool = False, external_sidebar: bool = False):
         """compact=True 는 뷰어 왼쪽 파일 패널용 축소판: 같은 모델·나열·썸네일·시퀀스 묶기를 쓰고,
         머리(이동·즐겨찾기·경로·검색·정렬·보기 방식)와 한 번 클릭 열기만 다르다."""
         super().__init__(parent)
         self.setObjectName("panelbrowser" if compact else "browser")
         self.compact = compact
+        self.split = None                # 사이드바를 이 안에 둘 때만 있는 가로 스플리터
+        self.external_sidebar = bool(external_sidebar) and not compact   # True 면 사이드바는 메인 창 스플리터가 맡는다
+        self._sb_want = True
         self.cfg = None
         self.mode = "list" if compact else "grid"
         self._open_srcs: list = []
@@ -768,6 +811,8 @@ class Browser(QWidget):
         self.view.setItemDelegate(self.delegate)
         self.view.resized.connect(self._apply_cell)
         self.view.activatedItem.connect(self._activate)
+        if not compact:
+            self.view.itemClicked.connect(self._open_clicked)   # 한 번 클릭 = 열기(폴더는 더블클릭·Enter)
         self.view.upRequested.connect(self.go_up)
         self.view.backRequested.connect(self.go_back)
         self.view.forwardRequested.connect(self.go_forward)
@@ -810,19 +855,22 @@ class Browser(QWidget):
             rv.addWidget(self.tray)
             self.sidebar = Sidebar()
             self.sidebar.navigateRequested.connect(self._sidebar_go)
-            self.split = QSplitter(Qt.Horizontal)
-            self.split.setChildrenCollapsible(True)
-            self.split.setHandleWidth(1)
-            self.split.addWidget(self.sidebar)
-            self.split.addWidget(right)
-            self.split.setCollapsible(1, False)
-            self.split.setStretchFactor(0, 0)
-            self.split.setStretchFactor(1, 1)
-            self.split.setSizes([self.sidebar_w, 1000])
-            self.split.splitterMoved.connect(self._sidebar_moved)
             self.b_sidebar.setChecked(True)
             self.b_sidebar.clicked.connect(lambda _c=False: self.set_sidebar(self.b_sidebar.isChecked()))
-            v.addWidget(self.split, 1)
+            if self.external_sidebar:
+                v.addWidget(right, 1)    # 사이드바는 메인 창의 가로 스플리터 맨 왼쪽에 놓인다(폭·보이기는 창이 맡음)
+            else:
+                self.split = QSplitter(Qt.Horizontal)
+                self.split.setChildrenCollapsible(True)
+                self.split.setHandleWidth(1)
+                self.split.addWidget(self.sidebar)
+                self.split.addWidget(right)
+                self.split.setCollapsible(1, False)
+                self.split.setStretchFactor(0, 0)
+                self.split.setStretchFactor(1, 1)
+                self.split.setSizes([self.sidebar_w, 1000])
+                self.split.splitterMoved.connect(self._sidebar_moved)
+                v.addWidget(self.split, 1)
         else:
             self._build_compact(v)
 
@@ -894,21 +942,28 @@ class Browser(QWidget):
     # ---------- 폴더 사이드바(썸네일 화면 전용) ----------
     @property
     def sidebar_on(self) -> bool:
-        return not self.compact and not self.sidebar.isHidden()
+        if self.compact:
+            return False
+        return self._sb_want if self.split is None else not self.sidebar.isHidden()
 
     def set_sidebar(self, on: bool, save: bool = True):
         """사이드바 보이기/숨기기. 숨기면 마지막 폭을 기억해 다시 폈을 때 그 폭으로 돌아온다."""
         if self.compact:
             return
         on = bool(on)
-        if not on and not self.sidebar.isHidden():
-            self.sidebar_w = max(self.sidebar_w, self.split.sizes()[0]) if self.split.sizes()[0] > 60 else self.sidebar_w
-        self.sidebar.setVisible(on)
-        if on:
-            total = max(self.split.width(), 600)
-            self.split.setSizes([self.sidebar_w, max(100, total - self.sidebar_w)])
-            if self.folder is not None:
+        if self.split is None:   # 바깥 스플리터(메인 창)가 폭·보이기를 맡는다: 여기서는 원하는 상태만 기록하고 알린다
+            self._sb_want = on
+            if on and self.folder is not None:
                 self.sidebar.set_current(self.folder)
+        else:
+            if not on and not self.sidebar.isHidden():
+                self.sidebar_w = max(self.sidebar_w, self.split.sizes()[0]) if self.split.sizes()[0] > 60 else self.sidebar_w
+            self.sidebar.setVisible(on)
+            if on:
+                total = max(self.split.width(), 600)
+                self.split.setSizes([self.sidebar_w, max(100, total - self.sidebar_w)])
+                if self.folder is not None:
+                    self.sidebar.set_current(self.folder)
         self.b_sidebar.blockSignals(True)
         self.b_sidebar.setChecked(on)
         self.b_sidebar.blockSignals(False)
@@ -929,6 +984,9 @@ class Browser(QWidget):
 
     def _sidebar_go(self, p):
         p = Path(p)
+        if self.external_sidebar:    # 뷰어 화면에서도 눌릴 수 있으니 어느 화면으로 갈지는 메인 창이 정한다
+            self.folderPicked.emit(p)
+            return
         if p != self.folder or self._loading:
             self.navigate(p)
         self.view.setFocus()
@@ -1303,6 +1361,15 @@ class Browser(QWidget):
         self.empty.setGeometry(0, 0, self.view.viewport().width(), 80)
 
     # ---------- 선택 ----------
+    def clear_selection(self):
+        """Esc·빈 곳 클릭: 선택을 모두 푼다"""
+        self.view.clearSelection()
+        self._update_state()
+
+    def _open_clicked(self, ix):
+        if ix.isValid() and ix.row() < len(self.model.items) and self.model.items[ix.row()].kind != "folder":
+            self._activate(ix)
+
     def selected_items(self) -> list[Item]:
         rows = sorted(i.row() for i in self.view.selectionModel().selectedIndexes())
         return [self.model.items[r] for r in rows]

@@ -64,7 +64,7 @@ class MainWindow(QMainWindow):
         self.sync = SyncController(self.canvas, self)
         self.overlay = SlotOverlay(self.canvas, self.sync, self.canvas)
         self.panel = FilePanel()
-        self.browser = Browser()
+        self.browser = Browser(external_sidebar=True)   # 폴더 사이드바는 아래 가로 스플리터 맨 왼쪽에 놓는다
         self.board = Board(self.cfg)
         self.updater = UpdateController(self)
         self.stack = QStackedWidget()
@@ -74,7 +74,9 @@ class MainWindow(QMainWindow):
         self.mode = "viewer"            # viewer | browser | board
         self._from_board = False        # 뷰어를 보드에서 열었으면 Esc 로 보드에 돌아간다
         self._board_opacity = 100
-        self.panel_want = True
+        self.panel_want = False         # 옛 파일 패널(뷰어 왼쪽 작은 목록)은 기본 숨김 — Finder 사이드바·썸네일이 그 역할
+        self._panel_w = 230
+        self._opened_at = 0.0           # 방금 열었는지(더블클릭의 둘째 클릭이 뷰어를 바로 닫지 않게)
         self.folder_open = "thumbs"     # 폴더를 열면: thumbs(썸네일부터) | first(첫 파일부터)
         self.autonext = False
         self.deinterlace = False
@@ -92,10 +94,14 @@ class MainWindow(QMainWindow):
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setHandleWidth(5)
         self.splitter.setChildrenCollapsible(False)
-        self.splitter.addWidget(self.panel)
-        self.splitter.addWidget(self.stack)
+        self.splitter.addWidget(self.browser.sidebar)   # 0: 폴더 사이드바(썸네일·뷰어 화면에서 보임)
+        self.splitter.addWidget(self.panel)             # 1: 옛 파일 패널(기본 숨김)
+        self.splitter.addWidget(self.stack)             # 2: 썸네일 / 뷰어 / 보드
         self.splitter.setStretchFactor(0, 0)
-        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setStretchFactor(2, 1)
+        self.splitter.setCollapsible(0, True)           # 끝까지 끌면 접힘(_split_moved 가 접힘으로 기록)
+        self.splitter.splitterMoved.connect(self._split_moved)
         root = QVBoxLayout()
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
@@ -148,7 +154,7 @@ class MainWindow(QMainWindow):
         h.addWidget(self.st_pix)
 
     def _build_modebar(self):
-        """위쪽 화면 전환 줄: 뷰어 / 썸네일 / 보드"""
+        """위쪽 전환 줄: 「보드」 토글 하나만(보드 ↔ Finder). 뷰어/썸네일 전환은 화면 안에서(클릭 열기·더블클릭/Esc 복귀)"""
         self.modebar = QWidget()
         self.modebar.setObjectName("modebar")
         self.modebar.setFixedHeight(30)
@@ -156,26 +162,20 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(8, 3, 8, 3)
         h.setSpacing(2)
         self.mode_btns: dict[str, QToolButton] = {}
-        grp = QButtonGroup(self.modebar)
-        grp.setExclusive(True)
-        for m, aid in (("viewer", "mode_viewer"), ("browser", "mode_browser"), ("board", "mode_board")):
-            b = QToolButton()
-            b.setObjectName("modebtn")
-            b.setCheckable(True)
-            b.setFocusPolicy(Qt.NoFocus)
-            b.setFixedHeight(22)
-            b.clicked.connect(lambda _c=False, a=aid: AC.BY_ID[a].cb(self))
-            grp.addButton(b)
-            h.addWidget(b)
-            self.mode_btns[m] = b
+        b = QToolButton()
+        b.setObjectName("modebtn")
+        b.setCheckable(True)
+        b.setFocusPolicy(Qt.NoFocus)
+        b.setFixedHeight(22)
+        b.clicked.connect(lambda _c=False: self.toggle_board())
+        h.addWidget(b)
+        self.mode_btns["board"] = b
         h.addStretch(1)
-        self.mode_btns["viewer"].setChecked(True)
         self._retranslate_modebar()
 
     def _retranslate_modebar(self):
-        for m, aid in (("viewer", "mode_viewer"), ("browser", "mode_browser"), ("board", "mode_board")):
-            self.mode_btns[m].setText(tr(f"mode.{m}"))
-            self.mode_btns[m].setToolTip(AC.tip(aid))
+        self.mode_btns["board"].setText(tr("mode.board"))
+        self.mode_btns["board"].setToolTip(AC.tip("mode_board"))
 
     def _act(self, menu: QMenu, text: str, fn, keys: str = "", checkable=False, checked=False, group=None, tip=""):
         """동적 메뉴 항목(최근 파일·트랙 등). 표에 있는 동작은 _build_menus 가 만든다."""
@@ -363,7 +363,7 @@ class MainWindow(QMainWindow):
     def _wire(self):
         c, s, ct = self.canvas, self.sync, self.controls
         c.layoutChanged.connect(self._layout_changed)
-        c.doubleClicked.connect(self.toggle_fullscreen)
+        c.doubleClicked.connect(self._canvas_double)
         c.pixelHovered.connect(self._pixel)
         c.slotsChanged.connect(self._slots_changed)
         c.activeSlotChanged.connect(self._active_changed)
@@ -391,7 +391,8 @@ class MainWindow(QMainWindow):
         self.panel.br.viewModeChanged.connect(self._panel_mode_changed)
         b = self.browser
         b.openRequested.connect(self.open_from_browser)
-        b.sidebarToggled.connect(lambda on: self.act_sidebar.setChecked(on))
+        b.sidebarToggled.connect(self._sidebar_toggled)
+        b.folderPicked.connect(self.show_browser)       # 사이드바 폴더 → 썸네일 화면(뷰어 중이면 돌아간다)
         b.compareRequested.connect(self.send_compare)
         b.viewerRequested.connect(self.show_viewer)
         b.slotDropped.connect(self.load_into_slot)
@@ -424,8 +425,8 @@ class MainWindow(QMainWindow):
         self.set_loop_mode(as_int(q.value("loop_mode"), 0))
         self.controls.spin_fps.setValue(float(q.value("seq_fps", 24) or 24))
         self.toggle_labels(as_bool(q.value("labels"), True))
-        self.splitter.setSizes([as_int(q.value("panel_width"), 230), 1000])
-        self.set_panel(as_bool(q.value("panel"), True))
+        self._panel_w = max(160, as_int(q.value("panel_width"), 230))
+        self.set_panel(as_bool(q.value("panel_on"), False))
         self._want_top = as_bool(q.value("always_on_top"))
         self.folder_open = "first" if str(q.value("folder_open", "thumbs")) == "first" else "thumbs"
         self.set_autonext(as_bool(q.value("autonext")))
@@ -434,9 +435,43 @@ class MainWindow(QMainWindow):
         self.browser.load(q)
         self.board.set_bg(str(q.value("board_bg", "dark")))
 
+    def focusNextPrevChild(self, _next):
+        return False    # Tab 은 포커스 이동이 아니라 창 단축키(사이드바 접기/펴기)로 쓴다
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.panel.setMaximumWidth(max(160, int(self.width() * 0.7)))   # 패널은 창의 70% 까지
+
+    # ---- 가로 스플리터: [사이드바] [옛 패널] [화면] ----
+    def _layout_split(self, fullscreen: bool | None = None):
+        """화면 전환·접기·전체화면 뒤에 사이드바 보임 여부(보드·전체화면에서는 숨김)와 폭을 다시 정한다.
+        fullscreen 은 전체 화면을 방금 나왔을 때(창 상태가 아직 갱신 전) False 로 넘긴다."""
+        b = self.browser
+        fs = self.isFullScreen() if fullscreen is None else fullscreen
+        sb_vis = b.sidebar_on and self.mode != "board" and not fs
+        b.sidebar.setVisible(sb_vis)
+        sw = b.sidebar_w if sb_vis else 0
+        pw = self._panel_w if not self.panel.isHidden() else 0
+        total = max(self.splitter.width(), 600)
+        self.splitter.setSizes([sw, pw, max(100, total - sw - pw - self.splitter.handleWidth() * (bool(sw) + bool(pw)))])
+
+    def _split_moved(self, _pos, _idx):
+        """손잡이를 끌어 폭을 바꾼다. 사이드바를 끝까지 끌면 접힌 것으로 본다(단추·Tab·F7 로 다시 편다)."""
+        sz = self.splitter.sizes()
+        b = self.browser
+        if not b.sidebar.isHidden() and b.sidebar_on:
+            if sz[0] < 90:
+                b.set_sidebar(False)
+                return
+            if sz[0] != b.sidebar_w:
+                b.sidebar_w = sz[0]
+                self.cfg.setValue("sb_width", sz[0])
+        if not self.panel.isHidden() and sz[1] >= 160:
+            self._panel_w = sz[1]
+
+    def _sidebar_toggled(self, on: bool):
+        self.act_sidebar.setChecked(on)
+        self._layout_split()
 
     def _panel_mode_changed(self, mode: str):
         if hasattr(self, "pv_acts"):
@@ -465,9 +500,8 @@ class MainWindow(QMainWindow):
         q.setValue("loop_mode", self.controls.loop_mode)
         q.setValue("seq_fps", self.controls.spin_fps.value())
         q.setValue("labels", self.overlay.show_labels)
-        q.setValue("panel", self.panel_want)
-        if self.panel.isVisible():
-            q.setValue("panel_width", self.splitter.sizes()[0])
+        q.setValue("panel_on", self.panel_want)
+        q.setValue("panel_width", self._panel_w)
         q.setValue("always_on_top", self.always_on_top)
         q.setValue("folder_open", self.folder_open)
         q.setValue("autonext", self.autonext)
@@ -564,10 +598,15 @@ class MainWindow(QMainWindow):
 
     def _mode_changed(self):
         """화면 전환 뒤 공통 정리: 전환 줄 표시·창 투명도(보드에서만 적용)·메뉴 확인 표시·제목"""
-        self.mode_btns[self.mode].setChecked(True)
+        self.mode_btns["board"].setChecked(self.mode == "board")
+        self._layout_split()
         self.setWindowOpacity(self._board_opacity / 100.0 if self.mode == "board" else 1.0)
         self._update_title()
         self._status()
+
+    def show_start(self):
+        """앱을 켰을 때 첫 화면: 마지막 폴더의 썸네일(Finder)"""
+        self.show_browser(Path(self._start_dir()))
 
     def show_viewer(self):
         if self.mode == "viewer":
@@ -657,6 +696,30 @@ class MainWindow(QMainWindow):
         self.browser.view.setFocus()
         self._mode_changed()
 
+    def toggle_board(self):
+        """위쪽 「보드」 단추: 보드로 갔다가, 보드에서 다시 누르면 Finder(썸네일)로 돌아온다"""
+        if self.mode == "board":
+            self.show_browser(self.browser.folder)
+        else:
+            self.show_board()
+
+    def _canvas_double(self):
+        """뷰어를 더블클릭하면 썸네일로 돌아간다(전체 화면은 Enter·단추). 더블클릭으로 열었을 때의 둘째 클릭은 무시한다."""
+        if time.monotonic() - self._opened_at < QApplication.doubleClickInterval() / 1000.0 + 0.15:
+            return
+        if self.isFullScreen():
+            self.toggle_fullscreen()
+        self.back_to_browser()
+
+    def back_to_browser(self):
+        """뷰어 → 썸네일(보드에서 연 뷰어면 보드로)"""
+        if self.mode != "viewer":
+            return
+        if self._from_board:
+            self.show_board()
+        else:
+            self.show_browser()
+
     def toggle_browser(self):
         if self.mode == "viewer":
             self.show_browser()
@@ -670,10 +733,9 @@ class MainWindow(QMainWindow):
         if self.isFullScreen():
             self.toggle_fullscreen()
         elif self.mode == "viewer":
-            if self._from_board:
-                self.show_board()
-            else:
-                self.show_browser()
+            self.back_to_browser()
+        elif self.mode == "browser":
+            self.browser.clear_selection()
         elif self.mode == "board":
             self.board.clear_selection()
 
@@ -687,6 +749,7 @@ class MainWindow(QMainWindow):
         """썸네일을 열면 뷰어로. 뷰어의 이전/다음 파일은 브라우저의 현재 정렬·검색 순서를 따른다."""
         if self.browser.folder is not None:
             self._panel_follow_browser()
+        self._opened_at = time.monotonic()
         self.show_viewer()
         self._load_entries([e], self.canvas.active_slot)
         self._add_recent(e.path)
@@ -1270,12 +1333,13 @@ class MainWindow(QMainWindow):
         avail = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         ex, ey = self.width() - c.width(), self.height() - c.height()
         k = min(1.0, (avail.width() - ex - 24) / lw, (avail.height() - ey - 48) / lh)
+        sw = self.browser.sidebar.width() if self.browser.sidebar.isVisible() else 0
         pw = self.panel.width() if self.panel.isVisible() else 0
         self.resize(max(self.minimumWidth(), round(lw * k) + ex), max(self.minimumHeight(), round(lh * k) + ey))
 
         def settle():   # 창이 줄어들 때 스플리터가 패널을 먼저 줄이지 않게 패널 폭을 그대로 두고 남는 폭을 화면에
-            if pw:
-                self.splitter.setSizes([pw, max(1, self.splitter.width() - pw - self.splitter.handleWidth())])
+            if pw or sw:
+                self.splitter.setSizes([sw, pw, max(1, self.splitter.width() - sw - pw - self.splitter.handleWidth() * (bool(sw) + bool(pw)))])
             c.fit()
         settle()
         QTimer.singleShot(60, settle)
@@ -1404,6 +1468,7 @@ class MainWindow(QMainWindow):
         """파일 목록 패널. 썸네일 브라우저·보드 화면에서는 가리고(격자가 그 역할), 뷰어로 돌아오면 원래대로"""
         self.panel_want = bool(on)
         self.panel.setVisible(bool(on) and self.mode == "viewer")
+        self._layout_split()
         self.act_panel.setChecked(bool(on))
         self.controls.b_panel.blockSignals(True)
         self.controls.b_panel.setChecked(bool(on))
@@ -1424,8 +1489,10 @@ class MainWindow(QMainWindow):
             for w in self._fs_hidden:
                 w.show()
             self._fs_hidden = []
+            self._layout_split(fullscreen=False)
         else:
-            self._fs_hidden = [w for w in (self.menuBar(), self.modebar, self.panel, self.statusbar) if w.isVisible()]
+            self._fs_hidden = [w for w in (self.menuBar(), self.modebar, self.browser.sidebar, self.panel, self.statusbar)
+                               if w.isVisible()]
             for w in self._fs_hidden:
                 w.hide()
             self.showFullScreen()

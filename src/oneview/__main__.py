@@ -70,6 +70,8 @@ def main() -> int:
     paths = [a for a in args if not a.startswith("--")]
     if paths:
         QTimer.singleShot(0, lambda: win.open_paths(paths))
+    else:
+        QTimer.singleShot(0, win.show_start)   # 인자가 없으면 마지막 폴더의 썸네일(Finder 화면)에서 시작
     if "--update-now" in args:   # 숨은 옵션: 시험용. 새 버전이 있으면 묻지 않고 바로 내려받아 교체한다
         QTimer.singleShot(1500, lambda: win.updater.check(manual=False, auto_install=True))
     else:
