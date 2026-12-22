@@ -60,3 +60,36 @@ def sample(fmt: str, seq: bool) -> str:
     """이 형식에서 가장 길 수 있는 글(라벨 폭 계산용)"""
     f = "0000000 (00000)" if seq else "0000000"
     return _join(fmt, "-00:00:00.000", "-00:00:00:00", f)
+
+
+_FRAME_RE = None
+
+
+def parse_position(text: str, fps: float, first: int | None = None):
+    """「위치로 가기」 입력 -> ('time', 초) | ('frame', 0 기준 프레임 번호) | None(읽을 수 없음).
+    시간: 83.5 · 1:23.5 · 01:02:03.250 / 프레임: f120 · 120f · #120 · 프레임 120 (화면에 보이는 번호, 시퀀스는 파일 번호)
+    / 타임코드: 00:01:23:12 (콜론 네 개, 마지막이 프레임)"""
+    import re
+
+    t = (text or "").strip().lower().replace(",", ".")
+    if not t:
+        return None
+    fps = fps or 24.0
+    base = first if first is not None else 1
+    m = re.fullmatch(r"(?:f|#|frame\s*|\ud504\ub808\uc784\s*)(\d+)", t) or re.fullmatch(r"(\d+)\s*(?:f|\ud504\ub808\uc784)", t)
+    if m:
+        return "frame", max(0, int(m.group(1)) - base)
+    parts = t.split(":")
+    try:
+        if len(parts) == 4:
+            h, mi, s, f = (int(x) for x in parts)
+            return "frame", ((h * 60 + mi) * 60 + s) * max(1, round(fps)) + f
+        if 1 <= len(parts) <= 3:
+            vals = [float(x) for x in parts]
+            sec = 0.0
+            for v in vals:
+                sec = sec * 60 + v
+            return "time", max(0.0, sec)
+    except ValueError:
+        return None
+    return None

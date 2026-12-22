@@ -96,6 +96,7 @@ ACTIONS: list = [
     Sep("file"),
     A("screenshot", "file", "Ctrl+E Ctrl+S", lambda w: w.save_screenshot()),
     A("screenshot_dir", "file", "", lambda w: w.choose_screenshot_dir()),
+    A("shot_open", "file", "", lambda w: w.open_screenshot_dir()),
     Sep("file"),
     A("settings", "file", "Ctrl+,", lambda w: w.show_settings()),
     A("keysettings", "file", "", lambda w: w.show_key_settings()),
@@ -120,9 +121,17 @@ ACTIONS: list = [
     A("seek_end", "play", "End", lambda w: w.seek_end(), ctx=MOTION),
     Sep("play"),
     Sub("play/speed", "_fill_speed"),
-    A("speed_fast", "play", "C", lambda w: w.speed_step(1), ctx=MOTION),
-    A("speed_slow", "play", "X", lambda w: w.speed_step(-1), ctx=MOTION),
-    A("speed_reset", "play", "Z", lambda w: w.set_speed(1.0), ctx=MOTION),
+    Sep("play/speed"),
+    A("speed_fast", "play/speed", "C", lambda w: w.speed_step(1), ctx=MOTION),
+    A("speed_slow", "play/speed", "X", lambda w: w.speed_step(-1), ctx=MOTION),
+    A("speed_x2", "play/speed", "", lambda w: w.speed_mul(2.0), ctx=MOTION),
+    A("speed_half", "play/speed", "", lambda w: w.speed_mul(0.5), ctx=MOTION),
+    A("speed_up10", "play/speed", "", lambda w: w.speed_mul(1.1), ctx=MOTION),
+    A("speed_down10", "play/speed", "", lambda w: w.speed_mul(0.9), ctx=MOTION),
+    Sep("play/speed"),
+    A("speed_reset", "play/speed", "Z", lambda w: w.set_speed(1.0), ctx=MOTION),
+    A("speed_show", "play/speed", "", lambda w: w.show_speed(), ctx=MOTION),
+    A("goto", "play", "Ctrl+G", lambda w: w.goto_position()),
     A("loop_none", "play/loop", "", lambda w: w.set_loop_mode(0), check="loop"),
     A("loop_one", "play/loop", "", lambda w: w.set_loop_mode(1), check="loop"),
     A("loop_all", "play/loop", "", lambda w: w.set_loop_mode(2), check="loop"),
@@ -138,22 +147,41 @@ ACTIONS: list = [
     Sub("play/sub", "_fill_sub"),
     A("load_sub", "play", "", lambda w: w.load_subtitle()),
     Sep("play"),
-    A("file_prev", "play", "PgUp", lambda w: w.step_entry(-1), frame="PgUp Up"),
-    A("file_next", "play", "PgDown", lambda w: w.step_entry(1), frame="PgDown Down"),
+    A("file_prev", "play/playlist", "PgUp", lambda w: w.step_entry(-1), frame="PgUp Up"),
+    A("file_next", "play/playlist", "PgDown", lambda w: w.step_entry(1), frame="PgDown Down"),
+    A("autonext", "play/playlist", "", lambda w: w.set_autonext(not w.autonext), check="toggle"),
+    A("playlist_repeat", "play/playlist", "", lambda w: w.set_playlist_repeat(not w.controls.loop_mode == 2), check="toggle"),
+    Sep("play/playlist"),
+    A("stop_clear", "play/playlist", "", lambda w: w.stop_and_clear()),
+    A("chapter_next", "play/chapters", "Ctrl+PgDown", lambda w: w.chapter_step(1), ctx=MOTION),
+    A("chapter_prev", "play/chapters", "Ctrl+PgUp", lambda w: w.chapter_step(-1), ctx=MOTION),
+    Sep("play/chapters"),
+    Sub("play/chapters/list", "_fill_chapter_list"),
     # 정지 이미지를 볼 때만: 화살표·Space 로도 파일 넘김
     A("img_prev", None, "Left Up", lambda w: w.step_entry(-1), frame="Left", ctx=STILL, grp="play"),
     A("img_next", None, "Right Down Space", lambda w: w.step_entry(1), frame="Right Space", ctx=STILL, grp="play"),
 
     # ---------------- 보기 ----------------
+    A("browser_toggle", "view", "B", lambda w: w.toggle_browser()),
+    Sep("view"),
     A("fit", "view", "Ctrl+0", lambda w: w.canvas.fit()),
     A("actual", "view", "2", lambda w: w.canvas.actual_size()),
     A("zoom_in", "view", "+ =", lambda w: w.canvas.zoom_by(1.25)),
     A("zoom_out", "view", "-", lambda w: w.canvas.zoom_by(1 / 1.25)),
+    A("size_50", "view/size", "", lambda w: w.set_size_percent(50)),
+    A("size_100", "view/size", "", lambda w: w.set_size_percent(100)),
+    A("size_200", "view/size", "", lambda w: w.set_size_percent(200)),
+    A("size_fit", "view/size", "", lambda w: w.canvas.fit()),
+    A("fit_window", "view", "Ctrl+Shift+F", lambda w: w.fit_window()),
     Sep("view"),
-    A("rot_cw", "view", "Alt+R", lambda w: w.canvas.rotate(1)),
-    A("rot_ccw", "view", "Alt+Shift+R", lambda w: w.canvas.rotate(-1)),
-    A("flip_h", "view", "Ctrl+Z", lambda w: w.canvas.flip_horizontal()),
-    A("flip_v", "view", "Ctrl+P", lambda w: w.canvas.flip_vertical()),
+    A("rot_cw", "view/transform", "Alt+R", lambda w: w.canvas.rotate(1)),
+    A("rot_ccw", "view/transform", "Alt+Shift+R", lambda w: w.canvas.rotate(-1)),
+    A("flip_h", "view/transform", "Ctrl+Z", lambda w: w.canvas.flip_horizontal()),
+    A("flip_v", "view/transform", "Ctrl+P", lambda w: w.canvas.flip_vertical()),
+    Sep("view/transform"),
+    A("transform_reset", "view/transform", "", lambda w: w.transform_reset()),
+    Sub("view/video", "_fill_video"),
+    A("deinterlace", "view", "Ctrl+Shift+D", lambda w: w.set_deinterlace(not w.deinterlace), check="toggle"),
     A("ch_rgb", "view/channel", "", lambda w: w.set_channel("rgb"), check="channel"),
     A("ch_r", "view/channel", "", lambda w: w.set_channel("r"), check="channel"),
     A("ch_g", "view/channel", "", lambda w: w.set_channel("g"), check="channel"),
@@ -165,6 +193,7 @@ ACTIONS: list = [
     Sep("view"),
     A("labels", "view", "", lambda w: w.toggle_labels(), check="toggle"),
     A("panel_toggle", "view", "F6 Ctrl+B", lambda w: w.set_panel(not w.panel.isVisible()), check="toggle"),
+    A("panel_thumbs", "view", "", lambda w: w.set_panel_thumbs(not w.panel.thumbs_on), check="toggle"),
     A("fmt_time_frame", "view/timefmt", "", lambda w: w.set_time_format("time_frame"), check="timefmt"),
     A("fmt_time", "view/timefmt", "", lambda w: w.set_time_format("time"), check="timefmt"),
     A("fmt_frame", "view/timefmt", "", lambda w: w.set_time_format("frame"), check="timefmt"),
@@ -176,8 +205,7 @@ ACTIONS: list = [
     Sep("view"),
     A("fullscreen", "view", "Return Enter", lambda w: w.toggle_fullscreen(), check="toggle"),
     A("ontop", "view", "Ctrl+T", lambda w: w.set_always_on_top(not w.always_on_top), check="toggle"),
-    A("exit_fullscreen", None, "Esc", lambda w: w.toggle_fullscreen() if w.isFullScreen() else None,
-      grp="view"),
+    A("exit_fullscreen", None, "Esc", lambda w: w.escape(), grp="view"),
 
     # ---------------- 비교 ----------------
     A("layout_single", "compare", "Alt+5", _layout("single"), check="layout"),
@@ -191,6 +219,8 @@ ACTIONS: list = [
     A("wipe_orient", "compare", "Alt+W", lambda w: w.canvas.toggle_wipe_orientation()),
     A("toggle_ab", "compare", "Tab", lambda w: w.canvas.toggle_ab()),
     A("sync_view", "compare", "", lambda w: w.canvas.set_sync_view(not w.canvas.sync_view), check="toggle"),
+    Sep("compare"),
+    A("browser_compare", "compare", "", lambda w: w.browser.send_compare()),
     Sep("compare"),
     A("slot_1", "compare", "Ctrl+1", _slot(0)),
     A("slot_2", "compare", "Ctrl+2", _slot(1)),
@@ -219,6 +249,18 @@ ACTIONS: list = [
     A("gamma", None, "", grp="view"),
     A("slot_label", None, "", grp="compare"),
     A("panel_head", None, "", grp="file"),
+    A("browser_back", None, "", grp="view", fixed=True),
+    A("browser_forward", None, "", grp="view", fixed=True),
+    A("browser_up", None, "", grp="view", fixed=True),
+    A("browser_sort", None, "", grp="view"),
+    A("browser_order", None, "", grp="view"),
+    A("browser_names", None, "", grp="view"),
+    A("browser_search", None, "", grp="view", fixed=True),
+    A("browser_size", None, "", grp="view"),
+    A("browser_slots", None, "", grp="view"),
+    A("browser_open", None, "", grp="view", fixed=True),
+    A("browser_reveal", None, "", grp="view"),
+    A("browser_copy", None, "", grp="view"),
     A("mouse_dblclick", None, "", grp="view", fixed=True),
     A("mouse_select", None, "", grp="compare", fixed=True),
     A("mouse_drop", None, "", grp="file", fixed=True),
@@ -316,6 +358,12 @@ def pretty(s: str, mac: bool | None = None) -> str:
         order = [m for m in ("Meta", "Alt", "Shift", "Ctrl") if m in mods]  # 맥 표준 순서 ⌃⌥⇧⌘
         return "".join(_MAC_MODS[m] for m in order) + key
     return "+".join(mods + [key])
+
+
+def fixed_text(aid: str) -> str:
+    """바꿀 수 없는 조작(마우스·브라우저 고정 키)의 표기. 「Alt+←」 같은 키 조합은 맥에서 ⌥← 로 바꾼다."""
+    s = tr(f"act.{aid}.k")
+    return " / ".join(pretty(x) if "+" in x and not x.endswith("+") else x for x in s.split(" / "))
 
 
 def conflicts_ctx(a: str, b: str) -> bool:
@@ -459,7 +507,7 @@ def tip(aid: str, also: tuple = ()) -> str:
     keys = [KM.first_key(x) for x in (aid, *also)]
     keys = [k for k in keys if k]
     if a.fixed:
-        keys = [tr(f"act.{aid}.k")]
+        keys = [fixed_text(aid)]
     return _html(a.name, a.desc, " / ".join(keys))
 
 

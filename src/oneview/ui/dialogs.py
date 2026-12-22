@@ -21,7 +21,7 @@ def shortcut_rows() -> list[tuple[str, str, str, str]]:
             if a.group != g:
                 continue
             if a.fixed:
-                key = tr(f"act.{a.id}.k")
+                key = AC.fixed_text(a.id)
             else:
                 key = KM.key_text(a.id)
             if key:

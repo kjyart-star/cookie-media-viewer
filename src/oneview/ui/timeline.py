@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QBrush
+from PySide6.QtGui import QColor, QPainter, QPen, QBrush
 from PySide6.QtWidgets import QLabel, QToolTip, QWidget
 
 from . import theme
@@ -30,6 +30,7 @@ class Timeline(QWidget):
         self.frame = 0
         self.ab: tuple[int | None, int | None] = (None, None)
         self.missing: list[int] = []
+        self.chapters: list[int] = []   # 챕터 시작 프레임(눈금)
         self._down = False
         self.describe = None   # (프레임) -> 풍선에 보일 시간·프레임 글
         self.fps, self.first = 24.0, None
@@ -54,6 +55,12 @@ class Timeline(QWidget):
                 self._show_hover(ev.pos(), ev.globalPos())
                 return True
         return super().event(ev)
+
+    def set_chapters(self, frames):
+        frames = list(frames)
+        if frames != self.chapters:
+            self.chapters = frames
+            self.update()
 
     def set_state(self, count: int, frame: int, ab, missing):
         key = (count, frame, ab, tuple(missing))
@@ -89,6 +96,13 @@ class Timeline(QWidget):
             for f in range(0, self.count, step):
                 x = self._x(f)
                 p.drawLine(int(x), int(cy + 5), int(x), int(cy + 8))
+            # 챕터 눈금(트랙 위쪽에 짧은 선)
+            if self.chapters:
+                p.setPen(QPen(QColor(theme.FG_DIM), 1.5))
+                for f in self.chapters:
+                    x = self._x(f)
+                    p.drawLine(int(x), 2, int(x), int(cy - 5))
+                p.setPen(Qt.NoPen)
             # 지나온 구간
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(theme.FG_OFF if on else theme.LINE))

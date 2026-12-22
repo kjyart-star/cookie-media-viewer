@@ -75,6 +75,7 @@ win.raise_()
 pump(600)
 cv, sync, ct = win.canvas, win.sync, win.controls
 win.set_policy("always")
+win.set_folder_open("first")  # 기존 점검은 폴더 열기 = 첫 파일부터 (썸네일부터는 아래 브라우저 점검에서)
 
 
 def key(k, mod=Qt.NoModifier):
@@ -274,12 +275,14 @@ check("폴더 드롭 → 시퀀스 슬롯", ready([0]) and isinstance(p0.source,
 check("시퀀스 프레임 수 30", p0.frame_count == 30, str(p0.frame_count))
 # 낱장 열기 정책
 win.set_policy("always")
+win.set_folder_open("first")  # 기존 점검은 폴더 열기 = 첫 파일부터 (썸네일부터는 아래 브라우저 점검에서)
 win.open_paths([str(MEDIA / "seq" / "seq_0005.png")], 0)
 check("낱장 열기 → 시퀀스(시작 프레임 5)", ready([0]) and wait(lambda: sync.frame == 4), str(sync.frame))
 win.set_policy("never")
 win.open_paths([str(MEDIA / "seq" / "seq_0005.png")], 0)
 check("정책 안 함 → 낱장", wait(lambda: not isinstance(cv.player(0).source, Sequence)))
 win.set_policy("always")
+win.set_folder_open("first")  # 기존 점검은 폴더 열기 = 첫 파일부터 (썸네일부터는 아래 브라우저 점검에서)
 win.open_paths([str(MEDIA / "seq" / "seq_0005.png")], 0)
 ready([0])
 # fps

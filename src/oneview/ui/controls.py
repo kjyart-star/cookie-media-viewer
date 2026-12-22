@@ -171,6 +171,7 @@ class ControlBar(QWidget):
     speedChanged = Signal(float)
     volumeChanged = Signal(int)
     muteToggled = Signal(bool)
+    browserRequested = Signal()
 
     def __init__(self, sync, canvas, parent=None):
         super().__init__(parent)
@@ -201,6 +202,7 @@ class ControlBar(QWidget):
 
         # ---- 2줄: 버튼 ----
         self.b_panel = tool("panel", checkable=True)
+        self.b_browser = tool("browser")
         self.b_first = tool("first")
         self.b_back = tool("step_back")
         self.b_play = tool("play", size=32)
@@ -237,6 +239,7 @@ class ControlBar(QWidget):
         row.setContentsMargins(8, 2, 8, 4)
         row.setSpacing(2)
         row.addWidget(self.b_panel)
+        row.addWidget(self.b_browser)
         row.addSpacing(8)
         for w in (self.b_first, self.b_back, self.b_play, self.b_fwd, self.b_last):
             row.addWidget(w)
@@ -279,6 +282,7 @@ class ControlBar(QWidget):
         self.spin_fps.editingFinished.connect(lambda: self.fpsChanged.emit(self.spin_fps.value()))
         self.b_full.clicked.connect(self.fullscreenRequested)
         self.b_panel.toggled.connect(self.panelToggled)
+        self.b_browser.clicked.connect(self.browserRequested)
         self.b_color.clicked.connect(self.show_color)
         self._size_labels()
         self.retranslate()
@@ -287,6 +291,7 @@ class ControlBar(QWidget):
         """풍선·글을 현재 언어와 단축키로 다시 쓴다(동작 표 기준)."""
         T = AC.tip
         self.b_panel.setToolTip(T("panel_toggle"))
+        self.b_browser.setToolTip(T("browser_toggle"))
         self.b_first.setToolTip(T("seek_start"))
         self.b_back.setToolTip(T("step_back"))
         self.b_play.setToolTip(T("play_pause"))

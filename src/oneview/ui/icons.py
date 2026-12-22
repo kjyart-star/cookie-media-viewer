@@ -87,6 +87,13 @@ def _color(p):
     p.fillPath(path, p.pen().color())
 
 
+def _browser(p):
+    p.setBrush(Qt.NoBrush)
+    for x in (2.5, 10.0):
+        for y in (2.5, 10.0):
+            p.drawRoundedRect(QRectF(x, y, 5.5, 5.5), 1, 1)
+
+
 def _l_single(p): _frame(p)
 def _l_side(p): _frame(p); p.drawLine(QPointF(9, 3.5), QPointF(9, 14.5))
 def _l_stack(p): _frame(p); p.drawLine(QPointF(2, 9), QPointF(16, 9))
@@ -117,7 +124,7 @@ _DRAW = {
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
     "loop_all": lambda p: _loop(p, "A"), "volume": _volume, "mute": _mute,
-    "fullscreen": _fullscreen, "panel": _panel, "color": _color,
+    "fullscreen": _fullscreen, "panel": _panel, "browser": _browser, "color": _color,
     "single": _l_single, "side": _l_side, "stack": _l_stack, "quad": _l_quad, "wipe": _l_wipe,
     "diff": _l_diff, "overlay": _l_overlay,
 }

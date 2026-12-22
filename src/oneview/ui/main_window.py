@@ -6,11 +6,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
-from PySide6.QtGui import QAction, QActionGroup, QImage
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QImage
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox, QPushButton,
-    QSplitter, QVBoxLayout, QWidget,
+    QApplication, QFileDialog, QInputDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+    QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from .. import media
@@ -24,7 +24,9 @@ from .controls import SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
 from . import i18n, timefmt
 from .i18n import tr
+from .browser import ITEMS_MIME, Browser, entries_from_mime
 from .entries import Entry, list_entries, seq_label
+from . import thumbs
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
 from .settings import as_bool, as_int, make_settings
@@ -54,6 +56,16 @@ class MainWindow(QMainWindow):
         self.sync = SyncController(self.canvas, self)
         self.overlay = SlotOverlay(self.canvas, self.sync, self.canvas)
         self.panel = FilePanel()
+        self.browser = Browser()
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.canvas)
+        self.stack.addWidget(self.browser)
+        self.mode = "viewer"            # viewer | browser
+        self.folder_open = "thumbs"     # 폴더를 열면: thumbs(썸네일부터) | first(첫 파일부터)
+        self.autonext = False
+        self.deinterlace = False
+        self._chapters: list[tuple[float, str]] = []
+        self._chap_key = None
         self.controls = ControlBar(self.sync, self.canvas)
         self._pix = None
         self._pending: list[tuple] = []  # (슬롯, 함수, 마감 시각) — 불러온 뒤 실행
@@ -67,7 +79,7 @@ class MainWindow(QMainWindow):
         self.splitter.setHandleWidth(1)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.panel)
-        self.splitter.addWidget(self.canvas)
+        self.splitter.addWidget(self.stack)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
         root = QVBoxLayout()
@@ -142,6 +154,7 @@ class MainWindow(QMainWindow):
         mb.setNativeMenuBar(False)  # 맥·윈도우에서 같은 모습
         self.qact: dict[str, QAction] = {}
         menus: dict[str, QMenu] = {}
+        self.menus = menus
         groups: dict[str, QActionGroup] = {}
         last: dict[str, bool] = {}  # 메뉴별: 마지막이 구분선인지
 
@@ -206,6 +219,8 @@ class MainWindow(QMainWindow):
         self.act_full, self.act_top, self.act_sync = q["fullscreen"], q["ontop"], q["sync_view"]
         self.fmt_acts = {k: q[f"fmt_{k}"] for k in timefmt.FORMATS}
         self.act_remaining, self.act_slot_frame, self.act_osd = q["remaining"], q["slot_frame"], q["osd"]
+        self.act_autonext, self.act_plrepeat, self.act_deint = q["autonext"], q["playlist_repeat"], q["deinterlace"]
+        self.act_panel_thumbs = q["panel_thumbs"]
 
     def _sync_menu_state(self):
         c = self.canvas
@@ -223,6 +238,10 @@ class MainWindow(QMainWindow):
         self.act_full.setChecked(self.isFullScreen())
         self.act_top.setChecked(self.always_on_top)
         self.act_sync.setChecked(c.sync_view)
+        self.act_autonext.setChecked(self.autonext)
+        self.act_plrepeat.setChecked(self.controls.loop_mode == 2)
+        self.act_deint.setChecked(self.deinterlace)
+        self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
 
     # ---- 동적 하위 메뉴 ----
     def _fill_recent(self, m):
@@ -231,12 +250,26 @@ class MainWindow(QMainWindow):
 
     def _fill_speed(self, m):
         self.menu_speed = m
+        hdr = QAction(self)
+        hdr.setEnabled(False)
+        m.addAction(hdr)
+        m.addSeparator()
+        m.aboutToShow.connect(lambda: hdr.setText(tr("speed.now", v=f"{self.sync.speed:g}")))
+        hdr.setText(tr("speed.now", v=f"{self.sync.speed:g}"))
         for v in SPEEDS:
             self._act(m, f"{v:g}x", lambda v=v: self.set_speed(v), tip=tr("sub.speed.d"))
 
     def _fill_audio(self, m):
         self.menu_audio = m
         m.aboutToShow.connect(lambda: self._fill_tracks(m, "audio"))
+
+    def _fill_video(self, m):
+        self.menu_video = m
+        m.aboutToShow.connect(lambda: self._fill_tracks(m, "video"))
+
+    def _fill_chapter_list(self, m):
+        self.menu_chapter_list = m
+        m.aboutToShow.connect(lambda: self._fill_chapters_now(m))
 
     def _fill_sub(self, m):
         self.menu_sub = m
@@ -260,10 +293,17 @@ class MainWindow(QMainWindow):
         ct.fpsChanged.connect(self.set_seq_fps)
         ct.fullscreenRequested.connect(self.toggle_fullscreen)
         ct.panelToggled.connect(self.set_panel)
+        ct.browserRequested.connect(self.toggle_browser)
         ct.speedChanged.connect(self.set_speed)
         ct.volumeChanged.connect(self._volume)
         ct.muteToggled.connect(self.set_muted)
         self.panel.openRequested.connect(self._open_entry)
+        b = self.browser
+        b.openRequested.connect(self.open_from_browser)
+        b.compareRequested.connect(self.send_compare)
+        b.viewerRequested.connect(self.show_viewer)
+        b.slotDropped.connect(self.load_into_slot)
+        b.folderChanged.connect(lambda _f: self._update_title())
 
     # ================= 설정 =================
     def _load_settings(self):
@@ -287,6 +327,10 @@ class MainWindow(QMainWindow):
         self.splitter.setSizes([as_int(q.value("panel_width"), 230), 1000])
         self.set_panel(as_bool(q.value("panel"), True))
         self._want_top = as_bool(q.value("always_on_top"))
+        self.folder_open = "first" if str(q.value("folder_open", "thumbs")) == "first" else "thumbs"
+        self.set_autonext(as_bool(q.value("autonext")))
+        self.set_panel_thumbs(as_bool(q.value("panel_thumbs")))
+        self.browser.load(q)
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -311,7 +355,13 @@ class MainWindow(QMainWindow):
         if self.panel.isVisible():
             q.setValue("panel_width", self.splitter.sizes()[0])
         q.setValue("always_on_top", self.always_on_top)
+        q.setValue("folder_open", self.folder_open)
+        q.setValue("autonext", self.autonext)
+        q.setValue("panel_thumbs", self.panel.thumbs_on)
+        self.browser.save(q)
         q.sync()
+        self.browser.shutdown()
+        thumbs.shared().shutdown()
         self.canvas.shutdown()
         super().closeEvent(e)
 
@@ -353,6 +403,10 @@ class MainWindow(QMainWindow):
 
     def open_paths(self, paths, first_slot: int | None = None):
         """파일·폴더 경로들을 슬롯에 연다. 폴더는 안의 시퀀스·파일을 목록으로."""
+        if len(paths) == 1 and Path(paths[0]).is_dir() and self.folder_open == "thumbs":
+            self.cfg.setValue("last_dir", str(paths[0]))
+            self.show_browser(Path(paths[0]))
+            return
         entries: list[Entry] = []
         folder: Path | None = None
         for raw in paths:
@@ -379,13 +433,100 @@ class MainWindow(QMainWindow):
         if folder and not (len(paths) == 1 and Path(paths[0]).is_dir()):
             self.panel.set_folder(folder)
         self.cfg.setValue("last_dir", str(folder or Path(paths[0]).parent))
+        self.show_viewer()
         self._load_entries(entries, first_slot)
         for e in entries[:1]:
             self._add_recent(e.path)
 
     def _open_entry(self, e: Entry):
+        self.show_viewer()
         self._load_entries([e], self.canvas.active_slot)
         self._add_recent(e.path)
+
+    # ================= 썸네일 브라우저 ↔ 뷰어 =================
+    def set_folder_open(self, mode: str):
+        self.folder_open = "first" if mode == "first" else "thumbs"
+
+    def show_viewer(self):
+        if self.mode == "viewer":
+            return
+        self.mode = "viewer"
+        self.stack.setCurrentWidget(self.canvas)
+        self.controls.setVisible(True)
+        self.canvas.setFocus()
+        self._update_title()
+
+    def show_browser(self, folder=None, select=None):
+        """같은 창에서 썸네일 격자를 펼친다. folder 가 없으면 지금 보던 파일의 폴더, select 는 선택·스크롤할 파일."""
+        if folder is None:
+            p = self.canvas.player(self.canvas.active_slot)
+            src = p.source if p is not None else None
+            if src is not None:
+                folder = src.folder if isinstance(src, Sequence) else Path(src).parent
+                select = src if select is None else select
+            else:
+                folder = self.browser.folder or Path(self._start_dir())
+        folder = Path(folder)
+        if not folder.is_dir():
+            folder = Path.home()
+        self.sync.pause()
+        self.mode = "browser"
+        self.stack.setCurrentWidget(self.browser)
+        self.controls.setVisible(False)
+        self.browser.show_folder(folder, select)
+        self.browser.view.setFocus()
+        self._update_title()
+
+    def toggle_browser(self):
+        if self.mode == "viewer":
+            self.show_browser()
+        else:
+            self.show_viewer()
+
+    def escape(self):
+        """Esc: 전체 화면이면 나가고, 뷰어면 이 폴더의 브라우저를 펼친다."""
+        if self.isFullScreen():
+            self.toggle_fullscreen()
+        elif self.mode == "viewer":
+            self.show_browser()
+
+    def open_from_browser(self, e: Entry):
+        """썸네일을 열면 뷰어로. 뷰어의 이전/다음 파일은 브라우저의 현재 정렬·검색 순서를 따른다."""
+        if self.browser.folder is not None:
+            self.panel.set_folder(self.browser.folder, self.browser.entries_in_order())
+        self.show_viewer()
+        self._load_entries([e], self.canvas.active_slot)
+        self._add_recent(e.path)
+        self.cfg.setValue("last_dir", str(self.browser.folder or e.path.parent))
+
+    def send_compare(self, entries: list[Entry]):
+        es = list(entries)[:MAX_SLOTS]
+        n = len(es)
+        if n < 2:
+            return
+        for i in range(n, MAX_SLOTS):
+            if self.canvas.player(i) is not None:
+                self.canvas.clear(i)
+                self.sync.offsets[i] = 0
+        if self.browser.folder is not None:
+            self.panel.set_folder(self.browser.folder, self.browser.entries_in_order())
+        self.show_viewer()
+        self._load_entries(es, 0)
+        self.canvas.set_layout("side" if n == 2 else "quad")
+        self.canvas.fit()
+        self._add_recent(es[0].path)
+
+    def load_into_slot(self, slot: int, entries: list[Entry]):
+        """브라우저 받침에서 슬롯으로 끌어 넣기(브라우저에 머문다)"""
+        self._load_entries(entries[:MAX_SLOTS - slot], slot)
+
+    def _refresh_tray(self):
+        names = []
+        for i in range(MAX_SLOTS):
+            p = self.canvas.player(i)
+            names.append(seq_label(p.source) if p is not None and isinstance(p.source, Sequence)
+                         else (p.title if p is not None and p.source else ""))
+        self.browser.set_slot_text(names)
 
     def _load_entries(self, entries: list[Entry], first_slot: int):
         c, s = self.canvas, self.sync
@@ -502,7 +643,7 @@ class MainWindow(QMainWindow):
 
     # ================= 끌어다 놓기 =================
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls() or e.mimeData().hasFormat(MIME):
+        if e.mimeData().hasUrls() or e.mimeData().hasFormat(MIME) or e.mimeData().hasFormat(ITEMS_MIME):
             e.acceptProposedAction()
 
     def _slot_under(self, pos) -> int | None:
@@ -523,6 +664,15 @@ class MainWindow(QMainWindow):
         self.overlay.set_drop_slot(None)
         slot = self._slot_under(e.position())
         md = e.mimeData()
+        if md.hasFormat(ITEMS_MIME):
+            if self.mode == "viewer":
+                es = entries_from_mime(md)
+                if es:
+                    self.show_viewer()
+                    self._load_entries(es, (slot if slot is not None else self.canvas.active_slot) if len(es) == 1 else 0)
+                    self._add_recent(es[0].path)
+                    e.acceptProposedAction()
+            return
         if md.hasFormat(MIME):
             import json
             es = [self.panel.entries[i] for i in json.loads(bytes(md.data(MIME)).decode())]
@@ -576,10 +726,17 @@ class MainWindow(QMainWindow):
             self._missing = [n - ref.source.first for n in ref.source.missing]
         self.panel.mark_current([p.source for p in self.canvas.players() if p is not None and p.source])
         self.sync.set_audio_slot(self.canvas.active_slot)
+        if self.deinterlace:
+            self._apply_deinterlace()
+        self._refresh_tray()
         self._update_title()
         self.overlay.update()
 
     def _update_title(self):
+        if self.mode == "browser" and self.browser.folder is not None:
+            f = self.browser.folder
+            self.setWindowTitle(f"{disp(f.name or str(f))} — OneView")
+            return
         p = self.canvas.player(self.canvas.active_slot)
         name = (seq_label(p.source) if isinstance(p.source, Sequence) else p.title) if p and p.source else ""
         self.setWindowTitle(f"{name} — OneView" if name else "OneView")
@@ -617,6 +774,7 @@ class MainWindow(QMainWindow):
         ct.lbl_cur.setText(cur)
         ct.lbl_tot.setText(tot)
         ct.timeline.set_scale(fps, first)
+        self._update_chapters(ref, fps)
         self._frame_text = f"{base + fr} / {base + n - 1}" if ps and not still else ""
         self.overlay.osd_text = self._osd_text(fr, n, fps, first) if (self.overlay.osd and ps and not still) else ""
         self._status()
@@ -652,6 +810,94 @@ class MainWindow(QMainWindow):
         self.controls.set_speed(v)
         self.say(tr("say.speed", v=f"{self.sync.speed:g}"))
 
+    def speed_mul(self, f: float):
+        self.set_speed(self.sync.speed * f)
+
+    def show_speed(self):
+        self.say(tr("speed.now", v=f"{self.sync.speed:g}"))
+
+    def stop_and_clear(self):
+        """재생을 멈추고 슬롯·파일 목록을 모두 비운다"""
+        self.sync.pause()
+        for i in range(MAX_SLOTS):
+            if self.canvas.player(i) is not None:
+                self.canvas.clear(i)
+            self.sync.offsets[i] = 0
+        self.panel.clear_list()
+        self._pending = []
+        self._slots_changed()
+        self.say(tr("say.cleared"))
+
+    def goto_position(self, text: str | None = None):
+        """시간·프레임·타임코드를 입력받아 그 위치로(text 를 주면 입력창 없이)"""
+        if self._ref() is None:
+            self.say(tr("say.empty_slot"))
+            return
+        if text is None:
+            text, ok = QInputDialog.getText(self, tr("dlg.goto.title"), tr("dlg.goto.label"))
+            if not ok:
+                return
+        r = timefmt.parse_position(text, self.sync.fps, self._first_number())
+        if r is None:
+            self.say(tr("say.goto_bad", t=text.strip()))
+            return
+        if r[0] == "time":
+            self.sync.seek_time(r[1])
+        else:
+            self.sync.seek_frame(r[1])
+        self.say(tr("say.goto", t=text.strip()))
+
+    def open_screenshot_dir(self):
+        d = self.screenshot_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(d)))
+        self.say(tr("say.shotdir_open", path=d))
+
+    # ---- 챕터 ----
+    def _read_chapters(self, ref) -> list[tuple[float, str]]:
+        try:
+            lst = ref.m.chapter_list or []
+        except Exception:
+            return []
+        return [(float(c.get("time", 0.0)), str(c.get("title") or "")) for c in lst]
+
+    def _update_chapters(self, ref, fps):
+        key = (id(ref), str(ref.source) if ref is not None else None, bool(ref is not None and ref.has_media))
+        if key != self._chap_key:
+            self._chap_key = key
+            self._chapters = self._read_chapters(ref) if ref is not None and ref.has_media else []
+            has = bool(self._chapters)
+            for k in ("chapter_next", "chapter_prev"):
+                self.qact[k].setEnabled(has)
+            self.menus["play/chapters"].menuAction().setEnabled(has)
+        self.controls.timeline.set_chapters([round(t * fps) for t, _ in self._chapters] if len(self._chapters) > 1 or
+                                            (self._chapters and self._chapters[0][0] > 0.01) else [])
+
+    def chapter_step(self, d: int):
+        ch = self._chapters
+        if not ch:
+            self.say(tr("say.chapter_none"))
+            return
+        t = self.sync.time
+        if d > 0:
+            nxt = [c for c in ch if c[0] > t + 0.05]
+            target = nxt[0] if nxt else None
+        else:
+            prev = [c for c in ch if c[0] < t - 1.0]
+            target = prev[-1] if prev else ch[0]
+        if target is not None:
+            self.sync.seek_time(target[0])
+            self.say(tr("say.chapter", n=ch.index(target) + 1, title=target[1] or "-"))
+
+    def _fill_chapters_now(self, m):
+        m.clear()
+        if not self._chapters:
+            self._act(m, tr("chapters.none"), lambda: None, tip=tr("chapters.none")).setEnabled(False)
+            return
+        for n, (t, title) in enumerate(self._chapters, 1):
+            label = f"{n}   {timefmt.fmt_time(t)[:-4]}   {title}".rstrip()
+            self._act(m, label, lambda t=t: self.sync.seek_time(t), tip=title or label)
+
     def speed_step(self, d: int):
         i = min(range(len(SPEEDS)), key=lambda j: abs(SPEEDS[j] - self.sync.speed))
         self.set_speed(SPEEDS[max(0, min(len(SPEEDS) - 1, i + d))])
@@ -671,12 +917,34 @@ class MainWindow(QMainWindow):
         m = max(0, min(2, int(m)))
         self.controls.set_loop_mode(m)
         self.loop_acts[m].setChecked(True)
+        self.act_plrepeat.setChecked(m == 2)
         self.sync.set_loop(m == 1)
 
     def _on_ended(self):
         if self.controls.loop_mode == 2:
             self.step_entry(1)
             self.sync.play()
+        elif self.autonext and self._has_next():
+            self.step_entry(1)
+            self.sync.play()
+
+    def _has_next(self) -> bool:
+        p = self.canvas.player(self.canvas.active_slot)
+        if p is None or p.source is None:
+            return False
+        src = p.source
+        parent = src.folder if isinstance(src, Sequence) else Path(src).parent
+        if self.panel.folder != parent or self.panel.index_of(src) < 0:
+            self.panel.set_folder(parent, list_entries(parent))
+        i = self.panel.index_of(src)
+        return 0 <= i < len(self.panel.entries) - 1
+
+    def set_autonext(self, on: bool):
+        self.autonext = bool(on)
+        self.act_autonext.setChecked(self.autonext)
+
+    def set_playlist_repeat(self, on: bool):
+        self.set_loop_mode(2 if on else 0)
 
     def toggle_mute(self):
         self.set_muted(not self.sync.muted)
@@ -748,6 +1016,56 @@ class MainWindow(QMainWindow):
         self.say(tr("say.seqfps", v=f"{v:g}"))
 
     # ---- 보기 ----
+    def set_size_percent(self, pct: float):
+        self.canvas.set_zoom_percent(pct)
+
+    def fit_window(self):
+        """단일 보기에서 창을 영상 크기에 맞춘다(화면보다 크면 비율 유지로 줄여서)"""
+        c = self.canvas
+        if c.layout != "single":
+            self.say(tr("say.fit_window_single"))
+            return
+        p = c.player(c.active_slot)
+        if p is None or not p.has_media or self.isFullScreen() or self.isMaximized():
+            return
+        w, h = p.native_size
+        if c.rotation in (90, 270):
+            w, h = h, w
+        dpr = self.devicePixelRatioF()
+        lw, lh = w / dpr, h / dpr
+        avail = (self.screen() or QApplication.primaryScreen()).availableGeometry()
+        ex, ey = self.width() - c.width(), self.height() - c.height()
+        k = min(1.0, (avail.width() - ex - 24) / lw, (avail.height() - ey - 48) / lh)
+        self.resize(max(self.minimumWidth(), round(lw * k) + ex), max(self.minimumHeight(), round(lh * k) + ey))
+        QTimer.singleShot(60, c.fit)
+
+    def _apply_deinterlace(self):
+        for p in self.canvas.players():
+            if p is not None:
+                try:
+                    p.m["deinterlace"] = "yes" if self.deinterlace else "no"
+                except Exception:
+                    pass
+
+    def set_deinterlace(self, on: bool):
+        self.deinterlace = bool(on)
+        self.act_deint.setChecked(self.deinterlace)
+        self._apply_deinterlace()
+        self.say(tr("say.deint", s=tr("say.on" if self.deinterlace else "say.off")))
+
+    def transform_reset(self):
+        c = self.canvas
+        c.set_rotation(0)
+        fh, fv = c.flips
+        if fh:
+            c.flip_horizontal()
+        if fv:
+            c.flip_vertical()
+
+    def set_panel_thumbs(self, on: bool):
+        self.panel.set_thumbs(bool(on))
+        self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
+
     def set_channel(self, key: str):
         self.canvas.set_channel(key)
         self.ch_acts[key].setChecked(True)
@@ -834,12 +1152,29 @@ class MainWindow(QMainWindow):
             self._act(menu, tr("recent.none"), lambda: None, tip=tr("recent.none")).setEnabled(False)
             return
         grp = QActionGroup(menu)
-        a = self._act(menu, tr("track.off"), lambda: p.select_track(kind, None), checkable=True,
+        raw = {}
+        if kind == "video":
+            try:
+                raw = {t.get("id"): t for t in (p.m.track_list or []) if t.get("type") == "video"}
+            except Exception:
+                raw = {}
+        a = self._act(menu, tr("track.off"), lambda: self._select_track(p, kind, None), checkable=True,
                       checked=not any(t["selected"] for t in tracks), group=grp)
         for t in tracks:
-            label = f"{t['id']}  " + "  ".join(x for x in (t["lang"], t["title"]) if x)
-            self._act(menu, label.strip(), lambda tid=t["id"]: p.select_track(kind, tid), checkable=True,
+            extra = ""
+            if kind == "video":
+                r = raw.get(t["id"], {})
+                w, h = r.get("demux-w"), r.get("demux-h")
+                extra = "  ".join(x for x in (f"{w}×{h}" if w and h else "", str(r.get("codec") or "")) if x)
+            label = f"{t['id']}  " + "  ".join(x for x in (t["lang"], t["title"], extra) if x)
+            self._act(menu, label.strip(), lambda tid=t["id"]: self._select_track(p, kind, tid), checkable=True,
                       checked=t["selected"], group=grp)
+
+    def _select_track(self, p, kind: str, tid):
+        if kind == "video":
+            p.m["vid"] = tid if tid is not None else "no"
+        else:
+            p.select_track(kind, tid)
 
     def load_subtitle(self):
         p = self.canvas.player(self.canvas.active_slot)
@@ -866,11 +1201,17 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, e):
         k = AC.event_key(e)
         a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still())
-        if a is None or a.cb is None:
+        if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)):
             return super().keyPressEvent(e)
         a.cb(self)
         e.accept()
         self._status()
+
+    BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "ontop"}
+
+    def _browser_key_ok(self, a: Action) -> bool:
+        """썸네일 브라우저에서 창 단축키로 허용하는 동작(재생·비교 키는 막는다)"""
+        return a.group in ("file", "help") or a.id in self.BROWSER_KEYS
 
     def next_channel(self) -> str:
         keys = list(CHANNEL_NAMES)

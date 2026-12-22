@@ -77,6 +77,26 @@ QTableWidget {{ background: {BG1}; border: 1px solid {LINE}; gridline-color: {LI
 QTableWidget::item:selected {{ background: {BG3}; color: {ACCENT}; }}
 QHeaderView::section {{ background: {BG2}; color: {FG_DIM}; border: none; padding: 4px 8px; }}
 QCheckBox {{ spacing: 6px; }}
+QLineEdit {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; padding: 2px 6px; min-height: 20px;
+  selection-background-color: {ACCENT}; selection-color: #000; }}
+QLineEdit:focus {{ border-color: {ACCENT}; }}
+#browser {{ background: {BG0}; }}
+#browser QListView {{ background: {BG0}; border: none; outline: none; }}
+#brtray {{ background: {BG1}; border-top: 1px solid {LINE}; }}
+#brcount {{ color: {FG_DIM}; font-size: 11px; }}
+#brempty {{ color: {FG_DIM}; font-size: 13px; background: transparent; }}
+QToolButton#navbtn {{ color: {FG}; font-size: 14px; }}
+QToolButton#navbtn:disabled {{ color: {FG_OFF}; }}
+QToolButton#crumb {{ color: {FG_DIM}; padding: 0 6px; }}
+QToolButton#crumb::menu-indicator {{ image: none; width: 0; }}
+QToolButton#crumb_last {{ color: {FG}; padding: 0 6px; font-weight: bold; }}
+QLabel#crumbsep {{ color: {FG_OFF}; padding: 0 1px; }}
+QLabel#slotdrop {{ background: {BG2}; border: 1px dashed {FG_OFF}; border-radius: 4px; padding: 0 8px; color: {FG_DIM}; }}
+QLabel#slotdrop[full="true"] {{ color: {FG}; border-style: solid; border-color: {LINE}; }}
+QLabel#slotdrop[hot="true"] {{ border: 1px solid {ACCENT}; color: {ACCENT}; }}
+QSlider::groove:horizontal {{ background: {LINE}; height: 3px; border-radius: 1px; }}
+QSlider::handle:horizontal {{ background: {FG}; width: 12px; height: 12px; margin: -5px 0; border-radius: 6px; }}
+QSlider::sub-page:horizontal {{ background: {FG_DIM}; border-radius: 1px; }}
 QFrame#popup {{ background: {BG1}; border: 1px solid {LINE}; }}
 """
 

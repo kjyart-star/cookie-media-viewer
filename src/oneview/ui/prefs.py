@@ -35,6 +35,12 @@ class SettingsDialog(QDialog):
         self.policy.setCurrentIndex(POLICIES.index(win._seq_policy))
         self.policy.setToolTip(T(tr("set.policy"), tr("set.policy.d")))
 
+        self.folder_open = QComboBox()
+        for k in ("thumbs", "first"):
+            self.folder_open.addItem(tr(f"set.folder_open.{k}"), k)
+        self.folder_open.setCurrentIndex(("thumbs", "first").index(win.folder_open))
+        self.folder_open.setToolTip(T(tr("set.folder_open"), tr("set.folder_open.d")))
+
         self.fps = QDoubleSpinBox()
         self.fps.setRange(1, 120)
         self.fps.setDecimals(2)
@@ -55,6 +61,7 @@ class SettingsDialog(QDialog):
 
         form = QFormLayout()
         for text, desc, w in ((tr("set.language"), "set.language.d", self.lang),
+                              (tr("set.folder_open"), "set.folder_open.d", self.folder_open),
                               (tr("set.policy"), "set.policy.d", self.policy),
                               (tr("set.fps"), "set.fps.d", self.fps)):
             l = QLabel(text)
@@ -72,6 +79,7 @@ class SettingsDialog(QDialog):
 
         self.lang.activated.connect(self._lang)
         self.policy.activated.connect(lambda _i: win.set_policy(self.policy.currentData()))
+        self.folder_open.activated.connect(lambda _i: win.set_folder_open(self.folder_open.currentData()))
         self.fps.editingFinished.connect(self._fps)
         self.labels.toggled.connect(win.toggle_labels)
         self.b_keys.clicked.connect(win.show_key_settings)
