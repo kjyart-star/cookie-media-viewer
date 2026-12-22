@@ -1,0 +1,429 @@
+"""동작 표: 모든 동작을 한 곳에 모은다. 메뉴·버튼 풍선·단축키·도움말 목록이 전부 이 표에서 만들어진다.
+
+동작 하나를 더하려면(3줄):
+  1. 아래 ACTIONS 에 `A("id", "메뉴경로", "키 키", lambda w: w.메서드())` 한 줄 (키 없으면 ""; 프레임 검토 프리셋 키는 frame="…")
+  2. ui/i18n.py 에 `"act.id"` (이름) 과 `"act.id.d"` (한 문장 설명) 의 ko/en
+  3. 끝. 메뉴 항목·단축키·도움말·단축키 설정 창·풍선이 자동으로 따라온다.
+메뉴 경로: "file" "play" "view" "compare" "help" 또는 "play/loop" 처럼 하위 메뉴. None 이면 메뉴에 안 나옴(풍선·도움말 전용).
+키는 공백으로 구분(최대 2개, 프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때).
+"""
+from __future__ import annotations
+
+import html
+import json
+import sys
+from dataclasses import dataclass, field
+from typing import Callable
+
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QKeySequence
+
+from .i18n import tr
+
+ANY, STILL, MOTION = "any", "still", "motion"
+PRESETS = ("potplayer", "frame")
+DEFAULT_PRESET = "potplayer"
+MAX_KEYS = 2
+
+
+@dataclass
+class Action:
+    id: str
+    menu: str | None
+    keys: dict                      # 프리셋 -> 키 문자열 튜플
+    cb: Callable | None = None      # cb(window)
+    ctx: str = ANY
+    check: str | None = None        # None | "toggle" | 라디오 묶음 이름
+    grp: str = ""                   # 도움말·설정 창의 묶음(기본: 메뉴 최상위)
+    sep: bool = False               # 메뉴에서 앞에 구분선
+    fixed: bool = False             # 키를 바꿀 수 없음(마우스 조작 안내 등)
+
+    @property
+    def group(self) -> str:
+        return self.grp or (self.menu or "").split("/")[0]
+
+    @property
+    def name(self) -> str:
+        return tr(f"act.{self.id}")
+
+    @property
+    def desc(self) -> str:
+        return tr(f"act.{self.id}.d")
+
+
+class Sep:
+    def __init__(self, menu):
+        self.menu = menu
+
+
+class Sub:
+    """동적으로 채우는 하위 메뉴 자리(최근 파일·트랙)"""
+
+    def __init__(self, path, filler):
+        self.path, self.filler = path, filler
+
+
+def _k(s) -> tuple:
+    return tuple(s.split()) if s else ()
+
+
+def A(id, menu, keys, cb=None, frame=None, **kw) -> Action:
+    return Action(id, menu, {"potplayer": _k(keys), "frame": _k(keys if frame is None else frame)}, cb, **kw)
+
+
+def _layout(k):
+    return lambda w: w.canvas.set_layout(k)
+
+
+def _slot(i):
+    return lambda w: w.canvas.set_active_slot(i)
+
+
+ACTIONS: list = [
+    # ---------------- 파일 ----------------
+    A("open", "file", "F3 Ctrl+O", lambda w: w.open_dialog()),
+    A("open_folder", "file", "F2", lambda w: w.open_folder_dialog()),
+    Sub("file/recent", "_fill_recent"),
+    Sep("file"),
+    A("policy_always", "file/policy", "", lambda w: w.set_policy("always"), check="policy"),
+    A("policy_ask", "file/policy", "", lambda w: w.set_policy("ask"), check="policy"),
+    A("policy_never", "file/policy", "", lambda w: w.set_policy("never"), check="policy"),
+    Sep("file"),
+    A("screenshot", "file", "Ctrl+E Ctrl+S", lambda w: w.save_screenshot()),
+    A("screenshot_dir", "file", "", lambda w: w.choose_screenshot_dir()),
+    Sep("file"),
+    A("settings", "file", "Ctrl+,", lambda w: w.show_settings()),
+    A("keysettings", "file", "", lambda w: w.show_key_settings()),
+    Sep("file"),
+    A("quit", "file", "Ctrl+Q", lambda w: w.close()),
+
+    # ---------------- 재생 ----------------
+    A("play_pause", "play", "Space", lambda w: w.sync.toggle(), ctx=MOTION),
+    A("play_rev", "play", "Alt+J", lambda w: w.sync.jkl(-1), frame="J", ctx=MOTION),
+    A("play_fwd", "play", "", lambda w: w.sync.jkl(1), frame="L", ctx=MOTION),
+    A("pause", "play", "", lambda w: w.sync.pause(), frame="K", ctx=MOTION),
+    Sep("play"),
+    A("step_fwd", "play", "F", lambda w: w.sync.step(1), frame="Right F", ctx=MOTION),
+    A("step_back", "play", "D", lambda w: w.sync.step(-1), frame="Left D", ctx=MOTION),
+    A("seek_f5", "play", "Right", lambda w: w.sync.seek_relative(5.0), frame="Shift+Right", ctx=MOTION),
+    A("seek_b5", "play", "Left", lambda w: w.sync.seek_relative(-5.0), frame="Shift+Left", ctx=MOTION),
+    A("seek_f30", "play", "Ctrl+Right", lambda w: w.sync.seek_relative(30.0), ctx=MOTION),
+    A("seek_b30", "play", "Ctrl+Left", lambda w: w.sync.seek_relative(-30.0), ctx=MOTION),
+    A("seek_f60", "play", "Shift+Right", lambda w: w.sync.seek_relative(60.0), frame="Ctrl+Shift+Right", ctx=MOTION),
+    A("seek_b60", "play", "Shift+Left", lambda w: w.sync.seek_relative(-60.0), frame="Ctrl+Shift+Left", ctx=MOTION),
+    A("seek_start", "play", "Backspace Home", lambda w: w.sync.seek_time(0.0), ctx=MOTION),
+    A("seek_end", "play", "End", lambda w: w.seek_end(), ctx=MOTION),
+    Sep("play"),
+    Sub("play/speed", "_fill_speed"),
+    A("speed_fast", "play", "C", lambda w: w.speed_step(1), ctx=MOTION),
+    A("speed_slow", "play", "X", lambda w: w.speed_step(-1), ctx=MOTION),
+    A("speed_reset", "play", "Z", lambda w: w.set_speed(1.0), ctx=MOTION),
+    A("loop_none", "play/loop", "", lambda w: w.set_loop_mode(0), check="loop"),
+    A("loop_one", "play/loop", "", lambda w: w.set_loop_mode(1), check="loop"),
+    A("loop_all", "play/loop", "", lambda w: w.set_loop_mode(2), check="loop"),
+    Sep("play"),
+    A("ab_a", "play", "[", lambda w: w.mark_ab("a"), ctx=MOTION),
+    A("ab_b", "play", "]", lambda w: w.mark_ab("b"), ctx=MOTION),
+    A("ab_clear", "play", "\\", lambda w: w.sync.clear_ab(), ctx=MOTION),
+    Sep("play"),
+    A("mute", "play", "M", lambda w: w.toggle_mute(), check="toggle"),
+    A("vol_up", "play", "Up", lambda w: w.vol_step(5), frame="Ctrl+Up", ctx=MOTION),
+    A("vol_down", "play", "Down", lambda w: w.vol_step(-5), frame="Ctrl+Down", ctx=MOTION),
+    Sub("play/audio", "_fill_audio"),
+    Sub("play/sub", "_fill_sub"),
+    A("load_sub", "play", "", lambda w: w.load_subtitle()),
+    Sep("play"),
+    A("file_prev", "play", "PgUp", lambda w: w.step_entry(-1), frame="PgUp Up"),
+    A("file_next", "play", "PgDown", lambda w: w.step_entry(1), frame="PgDown Down"),
+    # 정지 이미지를 볼 때만: 화살표·Space 로도 파일 넘김
+    A("img_prev", None, "Left Up", lambda w: w.step_entry(-1), frame="Left", ctx=STILL, grp="play"),
+    A("img_next", None, "Right Down Space", lambda w: w.step_entry(1), frame="Right Space", ctx=STILL, grp="play"),
+
+    # ---------------- 보기 ----------------
+    A("fit", "view", "Ctrl+0", lambda w: w.canvas.fit()),
+    A("actual", "view", "2", lambda w: w.canvas.actual_size()),
+    A("zoom_in", "view", "+ =", lambda w: w.canvas.zoom_by(1.25)),
+    A("zoom_out", "view", "-", lambda w: w.canvas.zoom_by(1 / 1.25)),
+    Sep("view"),
+    A("rot_cw", "view", "Alt+R", lambda w: w.canvas.rotate(1)),
+    A("rot_ccw", "view", "Alt+Shift+R", lambda w: w.canvas.rotate(-1)),
+    A("flip_h", "view", "Ctrl+Z", lambda w: w.canvas.flip_horizontal()),
+    A("flip_v", "view", "Ctrl+P", lambda w: w.canvas.flip_vertical()),
+    A("ch_rgb", "view/channel", "", lambda w: w.set_channel("rgb"), check="channel"),
+    A("ch_r", "view/channel", "", lambda w: w.set_channel("r"), check="channel"),
+    A("ch_g", "view/channel", "", lambda w: w.set_channel("g"), check="channel"),
+    A("ch_b", "view/channel", "", lambda w: w.set_channel("b"), check="channel"),
+    A("ch_a", "view/channel", "", lambda w: w.set_channel("a"), check="channel"),
+    A("ch_luma", "view/channel", "", lambda w: w.set_channel("luma"), check="channel"),
+    A("ch_cycle", "view", "Ctrl+Shift+C", lambda w: w.set_channel(w.next_channel())),
+    A("color_reset", "view", "", lambda w: w.reset_color()),
+    Sep("view"),
+    A("labels", "view", "", lambda w: w.toggle_labels(), check="toggle"),
+    A("panel_toggle", "view", "F6 Ctrl+B", lambda w: w.set_panel(not w.panel.isVisible()), check="toggle"),
+    A("time_mode", "view", "", lambda w: w.set_frame_mode(not w.controls.frame_mode), check="toggle"),
+    Sep("view"),
+    A("fullscreen", "view", "Return Enter", lambda w: w.toggle_fullscreen(), check="toggle"),
+    A("ontop", "view", "Ctrl+T", lambda w: w.set_always_on_top(not w.always_on_top), check="toggle"),
+    A("exit_fullscreen", None, "Esc", lambda w: w.toggle_fullscreen() if w.isFullScreen() else None,
+      grp="view"),
+
+    # ---------------- 비교 ----------------
+    A("layout_single", "compare", "Alt+5", _layout("single"), check="layout"),
+    A("layout_side", "compare", "Alt+6", _layout("side"), check="layout"),
+    A("layout_stack", "compare", "Alt+7", _layout("stack"), check="layout"),
+    A("layout_quad", "compare", "Alt+8", _layout("quad"), check="layout"),
+    A("layout_wipe", "compare", "Alt+9", _layout("wipe"), check="layout"),
+    A("layout_diff", "compare", "Alt+0", _layout("diff"), check="layout"),
+    A("layout_overlay", "compare", "Alt+-", _layout("overlay"), check="layout"),
+    Sep("compare"),
+    A("wipe_orient", "compare", "Alt+W", lambda w: w.canvas.toggle_wipe_orientation()),
+    A("toggle_ab", "compare", "Tab", lambda w: w.canvas.toggle_ab()),
+    A("sync_view", "compare", "", lambda w: w.canvas.set_sync_view(not w.canvas.sync_view), check="toggle"),
+    Sep("compare"),
+    A("slot_1", "compare", "Ctrl+1", _slot(0)),
+    A("slot_2", "compare", "Ctrl+2", _slot(1)),
+    A("slot_3", "compare", "Ctrl+3", _slot(2)),
+    A("slot_4", "compare", "Ctrl+4", _slot(3)),
+    A("nudge_back", "compare", "Alt+Shift+Left", lambda w: w.nudge(-1)),
+    A("nudge_fwd", "compare", "Alt+Shift+Right", lambda w: w.nudge(1)),
+    A("offset_reset", "compare", "", lambda w: w.sync.set_offset(w.canvas.active_slot, 0)),
+    Sep("compare"),
+    A("replace_slot", "compare", "", lambda w: w.replace_slot(w.canvas.active_slot)),
+    A("clear_slot", "compare", "", lambda w: w.clear_slot(w.canvas.active_slot)),
+
+    # ---------------- 도움말 ----------------
+    A("shortcut_list", "help", "", lambda w: w.show_shortcuts()),
+    A("about", "help", "", lambda w: w.show_about()),
+
+    # ---------------- 풍선·도움말 전용(메뉴에 없는 조작) ----------------
+    A("speed_set", None, "", grp="play"),
+    A("loop_cycle", None, "", grp="play"),
+    A("volume", None, "", grp="play"),
+    A("seq_fps", None, "", grp="play"),
+    A("timeline", None, "", grp="play"),
+    A("color_tools", None, "", grp="view"),
+    A("exposure", None, "", grp="view"),
+    A("gamma", None, "", grp="view"),
+    A("slot_label", None, "", grp="compare"),
+    A("panel_head", None, "", grp="file"),
+    A("mouse_dblclick", None, "", grp="view", fixed=True),
+    A("mouse_select", None, "", grp="compare", fixed=True),
+    A("mouse_drop", None, "", grp="file", fixed=True),
+]
+
+BY_ID: dict[str, Action] = {a.id: a for a in ACTIONS if isinstance(a, Action)}
+GROUPS = ("file", "play", "view", "compare", "help")
+
+
+# ---------------- 키 문자열 ----------------
+def canon(s: str) -> str:
+    """키 문자열을 Qt 표준 표기로(Meta 는 Ctrl 로 합침). 못 읽으면 빈 문자열."""
+    if not s:
+        return ""
+    s = s.replace("Meta+", "Ctrl+")
+    ks = QKeySequence(s, QKeySequence.PortableText)
+    if ks.count() != 1:
+        return ""
+    return ks.toString(QKeySequence.PortableText)
+
+
+def event_strings(key: int, mods) -> list[str]:
+    """눌린 키 -> 일치를 시도할 키 문자열들(정확히 → 시프트 무시)"""
+    ctrl = bool(mods & (Qt.ControlModifier | Qt.MetaModifier))
+    alt = bool(mods & Qt.AltModifier)
+    shift = bool(mods & Qt.ShiftModifier)
+
+    def make(sh):
+        m = Qt.KeyboardModifier(0)
+        if ctrl:
+            m |= Qt.ControlModifier
+        if alt:
+            m |= Qt.AltModifier
+        if sh:
+            m |= Qt.ShiftModifier
+        return QKeySequence(m.value | key).toString(QKeySequence.PortableText)
+
+    out = [make(shift)]
+    if shift and not (Qt.Key_A <= key <= Qt.Key_Z) and key < 0x01000000:
+        out.append(make(False))  # +, ?, { 같은 기호는 시프트가 이미 글자에 들어 있다
+    return out
+
+
+# 한글 입력기 등으로 e.key() 가 글자 코드가 아닐 때 쓰는 물리 키 표(맥 kVK_ANSI_*, 윈도 VK_*)
+_MAC = {0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V", 11: "B", 12: "Q",
+        13: "W", 14: "E", 15: "R", 16: "Y", 17: "T", 18: "1", 19: "2", 20: "3", 21: "4", 22: "6", 23: "5",
+        24: "=", 25: "9", 26: "7", 27: "-", 28: "8", 29: "0", 30: "]", 31: "O", 32: "U", 33: "[", 34: "I",
+        35: "P", 37: "L", 38: "J", 39: "'", 40: "K", 41: ";", 42: "\\", 43: ",", 44: "/", 45: "N", 46: "M",
+        47: ".", 49: "Space", 50: "`"}
+_WIN = {0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xC0: "`", 0xDB: "[", 0xDC: "\\",
+        0xDD: "]", 0xDE: "'"}
+
+
+def event_key(e) -> int:
+    """e.key() 가 라틴 글자·기호·특수키가 아니면(한글 자모 등) 물리 키 코드로 되돌린다."""
+    k = e.key()
+    if k < 0x100 or (0x01000000 <= k < 0x01ffffff):
+        return k
+    nv = e.nativeVirtualKey()
+    ch = None
+    if sys.platform == "darwin":
+        ch = _MAC.get(nv)
+    elif sys.platform.startswith("win"):
+        if 0x41 <= nv <= 0x5A or 0x30 <= nv <= 0x39:
+            ch = chr(nv)
+        else:
+            ch = _WIN.get(nv)
+    if ch:
+        ks = QKeySequence(ch, QKeySequence.PortableText)
+        if ks.count() == 1:
+            return ks[0].key().value
+    return k
+
+
+def pretty(s: str) -> str:
+    """화면에 보이는 키 표기: Return -> Enter, 맥에서는 Ctrl -> Cmd, Alt -> Option"""
+    s = s.replace("Return", "Enter").replace("PgUp", "PageUp").replace("PgDown", "PageDown")
+    if sys.platform == "darwin":
+        s = s.replace("Ctrl+", "Cmd+").replace("Alt+", "Option+")
+    return s
+
+
+def conflicts_ctx(a: str, b: str) -> bool:
+    return a == ANY or b == ANY or a == b
+
+
+# ---------------- 키 설정(프리셋 + 사용자 변경) ----------------
+class KeyMap(QObject):
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.preset = DEFAULT_PRESET
+        self.over: dict[str, dict[str, list[str]]] = {p: {} for p in PRESETS}
+        self._idx: dict | None = None
+
+    # 저장·읽기
+    def load(self, cfg):
+        try:
+            d = json.loads(str(cfg.value("keymap", "") or "{}"))
+        except ValueError:
+            d = {}
+        p = d.get("preset", DEFAULT_PRESET)
+        self.preset = p if p in PRESETS else DEFAULT_PRESET
+        self.over = {pp: {k: [canon(x) for x in v if canon(x)][:MAX_KEYS]
+                          for k, v in d.get("over", {}).get(pp, {}).items() if k in BY_ID}
+                     for pp in PRESETS}
+        self._idx = None
+        self.changed.emit()
+
+    def save(self, cfg):
+        cfg.setValue("keymap", json.dumps({"preset": self.preset, "over": self.over}, ensure_ascii=False))
+        cfg.sync()
+
+    # 조회
+    def default_keys(self, aid: str, preset: str | None = None) -> list[str]:
+        a = BY_ID[aid]
+        return [canon(x) for x in a.keys.get(preset or self.preset, ()) if canon(x)]
+
+    def keys(self, aid: str, preset: str | None = None) -> list[str]:
+        p = preset or self.preset
+        if BY_ID[aid].fixed:
+            return []
+        o = self.over.get(p, {})
+        return list(o[aid]) if aid in o else self.default_keys(aid, p)
+
+    def is_default(self, aid: str) -> bool:
+        return aid not in self.over[self.preset]
+
+    def key_text(self, aid: str) -> str:
+        return "  /  ".join(pretty(k) for k in self.keys(aid))
+
+    def first_key(self, aid: str) -> str:
+        ks = self.keys(aid)
+        return pretty(ks[0]) if ks else ""
+
+    # 변경
+    def set_preset(self, p: str):
+        if p in PRESETS and p != self.preset:
+            self.preset = p
+            self._idx = None
+            self.changed.emit()
+
+    def set_keys(self, aid: str, keys: list[str]):
+        keys = [canon(k) for k in keys if canon(k)][:MAX_KEYS]
+        if keys == self.default_keys(aid):
+            self.over[self.preset].pop(aid, None)
+        else:
+            self.over[self.preset][aid] = keys
+        self._idx = None
+        self.changed.emit()
+
+    def reset(self, aid: str):
+        self.over[self.preset].pop(aid, None)
+        self._idx = None
+        self.changed.emit()
+
+    def reset_all(self):
+        self.over[self.preset] = {}
+        self._idx = None
+        self.changed.emit()
+
+    def conflicts(self, aid: str, key: str) -> list[str]:
+        """같은 키를 이미 쓰는(문맥이 겹치는) 다른 동작 id"""
+        key = canon(key)
+        me = BY_ID[aid]
+        return [b.id for b in BY_ID.values()
+                if b.id != aid and not b.fixed and key in self.keys(b.id) and conflicts_ctx(me.ctx, b.ctx)]
+
+    def take(self, aid: str, key: str):
+        """key 를 aid 에 주고, 겹치던 동작에서는 뺀다"""
+        key = canon(key)
+        for o in self.conflicts(aid, key):
+            self.over[self.preset][o] = [k for k in self.keys(o) if k != key]
+        cur = [k for k in self.keys(aid) if k != key][: MAX_KEYS - 1]
+        self.set_keys(aid, cur + [key])
+
+    # 키 입력 -> 동작
+    def _index(self) -> dict:
+        if self._idx is None:
+            idx: dict[str, list[Action]] = {}
+            for a in BY_ID.values():
+                if a.cb is None:
+                    continue
+                for k in self.keys(a.id):
+                    idx.setdefault(k, []).append(a)
+            self._idx = idx
+        return self._idx
+
+    def lookup(self, strings: list[str], still: bool) -> Action | None:
+        idx = self._index()
+        want = STILL if still else MOTION
+        for s in strings:
+            cand = idx.get(s, [])
+            for a in cand:  # 문맥이 딱 맞는 것 먼저
+                if a.ctx == want:
+                    return a
+            for a in cand:
+                if a.ctx == ANY:
+                    return a
+        return None
+
+
+KM = KeyMap()
+
+
+# ---------------- 풍선 ----------------
+def tip(aid: str, also: tuple = ()) -> str:
+    """「이름 — 한 문장 설명 (현재 단축키)」. also 는 키만 더 보여 줄 다른 동작 id."""
+    a = BY_ID[aid]
+    keys = [KM.first_key(x) for x in (aid, *also)]
+    keys = [k for k in keys if k]
+    if a.fixed:
+        keys = [tr(f"act.{aid}.k")]
+    key_txt = f" <span style='color:#e8a33d'>({html.escape(' / '.join(keys))})</span>" if keys else ""
+    return (f"<div><b>{html.escape(a.name)}</b> — {html.escape(a.desc)}{key_txt}</div>")
+
+
+def plain_tip(name: str, desc: str, keys: str = "") -> str:
+    k = f" <span style='color:#e8a33d'>({html.escape(keys)})</span>" if keys else ""
+    return f"<div><b>{html.escape(name)}</b> — {html.escape(desc)}{k}</div>"

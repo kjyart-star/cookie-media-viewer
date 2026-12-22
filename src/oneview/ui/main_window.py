@@ -17,17 +17,18 @@ from ..canvas import CHANNEL_NAMES, LAYOUTS, MAX_SLOTS, Canvas
 from ..media import Sequence, classify, detect_sequence, disp
 from ..sync import SyncController
 from . import theme
+from . import actions as AC
+from .actions import KM, Action, Sep, Sub
 from .controls import SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
+from .i18n import tr
 from .entries import Entry, list_entries, seq_label
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
 from .settings import as_bool, as_int, make_settings
 
-SEEK_SMALL = 5.0
-SEEK_BIG = 60.0
 RECENT_MAX = 10
-POLICIES = {"always": "항상", "ask": "묻기", "never": "안 함"}
+POLICIES = ("always", "ask", "never")
 SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub"
 
 
@@ -79,10 +80,12 @@ class MainWindow(QMainWindow):
         self.canvas.setFocus()
         self.controls.spin_fps.setFocusPolicy(Qt.ClickFocus)
 
+        KM.load(self.cfg)
+        KM.changed.connect(self._keys_changed)
         self._build_menus()
-        self._build_keys()
         self._wire()
         self._load_settings()
+        self._sync_menu_state()
         self._layout_changed(self.canvas.layout)
         self._tick()
 
@@ -112,132 +115,120 @@ class MainWindow(QMainWindow):
         h.addWidget(self.st_msg, 1)
         h.addWidget(self.st_pix)
 
-    def _act(self, menu: QMenu, text: str, fn, keys: str = "", checkable=False, checked=False, group=None):
+    def _act(self, menu: QMenu, text: str, fn, keys: str = "", checkable=False, checked=False, group=None, tip=""):
+        """동적 메뉴 항목(최근 파일·트랙 등). 표에 있는 동작은 _build_menus 가 만든다."""
         a = QAction(text + (f"\t{keys}" if keys else ""), self)
         a.setCheckable(checkable)
         if checkable:
             a.setChecked(checked)
         if group:
             group.addAction(a)
+        a.setToolTip(tip or text)
         a.triggered.connect(lambda _c=False: fn())
         menu.addAction(a)
         return a
 
     def _build_menus(self):
+        """메뉴는 전부 동작 표(actions.ACTIONS)에서 만든다."""
         mb = self.menuBar()
+        mb.clear()
         mb.setNativeMenuBar(False)  # 맥·윈도우에서 같은 모습
-        c, s = self.canvas, self.sync
+        self.qact: dict[str, QAction] = {}
+        menus: dict[str, QMenu] = {}
+        groups: dict[str, QActionGroup] = {}
+        last: dict[str, bool] = {}  # 메뉴별: 마지막이 구분선인지
 
-        m = mb.addMenu("파일")
-        self._act(m, "열기…", self.open_dialog, "Ctrl+O")
-        self._act(m, "폴더 열기…", self.open_folder_dialog)
-        self.menu_recent = m.addMenu("최근 파일")
-        self.menu_recent.aboutToShow.connect(self._fill_recent)
-        m.addSeparator()
-        mp = m.addMenu("낱장 열 때 시퀀스로")
-        self.policy_group = QActionGroup(self)
-        self.policy_acts = {}
-        for key, name in POLICIES.items():
-            self.policy_acts[key] = self._act(mp, name, lambda k=key: self.set_policy(k), checkable=True,
-                                              group=self.policy_group)
-        m.addSeparator()
-        self._act(m, "스크린샷 저장", self.save_screenshot, "Ctrl+S")
-        self._act(m, "스크린샷 폴더 지정…", self.choose_screenshot_dir)
-        m.addSeparator()
-        self._act(m, "종료", self.close, "Ctrl+Q")
+        def mark(path: str):  # 이 메뉴와 윗 메뉴들의 마지막은 이제 구분선이 아니다
+            parts = path.split("/")
+            for i in range(1, len(parts) + 1):
+                last["/".join(parts[:i])] = False
 
-        m = mb.addMenu("재생")
-        self._act(m, "재생 / 정지", s.toggle, "Space")
-        self._act(m, "역재생", lambda: s.jkl(-1), "J")
-        self._act(m, "재생 (반복 누르면 배속)", lambda: s.jkl(1), "L")
-        self._act(m, "정지", s.pause, "K")
-        m.addSeparator()
-        self._act(m, "한 프레임 앞", lambda: s.step(1), "→")
-        self._act(m, "한 프레임 뒤", lambda: s.step(-1), "←")
-        self._act(m, "5초 앞", lambda: s.seek_relative(SEEK_SMALL), "Shift+→")
-        self._act(m, "5초 뒤", lambda: s.seek_relative(-SEEK_SMALL), "Shift+←")
-        self._act(m, "처음", lambda: s.seek_time(0.0), "Home")
-        self._act(m, "끝", self._seek_end, "End")
-        m.addSeparator()
-        ms = m.addMenu("배속")
+        def menu_for(path: str) -> QMenu:
+            if path in menus:
+                return menus[path]
+            if "/" in path:
+                top, leaf = path.rsplit("/", 1)
+                m = menu_for(top).addMenu(tr(f"sub.{leaf}"))
+                m.menuAction().setToolTip(tr(f"sub.{leaf}.d"))
+            else:
+                m = mb.addMenu(tr(f"menu.{path}"))
+                m.menuAction().setToolTip(tr(f"menu.{path}.d"))
+            m.setToolTipsVisible(True)
+            menus[path] = m
+            return m
+
+        for it in AC.ACTIONS:
+            if isinstance(it, Sep):
+                m = menu_for(it.menu)
+                if m.actions() and not last.get(it.menu):
+                    m.addSeparator()
+                    last[it.menu] = True
+            elif isinstance(it, Sub):
+                m = menu_for(it.path)
+                getattr(self, it.filler)(m)
+                mark(it.path)
+            elif it.menu:
+                m = menu_for(it.menu)
+                qa = QAction(self)
+                qa.setCheckable(bool(it.check))
+                if it.check and it.check != "toggle":
+                    g = groups.setdefault(it.check, QActionGroup(self))
+                    g.addAction(qa)
+                qa.triggered.connect(lambda _c=False, a=it: a.cb(self))
+                m.addAction(qa)
+                self.qact[it.id] = qa
+                mark(it.menu)
+        self._refresh_actions()
+        self._bind_menu_refs()
+
+    def _refresh_actions(self):
+        """이름·단축키·풍선을 현재 언어와 키 설정으로 다시 쓴다."""
+        for aid, qa in self.qact.items():
+            a = AC.BY_ID[aid]
+            k = KM.key_text(aid)
+            qa.setText(a.name + (f"\t{k}" if k else ""))
+            qa.setToolTip(AC.tip(aid))
+
+    def _bind_menu_refs(self):
+        q = self.qact
+        self.policy_acts = {k: q[f"policy_{k}"] for k in POLICIES}
+        self.loop_acts = [q[f"loop_{k}"] for k in ("none", "one", "all")]
+        self.ch_acts = {k: q[f"ch_{k}"] for k in CHANNEL_NAMES}
+        self.layout_acts = {k: q[f"layout_{k}"] for k in LAYOUTS}
+        self.act_mute, self.act_labels, self.act_panel = q["mute"], q["labels"], q["panel_toggle"]
+        self.act_frames, self.act_full, self.act_top, self.act_sync = q["time_mode"], q["fullscreen"], q["ontop"], q["sync_view"]
+
+    def _sync_menu_state(self):
+        c = self.canvas
+        self.policy_acts[self._seq_policy].setChecked(True)
+        self.loop_acts[self.controls.loop_mode].setChecked(True)
+        self.ch_acts[c.channel].setChecked(True)
+        self.layout_acts[c.layout].setChecked(True)
+        self.act_mute.setChecked(self.sync.muted)
+        self.act_labels.setChecked(self.overlay.show_labels)
+        self.act_panel.setChecked(self.panel.isVisible())
+        self.act_frames.setChecked(self.controls.frame_mode)
+        self.act_full.setChecked(self.isFullScreen())
+        self.act_top.setChecked(self.always_on_top)
+        self.act_sync.setChecked(c.sync_view)
+
+    # ---- 동적 하위 메뉴 ----
+    def _fill_recent(self, m):
+        self.menu_recent = m
+        m.aboutToShow.connect(self._fill_recent_items)
+
+    def _fill_speed(self, m):
+        self.menu_speed = m
         for v in SPEEDS:
-            self._act(ms, f"{v:g}x", lambda v=v: self.set_speed(v))
-        self._act(m, "배속 올림", lambda: self._speed_step(1), "]")
-        self._act(m, "배속 내림", lambda: self._speed_step(-1), "[")
-        self._act(m, "배속 1x", lambda: self.set_speed(1.0), "Backspace")
-        ml = m.addMenu("반복")
-        self.loop_group = QActionGroup(self)
-        self.loop_acts = []
-        for i, name in enumerate(("없음", "한 개", "전체")):
-            self.loop_acts.append(self._act(ml, name, lambda i=i: self.set_loop_mode(i), checkable=True,
-                                            group=self.loop_group))
-        m.addSeparator()
-        self._act(m, "A-B 시작", lambda: self.mark_ab("a"), "I")
-        self._act(m, "A-B 끝", lambda: self.mark_ab("b"), "O")
-        self._act(m, "A-B 해제", s.clear_ab, "P")
-        m.addSeparator()
-        self.act_mute = self._act(m, "음소거", self.toggle_mute, "M", checkable=True)
-        self.menu_audio = m.addMenu("오디오 트랙")
-        self.menu_audio.aboutToShow.connect(lambda: self._fill_tracks(self.menu_audio, "audio"))
-        self.menu_sub = m.addMenu("자막 트랙")
-        self.menu_sub.aboutToShow.connect(lambda: self._fill_tracks(self.menu_sub, "sub"))
-        self._act(m, "외부 자막 불러오기…", self.load_subtitle)
-        m.addSeparator()
-        self._act(m, "이전 파일", lambda: self.step_entry(-1), "PageUp")
-        self._act(m, "다음 파일", lambda: self.step_entry(1), "PageDown")
+            self._act(m, f"{v:g}x", lambda v=v: self.set_speed(v), tip=tr("sub.speed.d"))
 
-        m = mb.addMenu("보기")
-        self._act(m, "화면 맞춤", c.fit, "F")
-        self._act(m, "100%", c.actual_size, "1")
-        self._act(m, "확대", lambda: c.zoom_by(1.25), "+")
-        self._act(m, "축소", lambda: c.zoom_by(1 / 1.25), "-")
-        m.addSeparator()
-        self._act(m, "시계 방향 회전", lambda: c.rotate(1), "R")
-        self._act(m, "반시계 방향 회전", lambda: c.rotate(-1), "Shift+R")
-        self._act(m, "좌우 뒤집기", c.flip_horizontal, "H")
-        self._act(m, "상하 뒤집기", c.flip_vertical, "V")
-        mc = m.addMenu("채널")
-        self.ch_group = QActionGroup(self)
-        self.ch_acts = {}
-        for key, name in CHANNEL_NAMES.items():
-            self.ch_acts[key] = self._act(mc, name, lambda k=key: self.set_channel(k), "C" if key == "rgb" else "",
-                                          checkable=True, group=self.ch_group)
-        self._act(m, "노출·감마 초기화", self._reset_color)
-        m.addSeparator()
-        self.act_labels = self._act(m, "슬롯 라벨 표시", self.toggle_labels, checkable=True, checked=True)
-        self.act_panel = self._act(m, "파일 목록", lambda: self.set_panel(not self.panel.isVisible()), "Ctrl+B",
-                                   checkable=True)
-        self.act_frames = self._act(m, "프레임 번호로 표시", lambda: self.set_frame_mode(not self.controls.frame_mode),
-                                    checkable=True)
-        m.addSeparator()
-        self.act_full = self._act(m, "전체 화면", self.toggle_fullscreen, "Enter", checkable=True)
-        self.act_top = self._act(m, "항상 위", lambda: self.set_always_on_top(not self.always_on_top), checkable=True)
+    def _fill_audio(self, m):
+        self.menu_audio = m
+        m.aboutToShow.connect(lambda: self._fill_tracks(m, "audio"))
 
-        m = mb.addMenu("비교")
-        self.layout_group = QActionGroup(self)
-        self.layout_acts = {}
-        hint = {"side": "S", "quad": "G", "wipe": "W", "diff": "D", "overlay": "Tab"}
-        for key, name in LAYOUTS.items():
-            self.layout_acts[key] = self._act(m, name, lambda k=key: c.set_layout(k), hint.get(key, ""),
-                                              checkable=True, group=self.layout_group)
-        m.addSeparator()
-        self._act(m, "와이프 가로 / 세로", c.toggle_wipe_orientation)
-        self.act_sync = self._act(m, "확대·이동 동기", lambda: c.set_sync_view(not c.sync_view), checkable=True,
-                                  checked=True)
-        m.addSeparator()
-        for i in range(MAX_SLOTS):
-            self._act(m, f"슬롯 {i + 1} 선택", lambda i=i: c.set_active_slot(i), f"Ctrl+{i + 1}")
-        self._act(m, "선택 슬롯 오프셋 -1프레임", lambda: self.nudge(-1), ",")
-        self._act(m, "선택 슬롯 오프셋 +1프레임", lambda: self.nudge(1), ".")
-        self._act(m, "선택 슬롯 오프셋 초기화", lambda: self.sync.set_offset(c.active_slot, 0))
-        m.addSeparator()
-        self._act(m, "선택 슬롯 바꾸기…", lambda: self.replace_slot(c.active_slot))
-        self._act(m, "선택 슬롯 비우기", lambda: self.clear_slot(c.active_slot))
-
-        m = mb.addMenu("도움말")
-        self._act(m, "단축키 목록", self.show_shortcuts)
-        self._act(m, "OneView 정보", lambda: QMessageBox.about(
-            self, "OneView", "OneView 0.1\n영상·이미지·시퀀스 통합 비교 뷰어"))
+    def _fill_sub(self, m):
+        self.menu_sub = m
+        m.aboutToShow.connect(lambda: self._fill_tracks(m, "sub"))
 
     def _wire(self):
         c, s, ct = self.canvas, self.sync, self.controls
@@ -477,7 +468,7 @@ class MainWindow(QMainWindow):
         r = [p for p in self._recent() if p != str(path)]
         self.cfg.setValue("recent", ([str(path)] + r)[:RECENT_MAX])
 
-    def _fill_recent(self):
+    def _fill_recent_items(self):
         m = self.menu_recent
         m.clear()
         rec = [p for p in self._recent() if Path(p).exists()]
@@ -580,7 +571,7 @@ class MainWindow(QMainWindow):
         self._run_pending()
         s, ct = self.sync, self.controls
         ps = [p for p in self.canvas.players() if p is not None and p.source is not None]
-        still = bool(ps) and all(p.has_media and p.frame_count <= 1 for p in ps)
+        still = self._is_still()
         ct.set_mode(still, any(isinstance(p.source, Sequence) for p in ps))
         ct.set_playing(s.playing)
         ct.set_speed(s.speed)
@@ -624,7 +615,7 @@ class MainWindow(QMainWindow):
             self.st_pix.setText("")
 
     # ================= 재생 조작 =================
-    def _seek_end(self):
+    def seek_end(self):
         self.sync.seek_time(max(0.0, self.sync.duration - 1.0 / self.sync.fps))
 
     def set_speed(self, v: float):
@@ -632,7 +623,7 @@ class MainWindow(QMainWindow):
         self.controls.set_speed(v)
         self.say(f"배속 {self.sync.speed:g}x")
 
-    def _speed_step(self, d: int):
+    def speed_step(self, d: int):
         i = min(range(len(SPEEDS)), key=lambda j: abs(SPEEDS[j] - self.sync.speed))
         self.set_speed(SPEEDS[max(0, min(len(SPEEDS) - 1, i + d))])
 
@@ -704,7 +695,7 @@ class MainWindow(QMainWindow):
         self.controls.color_popup.sync_from_canvas()
         self.say(f"채널 {CHANNEL_NAMES[key]}")
 
-    def _reset_color(self):
+    def reset_color(self):
         self.canvas.reset_color()
         self.controls.color_popup.sync_from_canvas()
         self.ch_acts[self.canvas.channel].setChecked(True)
@@ -802,74 +793,32 @@ class MainWindow(QMainWindow):
             self.say(f"자막: {disp(Path(f).name)}")
 
     # ================= 단축키 =================
-    def _build_keys(self):
-        c, s = self.canvas, self.sync
-        K = Qt
-        # (키, ctrl, shift 또는 None=무관) -> 함수
-        self._keys = {}
+    def _keys_changed(self):
+        if hasattr(self, "qact"):
+            self._refresh_actions()
 
-        def bind(key, fn, ctrl=False, shift=None):
-            self._keys[(key, ctrl, shift)] = fn
+    def _is_still(self) -> bool:
+        ps = [p for p in self.canvas.players() if p is not None and p.source is not None]
+        return bool(ps) and all(p.has_media and p.frame_count <= 1 for p in ps)
 
-        bind(K.Key_Space, s.toggle)
-        bind(K.Key_Left, lambda: s.step(-1), shift=False)
-        bind(K.Key_Right, lambda: s.step(1), shift=False)
-        bind(K.Key_Left, lambda: s.seek_relative(-SEEK_SMALL), shift=True)
-        bind(K.Key_Right, lambda: s.seek_relative(SEEK_SMALL), shift=True)
-        bind(K.Key_Up, lambda: s.seek_relative(SEEK_BIG))
-        bind(K.Key_Down, lambda: s.seek_relative(-SEEK_BIG))
-        bind(K.Key_Home, lambda: s.seek_time(0.0))
-        bind(K.Key_End, self._seek_end)
-        bind(K.Key_J, lambda: s.jkl(-1))
-        bind(K.Key_K, s.pause)
-        bind(K.Key_L, lambda: s.jkl(1))
-        bind(K.Key_BracketLeft, lambda: self._speed_step(-1))
-        bind(K.Key_BracketRight, lambda: self._speed_step(1))
-        bind(K.Key_Backspace, lambda: self.set_speed(1.0))
-        bind(K.Key_I, lambda: self.mark_ab("a"))
-        bind(K.Key_O, lambda: self.mark_ab("b"))
-        bind(K.Key_P, s.clear_ab)
-        bind(K.Key_M, self.toggle_mute)
-        bind(K.Key_F, c.fit)
-        bind(K.Key_1, c.actual_size)
-        bind(K.Key_Plus, lambda: c.zoom_by(1.25))
-        bind(K.Key_Equal, lambda: c.zoom_by(1.25))
-        bind(K.Key_Minus, lambda: c.zoom_by(1 / 1.25))
-        bind(K.Key_Return, self.toggle_fullscreen)
-        bind(K.Key_Enter, self.toggle_fullscreen)
-        bind(K.Key_Escape, lambda: self.toggle_fullscreen() if self.isFullScreen() else None)
-        bind(K.Key_PageUp, lambda: self.step_entry(-1))
-        bind(K.Key_PageDown, lambda: self.step_entry(1))
-        bind(K.Key_Tab, c.toggle_ab)
-        bind(K.Key_W, lambda: c.toggle_wipe_orientation() if c.layout == "wipe" else c.set_layout("wipe"))
-        bind(K.Key_D, lambda: c.set_layout("diff"))
-        bind(K.Key_G, lambda: c.set_layout("quad"))
-        bind(K.Key_S, lambda: c.set_layout("side"))
-        bind(K.Key_R, lambda: c.rotate(1), shift=False)
-        bind(K.Key_R, lambda: c.rotate(-1), shift=True)
-        bind(K.Key_H, c.flip_horizontal)
-        bind(K.Key_V, c.flip_vertical)
-        bind(K.Key_C, lambda: self.set_channel(self._next_channel()))
-        bind(K.Key_Comma, lambda: self.nudge(-1))
-        bind(K.Key_Period, lambda: self.nudge(1))
-        bind(K.Key_O, self.open_dialog, ctrl=True)
-        bind(K.Key_S, self.save_screenshot, ctrl=True)
-        bind(K.Key_B, lambda: self.set_panel(not self.panel.isVisible()), ctrl=True)
-        bind(K.Key_Q, self.close, ctrl=True)
-        for i, k in enumerate((K.Key_1, K.Key_2, K.Key_3, K.Key_4)):
-            bind(k, lambda i=i: c.set_active_slot(i), ctrl=True)
+    def keyPressEvent(self, e):
+        k = AC.event_key(e)
+        a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still())
+        if a is None or a.cb is None:
+            return super().keyPressEvent(e)
+        a.cb(self)
+        e.accept()
+        self._status()
 
-    def _next_channel(self) -> str:
+    def next_channel(self) -> str:
         keys = list(CHANNEL_NAMES)
         return keys[(keys.index(self.canvas.channel) + 1) % len(keys)]
 
-    def keyPressEvent(self, e):
-        mod = e.modifiers()
-        ctrl = bool(mod & (Qt.ControlModifier | Qt.MetaModifier))
-        shift = bool(mod & Qt.ShiftModifier)
-        fn = self._keys.get((e.key(), ctrl, shift)) or self._keys.get((e.key(), ctrl, None))
-        if fn is None:
-            return super().keyPressEvent(e)
-        fn()
-        e.accept()
-        self._status()
+    def vol_step(self, d: int):
+        v = max(0, min(100, self.sync.volume + d))
+        self.controls.set_volume(v)
+        self._volume(v)
+        self.say(tr("say.volume", v=v))
+
+    def show_about(self):
+        QMessageBox.about(self, "OneView", tr("about.text"))
