@@ -1,0 +1,74 @@
+# PyInstaller spec — 맥(.app)·윈도우(onedir) 공용. 실행: pyinstaller packaging/oneview.spec (저장소 루트에서)
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(SPECPATH).parent
+sys.path.insert(0, str(ROOT / "src"))
+from oneview.media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT  # noqa: E402
+
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+ICONS = ROOT / "build" / "icons"
+IS_MAC = sys.platform == "darwin"
+ICON = ICONS / ("OneView.icns" if IS_MAC else "OneView.ico")
+
+# 쓰지 않는 Qt 모듈(용량 절감)
+EXCLUDES = [
+    "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick", "PySide6.QtWebChannel",
+    "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtQuickWidgets", "PySide6.QtQuick3D", "PySide6.Qt3DCore",
+    "PySide6.QtMultimedia", "PySide6.QtMultimediaWidgets", "PySide6.QtPdf", "PySide6.QtPdfWidgets",
+    "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtDesigner", "PySide6.QtHelp",
+    "PySide6.QtNetwork", "PySide6.QtSql", "PySide6.QtTest", "PySide6.QtBluetooth", "PySide6.QtPositioning",
+    "PySide6.QtSensors", "PySide6.QtSerialPort", "PySide6.QtWebSockets", "PySide6.QtRemoteObjects",
+    "PySide6.QtSpatialAudio", "PySide6.QtTextToSpeech", "PySide6.QtVirtualKeyboard", "PySide6.QtGraphs",
+    "tkinter", "pytest",
+]
+
+# 윈도우: 워크플로가 받아 둔 libmpv DLL 을 앱 폴더에 넣는다(rthook_libmpv.py 가 PATH 에 올린다)
+_dll = ROOT / "build" / "libmpv" / "libmpv-2.dll"
+BINARIES = [(str(_dll), ".")] if (not IS_MAC and _dll.exists()) else []
+
+a = Analysis(
+    [str(ROOT / "packaging" / "entry.py")],
+    pathex=[str(ROOT / "src")],
+    binaries=BINARIES,
+    hiddenimports=["PySide6.QtSvg", "PySide6.QtOpenGLWidgets", "OpenGL.platform.darwin", "OpenGL.platform.win32"],
+    runtime_hooks=[str(ROOT / "packaging" / "rthook_libmpv.py")],
+    excludes=EXCLUDES,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz, a.scripts, [],
+    exclude_binaries=True,
+    name="OneView",
+    console=False,
+    icon=str(ICON) if ICON.exists() else None,
+)
+coll = COLLECT(exe, a.binaries, a.datas, name="OneView")
+
+if IS_MAC:
+    _types = []
+    for label, exts, role in (("영상", VIDEO_EXT, "Viewer"), ("이미지", IMAGE_EXT, "Viewer"), ("오디오", AUDIO_EXT, "Viewer")):
+        _types.append({
+            "CFBundleTypeName": f"OneView {label}",
+            "CFBundleTypeRole": role,
+            "LSHandlerRank": "Alternate",
+            "CFBundleTypeExtensions": sorted(exts),
+        })
+    app = BUNDLE(
+        coll,
+        name="OneView.app",
+        icon=str(ICON) if ICON.exists() else None,
+        bundle_identifier="com.appleseed.oneview",
+        version=VERSION,
+        info_plist={
+            "CFBundleName": "OneView",
+            "CFBundleDisplayName": "OneView",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
+            "LSMinimumSystemVersion": "12.0",
+            "NSHighResolutionCapable": True,
+            "NSPrincipalClass": "NSApplication",
+            "CFBundleDocumentTypes": _types,
+        },
+    )

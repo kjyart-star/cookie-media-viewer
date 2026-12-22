@@ -1,0 +1,113 @@
+name: build-windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MPV_TAG: v0.42.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: 버전 읽기
+        id: ver
+        shell: pwsh
+        run: |
+          $v = uv run --no-project python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "version = $v"
+
+      - name: libmpv(x86_64) 받기
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build/dl, build/libmpv | Out-Null
+          $asset = $null; $repo = $null
+          # 1) mpv 공식 릴리스에 libmpv x86_64 압축 파일이 있으면 그것을 쓴다
+          $names = gh release view $env:MPV_TAG -R mpv-player/mpv --json assets -q '.assets[].name' 2>$null
+          Write-Host "mpv-player/mpv $env:MPV_TAG assets:`n$names"
+          $asset = $names | Where-Object { $_ -match '(libmpv|mpv-dev).*x86_64(?!.*(v3|aarch64)).*\.(zip|7z)$' } | Select-Object -First 1
+          if ($asset) { $repo = "mpv-player/mpv"; $tagArg = @($env:MPV_TAG) }
+          # 2) 없으면 zhongfly/mpv-winbuild 최신 릴리스의 mpv-dev-x86_64
+          if (-not $asset) {
+            $repo = "zhongfly/mpv-winbuild"; $tagArg = @()
+            $names = gh release view -R $repo --json assets -q '.assets[].name'
+            Write-Host "$repo latest assets:`n$names"
+            $asset = $names | Where-Object { $_ -match '^mpv-dev-x86_64-\d.*\.(zip|7z)$' } | Select-Object -First 1
+          }
+          if (-not $asset) { throw "libmpv 압축 파일을 찾지 못했다" }
+          Write-Host "사용: $repo / $asset"
+          gh release download @tagArg -R $repo -p $asset -D build/dl
+          7z x -y "build/dl/$asset" -obuild/dl/x | Out-Null
+          $dll = Get-ChildItem build/dl/x -Recurse -Include 'libmpv-2.dll','mpv-2.dll' | Select-Object -First 1
+          if (-not $dll) { Get-ChildItem build/dl/x -Recurse | Select-Object -First 50 FullName; throw "압축 안에 libmpv-2.dll/mpv-2.dll 이 없다" }
+          Copy-Item $dll.FullName build/libmpv/libmpv-2.dll
+          Get-Item build/libmpv/libmpv-2.dll | Format-List Name, Length
+
+      - name: 스모크 1 - python-mpv 가 DLL 을 읽는지
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run python -c "import mpv; v=mpv.backend.mpv_client_api_version(); print('libmpv client API', v>>16, v&0xffff)"
+
+      - name: 아이콘·확장자 연결 항목 생성
+        shell: pwsh
+        run: |
+          uv run python packaging/make_icons.py win build/icons
+          uv run python packaging/gen_exts.py build/exts.iss
+
+      - name: PyInstaller (onedir)
+        shell: pwsh
+        run: uv run --with pyinstaller pyinstaller --noconfirm --distpath dist --workpath build/pyi packaging/oneview.spec
+
+      - name: 스모크 2 - 산출물 안의 libmpv.dll
+        shell: pwsh
+        run: |
+          $d = Get-ChildItem dist/OneView -Recurse -Filter 'libmpv-2.dll' | Select-Object -First 1
+          if (-not $d) { Get-ChildItem dist/OneView | Select-Object Name; throw "dist/OneView 안에 libmpv-2.dll 이 없다" }
+          Write-Host "있음: $($d.FullName)"
+          if (-not (Test-Path dist/OneView/OneView.exe)) { throw "OneView.exe 없음" }
+          # 묶인 DLL 만으로(PATH 에 없이) 로드되고 API 버전을 돌려주는지
+          $code = "import ctypes,sys;d=ctypes.WinDLL(sys.argv[1]);d.mpv_client_api_version.restype=ctypes.c_ulong;v=d.mpv_client_api_version();print('bundled libmpv API',v>>16,v&0xffff)"
+          uv run python -c $code $d.FullName
+
+      - name: 스모크 3 - exe 를 띄워 5초 버티는지 (GPU 없는 러너라 실패해도 경고만)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process dist/OneView/OneView.exe -PassThru
+          Start-Sleep -Seconds 5
+          if ($p.HasExited) { throw "5초 안에 종료됨 (exit $($p.ExitCode))" }
+          Write-Host "5초 생존"
+          Stop-Process $p -Force
+
+      - name: Inno Setup 으로 설치 파일 만들기
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DMyAppVersion=${{ steps.ver.outputs.version }}" packaging/windows/oneview.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC 실패" }
+          Get-ChildItem dist/*.exe | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OneView-Setup-${{ steps.ver.outputs.version }}
+          path: dist/OneView-Setup-${{ steps.ver.outputs.version }}.exe
+
+      - name: 릴리스에 첨부 (태그일 때)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/OneView-Setup-${{ steps.ver.outputs.version }}.exe
