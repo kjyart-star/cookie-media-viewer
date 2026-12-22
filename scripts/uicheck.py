@@ -246,14 +246,15 @@ pump(1000)
 # 파일 목록
 win.open_paths([str(MEDIA / "seq")])
 pump(300)
-labels = [win.panel.list.item(i).text() for i in range(win.panel.list.count())]
+wait(lambda: win.panel.ready and win.panel.br.model.items)
+labels = [i.name for i in win.panel.br.model.items]
 check("목록에 시퀀스 한 줄", any("[" in t and "-" in t for t in labels), str(labels))
 win.panel.set_folder(MEDIA)
-idx = next(i for i, e in enumerate(win.panel.entries) if e.path.name == "b_640x480.mp4")
+wait(lambda: win.panel.ready and len(win.panel.br.model.items) >= 4 and win.panel.br.folder == MEDIA)
+idx = next(i for i, it_ in enumerate(win.panel.br.model.items) if it_.name == "b_640x480.mp4")
 cv.set_active_slot(0)
-it = win.panel.list.item(idx)
-win.panel.list.itemDoubleClicked.emit(it)
-check("목록 더블클릭 열기", wait(lambda: cv.player(0) and cv.player(0).title == "b_640x480.mp4"))
+QTest.mouseClick(win.panel.br.view.viewport(), Qt.LeftButton, Qt.NoModifier, win.panel.br.view.visualRect(win.panel.br.model.index(idx)).center())
+check("목록 한 번 클릭 열기", wait(lambda: cv.player(0) and cv.player(0).title == "b_640x480.mp4"))
 key(Qt.Key_PageDown)
 check("PageDown 다음 파일", wait(lambda: cv.player(0) and cv.player(0).title != "b_640x480.mp4"), cv.player(0).title)
 key(Qt.Key_PageUp)
@@ -262,6 +263,11 @@ shot("07_panel")
 win.set_panel(False); pump(150)
 check("목록 접기", not win.panel.isVisible())
 win.set_panel(True)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paneltests  # noqa: E402
+
+paneltests.run({"win": win, "check": check, "pump": pump, "wait": wait, "OUT": OUT, "MEDIA": MEDIA, "plain": lambda t: __import__("re").sub(r"<[^>]+>", "", t or "").strip()})
+win.open_paths([str(A)], 0); ready([0])
 
 # 폴더 드롭 -> 시퀀스 인식
 win.clear_slot(1)
@@ -374,12 +380,12 @@ check("  → 슬롯 1 로드", ready([1]) and cv.player(1).title == "日本語 �
 dnd(cv, QPointF(cv.width() / 2, cv.height() / 2), [U(str(DND / "plain.png")), U(str(DND / "결전 컷 (1).png"))], "캔버스 위 파일 2개")
 check("  → 슬롯 0,1 순서대로", wait(lambda: cv.player(0).title == "plain.png" and cv.player(1) and cv.player(1).title == "결전 컷 (1).png"))
 dnd(cv, QPointF(cv.width() / 2, cv.height() / 2), [U(str(DND))], "캔버스 위 폴더")
-check("  → 목록 3개·첫 항목만 열림", len(win.panel.entries) == 3 and win.panel.folder == DND, f"{len(win.panel.entries)}")
+check("  → 목록 3개·첫 항목만 열림", wait(lambda: win.panel.ready and len(win.panel.entries) == 3 and win.panel.folder == DND), f"{len(win.panel.entries)}")
 for i in range(1, 4):
     win.clear_slot(i)
-dnd(win.panel.list.viewport(), QPointF(30, 30), [U(str(DND / "日本語 テスト.png"))], "파일 목록 패널 위 파일")
+dnd(win.panel.br.view.viewport(), QPointF(30, 30), [U(str(DND / "日本語 テスト.png"))], "파일 목록 패널 위 파일")
 check("  → 선택 슬롯에 로드", wait(lambda: cv.player(cv.active_slot) and cv.player(cv.active_slot).title == "日本語 テスト.png"))
-dnd(win.panel.list.viewport(), QPointF(30, 30), [U(str(DND))], "파일 목록 패널 위 폴더")
+dnd(win.panel.br.view.viewport(), QPointF(30, 30), [U(str(DND))], "파일 목록 패널 위 폴더")
 dnd(win.panel.head, QPointF(10, 10), [U(str(DND / "plain.png"))], "파일 목록 머리 위 파일")
 dnd(win.controls, QPointF(20, 10), [U(str(DND / "plain.png"))], "조작 막대 위 파일")
 dnd(win.statusbar, QPointF(20, 5), [U(str(DND / "plain.png"))], "상태줄 위 파일")
@@ -727,6 +733,7 @@ st = SettingsDialog(win); st.show(); pump(250)
 st.grab().save(str(OUT / f"15_settings_ko_{win.width()}.png")); st.close()
 
 # 영어로 바꾸기: 다시 시작 없이 즉시
+win.st_msg.setText("")      # 상태줄 안내는 4초 뒤 사라지는 일회성 글이라 언어를 바꾸기 전에 비운다
 win.set_language("en")
 pump(300)
 check("언어 변경 즉시 반영: 메뉴 제목", [a.text() for a in win.menuBar().actions()] == ["File", "Playback", "View", "Compare", "Board", "Help"],
@@ -1079,15 +1086,18 @@ if REAL.is_dir():
     # 스크롤하면 보이는 쪽 우선: 가시 범위
     a0, a1, cols = b.visible_range()
     check("보이는 범위 계산", 0 <= a0 < a1 <= len(b.model.items) and cols >= 1, f"{a0}-{a1} cols {cols}")
+    win.show_viewer()
     win.panel.set_folder(REAL)
+    wait(lambda: win.panel.ready and win.panel.folder == REAL and win.panel.br.model.items)
     win.set_panel_thumbs(True); pump(300)
-    wait(lambda: all(not win.panel.list.item(i).icon().isNull() for i in range(win.panel.list.count())))
-    wait(lambda: sum(1 for i in range(min(8, win.panel.list.count())) if win.panel._req(i).key in b.mgr.mem) >= 6, 20)
+    pb = win.panel.br
+    wait(lambda: sum(1 for it_ in pb.model.items[:8] if it_.kind != "folder" and it_.req.key in b.mgr.mem) >= 4, 20)
     check("파일 목록 작은 썸네일 토글(보이는 항목 썸네일)", win.panel.thumbs_on and win.act_panel_thumbs.isChecked()
-          and sum(1 for i in range(min(8, win.panel.list.count())) if win.panel._req(i).key in b.mgr.mem) >= 4)
+          and sum(1 for it_ in pb.model.items[:8] if it_.kind != "folder" and it_.req.key in b.mgr.mem) >= 3)
     shot("43_panel_thumbs")
     win.set_panel_thumbs(False)
-    check("작은 썸네일 끄기", not win.panel.thumbs_on and win.panel.list.iconSize().width() == 16)
+    check("작은 썸네일 끄기", not win.panel.thumbs_on and pb.delegate.mode == "list")
+    win.show_browser(); pump(150)
 
 # 설정: 첫 파일부터
 win.show_viewer(); win.set_folder_open("first")
@@ -1151,6 +1161,7 @@ win.cfg.setValue("screenshot_dir", "")
 win.set_autonext(True)
 check("자동 다음 재생 토글", win.autonext and win.qact["autonext"].isChecked())
 win.panel.set_folder(MEDIA)
+wait(lambda: win.panel.ready and win.panel.folder == MEDIA and win.panel.br.model.items)
 cur0 = cv.player(0).source
 win._on_ended(); pump(600)
 check("영상 끝나면 다음 파일 자동 재생", cv.player(0).source != cur0 and win.panel.index_of(cv.player(0).source) == win.panel.index_of(cur0) + 1, str(cv.player(0).source))

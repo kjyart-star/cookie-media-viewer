@@ -94,6 +94,34 @@ def _browser(p):
             p.drawRoundedRect(QRectF(x, y, 5.5, 5.5), 1, 1)
 
 
+def _vm_list(p):
+    for y in (4, 9, 14):
+        p.drawLine(QPointF(3, y), QPointF(15, y))
+
+
+def _vm_small(p):
+    p.setBrush(Qt.NoBrush)
+    for x in (2.5, 10.0):
+        for y in (2.5, 10.0):
+            p.drawRect(QRectF(x, y, 5.5, 5.5))
+
+
+def _vm_large(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(QRectF(3, 3, 12, 12))
+
+
+def _star(p):
+    p.setBrush(Qt.NoBrush)
+    import math
+    pts = []
+    for i in range(10):
+        r = 7 if i % 2 == 0 else 3
+        a = -math.pi / 2 + i * math.pi / 5
+        pts.append((9 + r * math.cos(a), 9.5 + r * math.sin(a)))
+    p.drawPolygon(_poly(*pts))
+
+
 def _swap(p):
     p.setBrush(Qt.NoBrush)
     p.drawLine(QPointF(3, 6), QPointF(15, 6))
@@ -138,6 +166,7 @@ _DRAW = {
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
     "loop_all": lambda p: _loop(p, "A"), "volume": _volume, "mute": _mute,
+    "vm_list": _vm_list, "vm_small": _vm_small, "vm_large": _vm_large, "star": _star,
     "fullscreen": _fullscreen, "panel": _panel, "browser": _browser, "swap": _swap, "link": _link, "color": _color,
     "single": _l_single, "side": _l_side, "stack": _l_stack, "quad": _l_quad, "wipe": _l_wipe,
     "diff": _l_diff, "overlay": _l_overlay,

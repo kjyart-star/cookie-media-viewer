@@ -105,3 +105,9 @@
 - `thumbs.grab_frame(path, kind, max_side)` 원본 해상도 한 장(보드 전용 mpv 헤드리스), `thumbs.shutdown_grab()`.
 - `media.group_sequences(folder, names) -> ([(Sequence, 멤버 이름)], 낱장 이름)` 시퀀스 묶기의 단일 규칙(`detect_sequence`·브라우저 공통).
 - `MainWindow`: `mode`("viewer"|"browser"|"board"), `show_board()`, `board`, `send_to_board(entries)`, `snapshot_to_board()`, `board_open_entry(e)`, `board_compare(entries)`, `set_board_opacity(pct)`, `panel_want`. `actions.BOARD` 문맥, `KM.lookup(strings, still, board)`.
+
+## 파일 패널 (ui/filepanel.py, browser.py compact)
+
+- `Browser(compact=True)`: `set_view_mode("list"|"small"|"large")` `mode` `favorites()` `add_favorite(path=None)` `remove_favorite(path)` `recent_dirs()` `places()` `volumes()` `build_fav_menu()` `mark_open(sources)` `clear_view()`; 신호 `slotOpenRequested(slot, [Entry])` `viewModeChanged(mode)`. `ThumbDelegate.mode` = grid|list. `browser.badge_icon(kind)`.
+- `FilePanel`: `br`(내부 Browser) `folder` `entries`(패널 순서의 Entry) `ready` `set_folder(folder)`(비동기 나열) `index_of(src)` `mark_current(sources)` `clear_list()` `thumbs_on` `set_thumbs(on)` `head`(경로 조각 위젯) `load(cfg)` `save(cfg)`; 신호 `openRequested` `compareRequested` `boardRequested` `slotOpenRequested`.
+- `MainWindow._neighbors(src) -> (entries, index)`, `send_compare(entries, sync_panel=True)`, `panel_want`, 설정 키 `pn_*`.

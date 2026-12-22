@@ -88,7 +88,7 @@ class MainWindow(QMainWindow):
         self._build_status()
 
         self.splitter = QSplitter(Qt.Horizontal)
-        self.splitter.setHandleWidth(1)
+        self.splitter.setHandleWidth(5)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.panel)
         self.splitter.addWidget(self.stack)
@@ -271,6 +271,7 @@ class MainWindow(QMainWindow):
         self.act_remaining, self.act_slot_frame, self.act_osd = q["remaining"], q["slot_frame"], q["osd"]
         self.act_autonext, self.act_plrepeat, self.act_deint = q["autonext"], q["playlist_repeat"], q["deinterlace"]
         self.act_panel_thumbs = q["panel_thumbs"]
+        self.pv_acts = {m: q[f"panel_view_{m}"] for m in ("list", "small", "large")}
         self.act_link = q["link_play"]
         self.aspect_acts = {k: q[v] for k, v in ASPECT_IDS.items()}
         self.crop_acts = {k: q[v] for k, v in CROP_IDS.items()}
@@ -296,6 +297,7 @@ class MainWindow(QMainWindow):
         self.act_plrepeat.setChecked(self.controls.loop_mode == 2)
         self.act_deint.setChecked(self.deinterlace)
         self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
+        self.pv_acts[self.panel.br.mode].setChecked(True)
         self.act_link.setChecked(self.sync.linked)
         self.aspect_acts[c.aspect_name()].setChecked(True)
         self.crop_acts[c.crop_name()].setChecked(True)
@@ -379,6 +381,10 @@ class MainWindow(QMainWindow):
         ct.volumeChanged.connect(self._volume)
         ct.muteToggled.connect(self.set_muted)
         self.panel.openRequested.connect(self._open_entry)
+        self.panel.compareRequested.connect(lambda es: self.send_compare(es, sync_panel=False))
+        self.panel.boardRequested.connect(self.send_to_board)
+        self.panel.slotOpenRequested.connect(lambda slot, es: (self.load_into_slot(slot, es), self.canvas.set_active_slot(slot)))
+        self.panel.br.viewModeChanged.connect(self._panel_mode_changed)
         b = self.browser
         b.openRequested.connect(self.open_from_browser)
         b.compareRequested.connect(self.send_compare)
@@ -418,9 +424,19 @@ class MainWindow(QMainWindow):
         self._want_top = as_bool(q.value("always_on_top"))
         self.folder_open = "first" if str(q.value("folder_open", "thumbs")) == "first" else "thumbs"
         self.set_autonext(as_bool(q.value("autonext")))
-        self.set_panel_thumbs(as_bool(q.value("panel_thumbs")))
+        self.panel.load(q)
+        self._panel_mode_changed(self.panel.br.mode)
         self.browser.load(q)
         self.board.set_bg(str(q.value("board_bg", "dark")))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.panel.setMaximumWidth(max(160, int(self.width() * 0.7)))   # 패널은 창의 70% 까지
+
+    def _panel_mode_changed(self, mode: str):
+        if hasattr(self, "pv_acts"):
+            self.pv_acts[mode].setChecked(True)
+            self.act_panel_thumbs.setChecked(mode != "list")
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -450,7 +466,7 @@ class MainWindow(QMainWindow):
         q.setValue("always_on_top", self.always_on_top)
         q.setValue("folder_open", self.folder_open)
         q.setValue("autonext", self.autonext)
-        q.setValue("panel_thumbs", self.panel.thumbs_on)
+        self.panel.save(q)
         self.browser.save(q)
         q.sync()
         self.browser.shutdown()
@@ -582,7 +598,7 @@ class MainWindow(QMainWindow):
     def board_compare(self, entries: list):
         self.show_viewer()
         self._from_board = True
-        self.send_compare(entries)
+        self.send_compare(entries, sync_panel=False)
         self._from_board = True
 
     def send_to_board(self, entries: list):
@@ -656,16 +672,22 @@ class MainWindow(QMainWindow):
         elif self.mode == "board":
             self.board.clear_selection()
 
+    def _panel_follow_browser(self):
+        """브라우저에서 파일을 열면 왼쪽 패널도 그 폴더·같은 정렬로(이전/다음 파일 순서가 브라우저와 같아진다)"""
+        b = self.browser
+        self.panel.br.set_sort(b.sort_key, b.sort_desc)
+        self.panel.set_folder(b.folder)
+
     def open_from_browser(self, e: Entry):
         """썸네일을 열면 뷰어로. 뷰어의 이전/다음 파일은 브라우저의 현재 정렬·검색 순서를 따른다."""
         if self.browser.folder is not None:
-            self.panel.set_folder(self.browser.folder, self.browser.entries_in_order())
+            self._panel_follow_browser()
         self.show_viewer()
         self._load_entries([e], self.canvas.active_slot)
         self._add_recent(e.path)
         self.cfg.setValue("last_dir", str(self.browser.folder or e.path.parent))
 
-    def send_compare(self, entries: list[Entry]):
+    def send_compare(self, entries: list[Entry], sync_panel: bool = True):
         es = list(entries)[:MAX_SLOTS]
         n = len(es)
         if n < 2:
@@ -674,8 +696,8 @@ class MainWindow(QMainWindow):
             if self.canvas.player(i) is not None:
                 self.canvas.clear(i)
                 self.sync.offsets[i] = 0
-        if self.browser.folder is not None:
-            self.panel.set_folder(self.browser.folder, self.browser.entries_in_order())
+        if sync_panel and self.browser.folder is not None:
+            self._panel_follow_browser()
         self.show_viewer()
         self._load_entries(es, 0)
         self.canvas.set_layout("side" if n == 2 else "quad")
@@ -734,21 +756,27 @@ class MainWindow(QMainWindow):
         for fn in due:
             fn()
 
+    def _neighbors(self, src) -> tuple[list[Entry], int]:
+        """src 가 든 폴더의 항목 목록과 그 위치. 패널이 그 폴더를 보여 주는 중이면 패널의 정렬·검색 순서를, 아니면 폴더를 바로 나열한다(패널 이동은 건드리지 않는다)."""
+        parent = src.folder if isinstance(src, Sequence) else Path(src).parent
+        if self.panel.folder == parent and self.panel.ready:
+            es = self.panel.entries
+            i = self.panel.index_of(src)
+            if i >= 0:
+                return es, i
+        es = list_entries(parent)
+        return es, next((k for k, e in enumerate(es) if e.matches(src)), -1)
+
     def step_entry(self, delta: int):
         """선택 슬롯의 이전/다음 파일(시퀀스는 한 항목)"""
         slot = self.canvas.active_slot
         p = self.canvas.player(slot)
         if p is None or p.source is None:
             return
-        src = p.source
-        parent = src.folder if isinstance(src, Sequence) else Path(src).parent
-        if self.panel.folder != parent or self.panel.index_of(src) < 0:
-            self.panel.set_folder(parent, list_entries(parent))
-        i = self.panel.index_of(src)
-        if i < 0 or not self.panel.entries:
+        es, i = self._neighbors(p.source)
+        if i < 0 or not es:
             return
-        e = self.panel.entries[(i + delta) % len(self.panel.entries)]
-        self._load_entries([e], slot)
+        self._load_entries([es[(i + delta) % len(es)]], slot)
 
     # ---- 슬롯 ----
     def clear_slot(self, slot: int):
@@ -1137,12 +1165,8 @@ class MainWindow(QMainWindow):
         p = self.canvas.player(self.canvas.active_slot)
         if p is None or p.source is None:
             return False
-        src = p.source
-        parent = src.folder if isinstance(src, Sequence) else Path(src).parent
-        if self.panel.folder != parent or self.panel.index_of(src) < 0:
-            self.panel.set_folder(parent, list_entries(parent))
-        i = self.panel.index_of(src)
-        return 0 <= i < len(self.panel.entries) - 1
+        es, i = self._neighbors(p.source)
+        return 0 <= i < len(es) - 1
 
     def set_autonext(self, on: bool):
         self.autonext = bool(on)
@@ -1241,8 +1265,15 @@ class MainWindow(QMainWindow):
         avail = (self.screen() or QApplication.primaryScreen()).availableGeometry()
         ex, ey = self.width() - c.width(), self.height() - c.height()
         k = min(1.0, (avail.width() - ex - 24) / lw, (avail.height() - ey - 48) / lh)
+        pw = self.panel.width() if self.panel.isVisible() else 0
         self.resize(max(self.minimumWidth(), round(lw * k) + ex), max(self.minimumHeight(), round(lh * k) + ey))
-        QTimer.singleShot(60, c.fit)
+
+        def settle():   # 창이 줄어들 때 스플리터가 패널을 먼저 줄이지 않게 패널 폭을 그대로 두고 남는 폭을 화면에
+            if pw:
+                self.splitter.setSizes([pw, max(1, self.splitter.width() - pw - self.splitter.handleWidth())])
+            c.fit()
+        settle()
+        QTimer.singleShot(60, settle)
 
     def _apply_deinterlace(self):
         for p in self.canvas.players():
@@ -1445,7 +1476,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 raw = {}
         a = self._act(menu, tr("track.off"), lambda: self._select_track(p, kind, None), checkable=True,
-                      checked=not any(t["selected"] for t in tracks), group=grp)
+                      checked=not any(t["selected"] for t in tracks), group=grp, tip=tr(f"sub.{kind}.d"))
         for t in tracks:
             extra = ""
             if kind == "video":

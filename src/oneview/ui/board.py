@@ -26,7 +26,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGraphicsItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QMessageBox,
-    QSlider, QStyleOptionGraphicsItem, QToolButton, QVBoxLayout, QWidget,
+    QSizePolicy, QSlider, QStyleOptionGraphicsItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .. import decoders
@@ -900,6 +900,7 @@ class Board(QWidget):
         v.addWidget(self.view, 1)
         self.set_bg("dark")
         self.retranslate()
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)   # 조작 줄의 최소 폭이 창의 최소 폭(영상 크기에 맞추기)을 키우지 않게
 
     # ================= 글·풍선 =================
     def retranslate(self):

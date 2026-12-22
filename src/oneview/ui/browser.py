@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractListModel, QItemSelectionModel as SM, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool,
+    QAbstractListModel, QDir, QItemSelectionModel as SM, QModelIndex, QStandardPaths, QMimeData, QObject, QPoint, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool,
     QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from ..media import Sequence, classify, disp, group_sequences, natural_key
 from . import actions as AC
 from . import theme, thumbs
+from .icons import icon
 from .entries import Entry, seq_label
 from .i18n import tr
 
@@ -42,6 +43,10 @@ KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "audio": 4}
 PAD = 10
 THUMB_MIN, THUMB_MAX, THUMB_DEFAULT = 96, 256, 160
 BATCH = 300
+LIST_ROW, LIST_COL = 26, 190             # 패널 목록 보기: 줄 높이, 한 열의 최소 폭(넓히면 여러 열)
+VIEW_MODES = ("list", "small", "large")
+VIEW_THUMB = {"small": 64, "large": 128}  # 패널 격자 보기의 썸네일 크기
+RECENT_DIRS_MAX = 10
 
 
 # ================= 항목 =================
@@ -55,6 +60,7 @@ class Item:
     seq: Sequence | None = None
     tm: int = 0                     # 썸네일 원본(첫 프레임) 수정시각 ns
     ts: int = 0                     # 썸네일 원본 크기
+    is_open: bool = False           # 지금 슬롯에 열려 있는 항목(패널에서 강조)
     _req: thumbs.Req | None = field(default=None, repr=False)
     _entry: Entry | None = field(default=None, repr=False)
 
@@ -234,6 +240,36 @@ def entries_from_mime(md) -> list[Entry]:
 
 
 # ================= 그리기 =================
+def badge_icon(kind: str):
+    """파일 종류 작은 아이콘(목록 보기·패널 공용)"""
+    from PySide6.QtGui import QIcon
+
+    pm = QPixmap(16, 16)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    c = QColor(theme.ACCENT if kind == "seq" else theme.FG_DIM)
+    p.setPen(c)
+    p.setBrush(Qt.NoBrush)
+    if kind == "video":
+        p.drawRoundedRect(2, 3, 12, 10, 1, 1)
+        p.setBrush(c)
+        p.drawPolygon([QPoint(7, 6), QPoint(11, 8), QPoint(7, 10)])
+    elif kind == "seq":
+        for k in (0, 2, 4):
+            p.drawRect(2 + k, 7 - k, 8, 7)
+    elif kind == "audio":
+        for k, h in enumerate((3, 7, 10, 6, 4)):
+            p.drawLine(3 + k * 2, 8 - h // 2, 3 + k * 2, 8 + h // 2)
+    else:
+        p.drawRect(2, 3, 12, 10)
+        p.drawLine(3, 12, 7, 8)
+        p.drawLine(7, 8, 10, 11)
+        p.drawLine(10, 11, 13, 7)
+    p.end()
+    return QIcon(pm)
+
+
 _checker: QPixmap | None = None
 
 
@@ -285,8 +321,11 @@ class ThumbDelegate(QStyledItemDelegate):
         self.show_names = True
         self.thumb = THUMB_DEFAULT
         self.cellw = 0   # 보기 폭에 맞춰 칸을 넓혀 남는 폭을 칸 사이로 나눈다(0 이면 기본)
+        self.mode = "grid"   # grid(썸네일 격자) | list(이름만, 폭에 맞춰 여러 열)
 
     def cell(self) -> QSize:
+        if self.mode == "list":
+            return QSize(max(self.cellw, 120), LIST_ROW)
         w = max(self.thumb + 2 * PAD, self.cellw)
         h = round(self.thumb * 0.75) + 2 * PAD + (22 if self.show_names else 0)
         return QSize(w, h)
@@ -294,7 +333,38 @@ class ThumbDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         return self.cell()
 
+    def _paint_list(self, p: QPainter, option, index):
+        it: Item = index.data(Qt.UserRole)
+        r = option.rect
+        sel = bool(option.state & QStyle.State_Selected)
+        hot = bool(option.state & QStyle.State_MouseOver)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        if sel or hot:
+            c = QColor(theme.ACCENT if sel else theme.BG2)
+            if sel:
+                c.setAlpha(34)
+            p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(QRectF(r).adjusted(2, 1, -2, -1), 5, 5)
+        ir = QRect(r.x() + 8, r.y() + (r.height() - 16) // 2, 16, 16)
+        if it.kind == "folder":
+            draw_folder(p, QRectF(ir).adjusted(-8, -8, 8, 8))
+        else:
+            badge_icon(it.kind).paint(p, ir)
+        f = QFont(p.font())
+        f.setPixelSize(12)
+        f.setBold(it.is_open)
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        p.setPen(QColor(theme.ACCENT if (sel or it.is_open) else theme.FG))
+        nr = QRect(r.x() + 32, r.y(), r.width() - 40, r.height())
+        p.drawText(nr, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(it.name, Qt.ElideMiddle, nr.width()))
+        p.restore()
+
     def paint(self, p: QPainter, option, index):
+        if self.mode == "list":
+            return self._paint_list(p, option, index)
         it: Item = index.data(Qt.UserRole)
         r = option.rect
         sel = bool(option.state & QStyle.State_Selected)
@@ -390,7 +460,7 @@ class ThumbDelegate(QStyledItemDelegate):
             p.setFont(f)
             fm = QFontMetrics(f)
             nr = QRect(round(box.left()), round(box.bottom()) + 5, tw, 16)
-            p.setPen(QColor(theme.ACCENT if sel else theme.FG))
+            p.setPen(QColor(theme.ACCENT if (sel or it.is_open) else theme.FG))
             p.drawText(nr, Qt.AlignHCenter | Qt.AlignVCenter, fm.elidedText(it.name, Qt.ElideMiddle, tw))
         p.restore()
 
@@ -554,6 +624,7 @@ class Crumbs(QWidget):
             start += 1
         if start:
             b = _tb("…", obj="crumb")
+            b.setToolTip(tr("br.crumb_more"))
             m = QMenu(b)
             for p in self.parts[:start][::-1]:
                 m.addAction(self._label(p), lambda p=p: self.navigate.emit(p))
@@ -579,13 +650,21 @@ class Browser(QWidget):
     openRequested = Signal(object)       # Entry
     compareRequested = Signal(list)      # [Entry]
     viewerRequested = Signal()
+    viewModeChanged = Signal(str)
     boardRequested = Signal(list)        # [Entry]
+    slotOpenRequested = Signal(int, list)  # (슬롯 0~3, [Entry]) — 패널 우클릭 「슬롯 N 에 열기」
     slotDropped = Signal(int, list)      # (슬롯 0~3, [Entry])
     folderChanged = Signal(object)
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, compact: bool = False):
+        """compact=True 는 뷰어 왼쪽 파일 패널용 축소판: 같은 모델·나열·썸네일·시퀀스 묶기를 쓰고,
+        머리(이동·즐겨찾기·경로·검색·정렬·보기 방식)와 한 번 클릭 열기만 다르다."""
         super().__init__(parent)
-        self.setObjectName("browser")
+        self.setObjectName("panelbrowser" if compact else "browser")
+        self.compact = compact
+        self.cfg = None
+        self.mode = "list" if compact else "grid"
+        self._open_srcs: list = []
         self.mgr = thumbs.shared()
         self.folder: Path | None = None
         self._all: list[Item] = []
@@ -704,10 +783,13 @@ class Browser(QWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
-        v.addLayout(top)
-        v.addLayout(bar)
-        v.addWidget(self.view, 1)
-        v.addWidget(self.tray)
+        if not compact:
+            v.addLayout(top)
+            v.addLayout(bar)
+            v.addWidget(self.view, 1)
+            v.addWidget(self.tray)
+        else:
+            self._build_compact(v)
 
         self._wt = QTimer(self)
         self._wt.setSingleShot(True)
@@ -726,11 +808,213 @@ class Browser(QWidget):
         QShortcut(QKeySequence("F5"), self, activated=self.reload, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence.SelectAll, self, activated=self.view.selectAll, context=Qt.WidgetWithChildrenShortcut)
         self.retranslate()
+        if compact:
+            self.set_view_mode(self.mode, save=False)
         self._apply_cell()
+
+    def _build_compact(self, v: QVBoxLayout):
+        """패널 머리: 이동·즐겨찾기·보기 방식 / 경로 / 검색·정렬, 아래에 목록, 맨 아래에 개수"""
+        self.b_fav = _tb(obj="navbtn")
+        self.b_fav.setIcon(icon("star"))
+        self.b_fav.setFixedSize(28, 26)
+        self.b_fav.clicked.connect(self.show_fav_menu)
+        self.vm_btns: dict[str, QToolButton] = {}
+        for m in VIEW_MODES:
+            b = _tb(obj="navbtn")
+            b.setIcon(icon(f"vm_{m}"))
+            b.setCheckable(True)
+            b.setFixedSize(26, 26)
+            b.clicked.connect(lambda _c=False, m=m: self.set_view_mode(m))
+            self.vm_btns[m] = b
+        self.search.setMinimumWidth(40)
+        self.search.setMaximumWidth(16777215)
+        self.combo_sort.setMinimumWidth(40)
+        self.b_order.setFixedWidth(26)
+        self.crumbs.setMinimumWidth(40)
+        r1 = QHBoxLayout()
+        r1.setContentsMargins(6, 6, 6, 0)
+        r1.setSpacing(1)
+        for w in (self.b_back, self.b_fwd, self.b_up, self.b_fav):
+            r1.addWidget(w)
+        r1.addStretch(1)
+        for b in self.vm_btns.values():
+            r1.addWidget(b)
+        r2 = QHBoxLayout()
+        r2.setContentsMargins(8, 2, 6, 0)
+        r2.addWidget(self.crumbs, 1)
+        r3 = QHBoxLayout()
+        r3.setContentsMargins(6, 0, 6, 4)
+        r3.setSpacing(4)
+        r3.addWidget(self.search, 1)
+        r3.addWidget(self.combo_sort)
+        r3.addWidget(self.b_order)
+        self.lbl_count.setContentsMargins(10, 2, 10, 3)
+        v.addLayout(r1)
+        v.addLayout(r2)
+        v.addLayout(r3)
+        v.addWidget(self.view, 1)
+        v.addWidget(self.lbl_count)
+        self.view.clicked.connect(self._clicked)
+
+    # ---------- 패널: 보기 방식·즐겨찾기·클릭 열기 ----------
+    def set_view_mode(self, mode: str, save: bool = True):
+        """목록(이름만, 폭에 맞춰 여러 열) / 작은 썸네일 격자 / 큰 썸네일 격자"""
+        self.mode = mode if mode in VIEW_MODES else "list"
+        for m, b in self.vm_btns.items():
+            b.blockSignals(True)
+            b.setChecked(m == self.mode)
+            b.blockSignals(False)
+        self.delegate.mode = "list" if self.mode == "list" else "grid"
+        if self.mode != "list":
+            self.delegate.thumb = VIEW_THUMB[self.mode]
+        self.view.setSpacing(0)
+        self._apply_cell()
+        if self.cfg is not None and save:
+            self.cfg.setValue("pn_mode", self.mode)
+        self.viewModeChanged.emit(self.mode)
+
+    def _clicked(self, ix):
+        """파일을 한 번 클릭하면 선택 슬롯에 열기(Ctrl/Shift/Cmd 클릭은 다중 선택용이라 열지 않는다). 폴더는 더블클릭·Enter 로 들어간다."""
+        if not ix.isValid() or ix.row() >= len(self.model.items):
+            return
+        if QGuiApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier | Qt.AltModifier):
+            return
+        it = self.model.items[ix.row()]
+        if it.kind != "folder" and it.entry is not None and it.kind != "audio":
+            self.openRequested.emit(it.entry)
+
+    def _list_cfg(self, key: str) -> list[str]:
+        if self.cfg is None:
+            return []
+        v = self.cfg.value(key, [])
+        return [v] if isinstance(v, str) else [str(x) for x in (v or [])]
+
+    def favorites(self) -> list[str]:
+        return self._list_cfg("pn_favs")
+
+    def add_favorite(self, path=None):
+        p = str(path if path is not None else self.folder or "")
+        if not p or self.cfg is None:
+            return
+        fav = [x for x in self.favorites() if x != p] + [p]
+        self.cfg.setValue("pn_favs", fav)
+
+    def remove_favorite(self, path):
+        if self.cfg is not None:
+            self.cfg.setValue("pn_favs", [x for x in self.favorites() if x != str(path)])
+
+    def recent_dirs(self) -> list[str]:
+        return self._list_cfg("pn_recent_dirs")
+
+    def _note_dir(self, folder: Path):
+        if self.cfg is None or not self.compact:
+            return
+        r = [x for x in self.recent_dirs() if x != str(folder)]
+        self.cfg.setValue("pn_recent_dirs", ([str(folder)] + r)[:RECENT_DIRS_MAX])
+
+    @staticmethod
+    def places() -> list[tuple[str, Path]]:
+        """바로가기: 홈·데스크탑·문서·다운로드·동영상·사진 + 연결된 볼륨(/Volumes/*, 윈도우는 드라이브)"""
+        out = []
+        SP = QStandardPaths
+        for key, loc in (("home", SP.HomeLocation), ("desktop", SP.DesktopLocation),
+                         ("documents", SP.DocumentsLocation), ("downloads", SP.DownloadLocation),
+                         ("movies", SP.MoviesLocation), ("pictures", SP.PicturesLocation)):
+            d = SP.writableLocation(loc)
+            if d and Path(d).is_dir() and all(Path(d) != q for _n, q in out):
+                out.append((tr(f"fav.{key}"), Path(d)))
+        return out
+
+    @staticmethod
+    def volumes() -> list[tuple[str, Path]]:
+        out = []
+        if sys.platform == "darwin":
+            try:
+                for d in sorted(Path("/Volumes").iterdir()):
+                    if d.is_dir():
+                        out.append((disp(d.name), d))
+            except OSError:
+                pass
+        elif sys.platform.startswith("win"):
+            for fi in QDir.drives():
+                out.append((fi.absoluteFilePath(), Path(fi.absoluteFilePath())))
+        return out
+
+    def show_fav_menu(self):
+        m = self.build_fav_menu()
+        self._fav_menu = m
+        m.exec(self.b_fav.mapToGlobal(QPoint(0, self.b_fav.height())))
+
+    def build_fav_menu(self) -> QMenu:
+        T = AC.tip
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+
+        def add(menu, text, path, tip=None):
+            a = menu.addAction(text, lambda p=path: self.navigate(p))
+            a.setToolTip(tip or disp(path))
+            return a
+        for name, p in self.places():
+            add(m, name, p)
+        vols = self.volumes()
+        if vols:
+            m.addSeparator()
+            for name, p in vols:
+                add(m, name, p)
+        rec = [x for x in self.recent_dirs() if Path(x).is_dir()]
+        sub = m.addMenu(tr("fav.recent"))
+        sub.setToolTipsVisible(True)
+        sub.menuAction().setToolTip(tr("fav.recent.d"))
+        for x in rec:
+            add(sub, disp(Path(x).name or x), Path(x))
+        if not rec:
+            sub.addAction(tr("recent.none")).setEnabled(False)
+        m.addSeparator()
+        favs = [x for x in self.favorites()]
+        for x in favs:
+            add(m, "★ " + disp(Path(x).name or x), Path(x))
+        a = m.addAction(tr("fav.add"), lambda: self.add_favorite())
+        a.setToolTip(T("panel_add_fav"))
+        a.setEnabled(self.folder is not None and str(self.folder) not in favs)
+        rm = m.addMenu(tr("fav.remove"))
+        rm.setToolTipsVisible(True)
+        rm.menuAction().setToolTip(tr("fav.remove.d"))
+        for x in favs:
+            rm.addAction(disp(Path(x).name or x), lambda x=x: self.remove_favorite(x)).setToolTip(disp(x))
+        rm.setEnabled(bool(favs))
+        return m
+
+    def mark_open(self, sources):
+        """지금 슬롯들에 열려 있는 항목을 강조(패널)"""
+        self._open_srcs = [s for s in sources if s is not None]
+        self._apply_open()
+
+    def _apply_open(self):
+        for it in self._all:
+            it.is_open = any(self._match(it, s) for s in self._open_srcs)
+        self.view.viewport().update()
+
+    def clear_view(self):
+        """폴더·목록을 비운다(재생 중단 후 목록 비우기)"""
+        self._gen += 1
+        self.folder = None
+        self._all = []
+        self._loading = False
+        self.model.set_items([])
+        self.crumbs.parts = []
+        self.crumbs._build()
+        self.mgr.want(self, [], priority=1)
+        self._update_state()
 
     # ---------- 글·풍선 ----------
     def retranslate(self):
         T = AC.tip
+        self.crumbs._build()      # 「…」 단추 풍선을 현재 언어로 다시 만든다
+        if self.compact:
+            self.b_fav.setToolTip(T("panel_fav"))
+            for m, b in self.vm_btns.items():
+                b.setToolTip(T(f"panel_view_{m}"))
+            self.crumbs.setToolTip(T("panel_head") + (f"<div>{disp(self.folder)}</div>" if self.folder else ""))
         self.b_back.setToolTip(T("browser_back"))
         self.b_fwd.setToolTip(T("browser_forward"))
         self.b_up.setToolTip(T("browser_up"))
@@ -777,12 +1061,24 @@ class Browser(QWidget):
             s.style().polish(s)
 
     def _order_text(self):
-        self.b_order.setText(tr("br.desc") if self.sort_desc else tr("br.asc"))
+        if self.compact:
+            self.b_order.setText("↓" if self.sort_desc else "↑")
+        else:
+            self.b_order.setText(tr("br.desc") if self.sort_desc else tr("br.asc"))
 
     # ---------- 설정 ----------
     def load(self, cfg):
         from .settings import as_bool, as_int
 
+        self.cfg = cfg
+        if self.compact:
+            self.sort_key = str(cfg.value("pn_sort", "name"))
+            if self.sort_key not in SORTS:
+                self.sort_key = "name"
+            self.sort_desc = as_bool(cfg.value("pn_desc"), False)
+            self.set_view_mode(str(cfg.value("pn_mode", "list")), save=False)
+            self.retranslate()
+            return
         self.sort_key = str(cfg.value("br_sort", "name"))
         if self.sort_key not in SORTS:
             self.sort_key = "name"
@@ -799,6 +1095,11 @@ class Browser(QWidget):
         self._apply_cell()
 
     def save(self, cfg):
+        if self.compact:
+            cfg.setValue("pn_sort", self.sort_key)
+            cfg.setValue("pn_desc", self.sort_desc)
+            cfg.setValue("pn_mode", self.mode)
+            return
         cfg.setValue("br_sort", self.sort_key)
         cfg.setValue("br_desc", self.sort_desc)
         cfg.setValue("br_size", self.slider.value())
@@ -815,6 +1116,7 @@ class Browser(QWidget):
     def _start(self, folder: Path, select):
         self._gen += 1
         self.folder = folder
+        self._note_dir(folder)
         self._all = []
         self._select_src = select
         self._loading = True
@@ -920,6 +1222,8 @@ class Browser(QWidget):
         fil = sorted([i for i in items if i.kind != "folder"], key=self._sort_key(), reverse=self.sort_desc)
         self.model.set_items(fol + fil)
         self._restore(sel, cur.path if cur else None, scroll)
+        if self._open_srcs:
+            self._apply_open()
         self.empty.setVisible(not self.model.items and not self._loading)
         self._place_empty()
         self._apply_pending_select()
@@ -1036,6 +1340,18 @@ class Browser(QWidget):
         a.setToolTip(T("browser_compare"))
         a = m.addAction(tr("br.menu.to_board"), self.send_board)
         a.setToolTip(T("board_send"))
+        if self.compact:
+            files = [i.entry for i in sel if i.kind != "folder" and i.entry is not None]
+            sm = m.addMenu(tr("panel.open_slot"))
+            sm.setToolTipsVisible(True)
+            sm.menuAction().setToolTip(T("panel_slot_open"))
+            sm.setEnabled(bool(files))
+            for n in range(4):
+                sm.addAction(tr("slot.n", n=n + 1), lambda n=n: self.slotOpenRequested.emit(n, files)).setToolTip(T("panel_slot_open"))
+            folders = [i for i in sel if i.kind == "folder"]
+            a = m.addAction(tr("fav.add_item"), lambda: [self.add_favorite(i.path) for i in folders])
+            a.setToolTip(T("panel_add_fav"))
+            a.setEnabled(bool(folders))
         m.addSeparator()
         a = m.addAction(tr("br.menu.reveal_mac" if sys.platform == "darwin" else "br.menu.reveal_win"), lambda: reveal(sel[0].path))
         a.setToolTip(T("browser_reveal"))
@@ -1058,8 +1374,10 @@ class Browser(QWidget):
         self._apply_cell()
 
     def _apply_cell(self):
-        base = self.delegate.thumb + 2 * PAD
+        base = LIST_COL if self.delegate.mode == "list" else self.delegate.thumb + 2 * PAD
         vw = self.view.viewport().width()
+        if self.compact:   # 세로 스크롤바가 나중에 생겨 폭을 줄여도 칸이 한 줄 덜 들어가 어긋나지 않게 스크롤바 폭을 미리 뺀다
+            vw = self.view.width() - self.view.verticalScrollBar().sizeHint().width() - 2
         cols = max(1, vw // base)
         self.delegate.cellw = vw // cols if vw > 0 else 0
         c = self.delegate.cell()
@@ -1086,11 +1404,19 @@ class Browser(QWidget):
         n = len(self.model.items)
         return min(n, r0 * cols), min(n, (r1 + 1) * cols), cols
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._want_soon()
+
     def _want_visible(self):
+        if not self.view.isVisible() or (self.compact and self.delegate.mode == "list"):
+            self.mgr.want(self, [], priority=1 if self.compact else 0)   # 안 보이거나 이름만 보는 중이면 썸네일을 요청하지 않는다
+            return
         a, b, cols = self.visible_range()
         its = self.model.items
         order = list(range(a, b)) + list(range(b, min(len(its), b + cols * 2))) + list(range(max(0, a - cols * 2), a))
-        self.mgr.want(self, [its[i].req for i in order if its[i].kind not in ("folder", "audio")], priority=0)
+        self.mgr.want(self, [its[i].req for i in order if its[i].kind not in ("folder", "audio")],
+                     priority=1 if self.compact else 0)
 
     def _on_thumb(self, key, img, dur):
         if not self._pt.isActive():
