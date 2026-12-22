@@ -7,6 +7,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from . import decoders
 from .media import Sequence
 
 locale.setlocale(locale.LC_NUMERIC, "C")  # mpv 요구. Qt 초기화 뒤에도 canvas 에서 다시 호출한다.
@@ -36,6 +37,17 @@ class Player:
         self.source: Path | Sequence | None = None
         self._seq_fps = DEFAULT_FPS
         self._seq_len = 0
+        self._fallback_src: Path | None = None  # mpv 가 열다 실패하면 폴백 디코드할 원본
+        self.m.event_callback("end-file")(self._on_end_file)
+
+    def _on_end_file(self, event):
+        src, self._fallback_src = self._fallback_src, None
+        if src is None or event.as_dict().get("reason") not in (b"error", "error"):
+            return
+        alt = decoders.fallback_decode(src)
+        if alt is not None:
+            self.m.loadfile(str(alt))
+            self._pending = True
 
     # ---- 렌더 ----
     def create_render(self, get_proc_address):
@@ -85,7 +97,13 @@ class Player:
         else:
             self.source = Path(source)
             self._seq_len = 0
-            self.m.loadfile(str(self.source))
+            self._fallback_src = None
+            target = self.source
+            if decoders.needs_fallback(target):  # RAW: 먼저 풀어서 로드
+                target = decoders.fallback_decode(target) or target
+            elif target.suffix.lower() in (".heic", ".heif", ".psd", ".psb", ".svg"):
+                self._fallback_src = target  # mpv 실패(end-file error) 시 폴백으로 재시도
+            self.m.loadfile(str(target))
         self._pending = True
 
     def stop(self):

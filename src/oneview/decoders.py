@@ -1,0 +1,187 @@
+"""mpv/ffmpeg 가 못 여는 이미지(카메라 RAW, HEIC, PSD, SVG)를 풀어 캐시 폴더에 두고 경로를 돌려준다.
+
+라이브러리 미설치·디코드 실패는 None. 예외를 밖으로 내보내지 않는다.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import sys
+from pathlib import Path
+
+try:
+    import rawpy
+except Exception:  # noqa: BLE001
+    rawpy = None
+try:
+    import pillow_heif
+except Exception:  # noqa: BLE001
+    pillow_heif = None
+try:
+    import psd_tools
+except Exception:  # noqa: BLE001
+    psd_tools = None
+try:
+    import tifffile
+except Exception:  # noqa: BLE001
+    tifffile = None
+try:
+    from PIL import Image
+except Exception:  # noqa: BLE001
+    Image = None
+
+RAW_EXT = frozenset("cr2 cr3 nef arw dng raf orf rw2 pef srw".split())
+HEIC_EXT = frozenset("heic heif".split())
+PSD_EXT = frozenset("psd psb".split())
+SVG_EXT = frozenset(["svg"])
+
+MAX_CACHE_BYTES = 500 * 1024 * 1024
+SVG_MAX_SIDE = 8192
+
+
+def _ext(path) -> str:
+    return Path(path).suffix.lower().lstrip(".")
+
+
+def needs_fallback(path) -> bool:
+    """RAW 는 mpv 가 못 열므로 항상 True. 그 외(heic/psd/svg 포함)는 mpv 먼저 시도하므로 False."""
+    return _ext(path) in RAW_EXT
+
+
+def cache_dir() -> Path:
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    elif os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "oneview"
+
+
+def cache_key(path, suffix: str) -> str:
+    """sha256(절대경로|수정시각(ns)|크기) 앞 24자 + 확장자(점 포함)."""
+    p = Path(path)
+    st = p.stat()
+    raw = f"{p.resolve()}|{st.st_mtime_ns}|{st.st_size}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24] + suffix
+
+
+def prune_cache(directory, limit: int = MAX_CACHE_BYTES, keep=None) -> None:
+    """총합이 limit 를 넘으면 mtime 이 오래된 것부터 지운다. keep 파일은 보존."""
+    try:
+        d = Path(directory)
+        keep_p = Path(keep).resolve() if keep else None
+        files = []
+        for f in d.iterdir():
+            if f.is_file():
+                st = f.stat()
+                files.append((st.st_mtime_ns, st.st_size, f))
+        total = sum(s for _, s, _ in files)
+        for _, size, f in sorted(files, key=lambda t: t[0]):
+            if total <= limit:
+                break
+            if keep_p is not None and f.resolve() == keep_p:
+                continue
+            try:
+                f.unlink()
+                total -= size
+            except OSError:
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _decode_raw(src: Path, out_tiff: Path, out_png: Path) -> Path | None:
+    if rawpy is None:
+        return None
+    with rawpy.imread(str(src)) as r:
+        rgb = r.postprocess(output_bps=16, use_camera_wb=True, no_auto_bright=True)
+    if tifffile is not None:
+        tifffile.imwrite(str(out_tiff), rgb, photometric="rgb")
+        return out_tiff
+    if Image is None:
+        return None
+    Image.fromarray((rgb >> 8).astype("uint8")).save(out_png)  # 8비트로 낮춤
+    return out_png
+
+
+def _decode_heic(src: Path, out: Path) -> Path | None:
+    if pillow_heif is None or Image is None:
+        return None
+    pillow_heif.register_heif_opener()
+    with Image.open(src) as im:
+        im.convert("RGBA" if im.has_transparency_data else "RGB").save(out)
+    return out
+
+
+def _decode_psd(src: Path, out: Path) -> Path | None:
+    if psd_tools is None:
+        return None
+    im = psd_tools.PSDImage.open(str(src)).composite()
+    if im is None:
+        return None
+    im.save(out)
+    return out
+
+
+def _decode_svg(src: Path, out: Path) -> Path | None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication, QImage, QPainter
+    from PySide6.QtSvg import QSvgRenderer
+
+    if QGuiApplication.instance() is None:
+        return None
+    r = QSvgRenderer(str(src))
+    if not r.isValid():
+        return None
+    size = r.defaultSize()
+    w, h = size.width(), size.height()
+    if w <= 0 or h <= 0:
+        w, h = 1024, 1024
+    scale = min(1.0, SVG_MAX_SIDE / max(w, h))
+    w, h = max(1, int(w * scale)), max(1, int(h * scale))
+    img = QImage(w, h, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    r.render(p)
+    p.end()
+    return out if img.save(str(out), "PNG") else None
+
+
+def fallback_decode(path) -> Path | None:
+    """RAW/HEIC/PSD/SVG 를 캐시 폴더의 TIFF(RAW) 또는 PNG 로 풀어 경로를 돌려준다. 실패 시 None."""
+    try:
+        src = Path(path)
+        ext = _ext(src)
+        if ext in RAW_EXT:
+            kind = "raw"
+        elif ext in HEIC_EXT:
+            kind = "heic"
+        elif ext in PSD_EXT:
+            kind = "psd"
+        elif ext in SVG_EXT:
+            kind = "svg"
+        else:
+            return None
+        d = cache_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        tiff_out = d / cache_key(src, ".tif")
+        png_out = d / cache_key(src, ".png")
+        for hit in (tiff_out, png_out):
+            if hit.is_file():
+                hit.touch()  # LRU
+                return hit
+        if kind == "raw":
+            out = _decode_raw(src, tiff_out, png_out)
+        elif kind == "heic":
+            out = _decode_heic(src, png_out)
+        elif kind == "psd":
+            out = _decode_psd(src, png_out)
+        else:
+            out = _decode_svg(src, png_out)
+        if out is None or not out.is_file():
+            return None
+        prune_cache(d, MAX_CACHE_BYTES, keep=out)
+        return out
+    except Exception:  # noqa: BLE001
+        return None
