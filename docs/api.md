@@ -96,3 +96,12 @@
 
 - `Canvas.swap_slots(i, j)`(Player·FBO·뷰 매핑만 교환, mpv 재로드 없음) · `set_aspect(name, slot=None)` / `aspect_name(slot)`(`ASPECTS`: source 16:9 4:3 1:1 21:9 9:16) · `set_crop(name, slot=None)` / `crop_name(slot)`(`CROPS`: none 16:9 4:3 1:1 2.35:1 9:16). 슬롯 기본값은 선택 슬롯, 새로 `load` 하면 초기화. `source_rects`·`pixel_at`·확대 기준 크기는 화면비·자르기를 반영한 보이는 크기를 쓴다.
 - `SyncController.set_linked(on)` / `linked`(재생 묶기. 풀면 재생·정지·탐색·프레임·스크럽·시간 표시가 선택 슬롯만, 다시 묶으면 위치 차이를 `offsets` 로) · `swap_slots(i, j)`(오프셋·소리 슬롯 교환) · `pause_all()`.
+
+## 보드 (ui/board.py)
+
+- 순수 함수(Qt 무관): `flow_layout(sizes, max_w, gap)` `pack_layout(ratios, h0, aspect)` `grid_layout(n, cell, gap)` `level_for(px)`. 상수 `CAP`(4096) `LEVELS` `FILE_EXT`(`.cmvboard`) `BG_COLORS`.
+- `Board(cfg, parent)`: `items()` `selected()` `targets()` `add_paths(paths, at=None)` `add_entries(entries)` `add_image(QImage, name)` `paste()` `drop_mime(md, scene_pos)` `delete_selected()` `duplicate()` `to_front()/to_back()` `flip(horizontal)` `rotate_by(deg)` `rotate_reset()` `set_pos_size(item, center, sc, rot)` `arrange_pack()` `arrange_grid()` `same_height()` `same_width()` `fit_all()` `fit_selection()` `actual_size()` `zoom_by(f)` `set_bg(name)` `new_board()` `save()/save_as()/save_to(path)` `open_board(path)/load_from(path)` `relink_to(item, path)` `item_entry(item)` `open_selected()` `send_compare()` `confirm_discard()` `recent()` `loading()`(그림 대기 수), `undo`(QUndoStack), `dirty`, `title()`, `ask_save`(교체 가능한 저장 확인), `view`(BoardView: `zoom`, `set_zoom(z, anchor)`, `fit_rect`, `center_scene()`); 신호 `openRequested(Entry)` `compareRequested([Entry])` `changed` `message(str)` `opacityChanged(int)` `topToggled(bool)`.
+- `BoardItem`: `src`(`Src`: key·path·kind·mem) `nat` `sc` `fx` `fy` `missing` `asset` `kind` `snap()/apply(state)` `dims()` `scene_rect()` `frame_rect()`.
+- `thumbs.grab_frame(path, kind, max_side)` 원본 해상도 한 장(보드 전용 mpv 헤드리스), `thumbs.shutdown_grab()`.
+- `media.group_sequences(folder, names) -> ([(Sequence, 멤버 이름)], 낱장 이름)` 시퀀스 묶기의 단일 규칙(`detect_sequence`·브라우저 공통).
+- `MainWindow`: `mode`("viewer"|"browser"|"board"), `show_board()`, `board`, `send_to_board(entries)`, `snapshot_to_board()`, `board_open_entry(e)`, `board_compare(entries)`, `set_board_opacity(pct)`, `panel_want`. `actions.BOARD` 문맥, `KM.lookup(strings, still, board)`.

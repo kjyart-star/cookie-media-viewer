@@ -5,7 +5,7 @@
   2. ui/i18n.py 에 `"act.id"` (이름) 과 `"act.id.d"` (한 문장 설명) 의 ko/en
   3. 끝. 메뉴 항목·단축키·도움말·단축키 설정 창·풍선이 자동으로 따라온다.
 메뉴 경로: "file" "play" "view" "compare" "help" 또는 "play/loop" 처럼 하위 메뉴. None 이면 메뉴에 안 나옴(풍선·도움말 전용).
-키는 공백으로 구분(최대 2개, 프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때).
+키는 공백으로 구분(최대 2개, 프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저).
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from PySide6.QtGui import QKeySequence
 
 from .i18n import has, tr
 
-ANY, STILL, MOTION = "any", "still", "motion"
+ANY, STILL, MOTION, BOARD = "any", "still", "motion", "board"
 PRESETS = ("potplayer", "frame")
 DEFAULT_PRESET = "potplayer"
 MAX_KEYS = 2
@@ -163,6 +163,9 @@ ACTIONS: list = [
 
     # ---------------- 보기 ----------------
     A("browser_toggle", "view", "B", lambda w: w.toggle_browser()),
+    A("mode_viewer", "view", "Alt+1", lambda w: w.show_viewer()),
+    A("mode_browser", "view", "Alt+2", lambda w: w.show_browser()),
+    A("mode_board", "view", "Alt+3", lambda w: w.show_board()),
     Sep("view"),
     A("fit", "view", "Ctrl+0", lambda w: w.canvas.fit()),
     A("actual", "view", "2", lambda w: w.canvas.actual_size()),
@@ -253,6 +256,55 @@ ACTIONS: list = [
     A("replace_slot", "compare", "", lambda w: w.replace_slot(w.canvas.active_slot)),
     A("clear_slot", "compare", "", lambda w: w.clear_slot(w.canvas.active_slot)),
 
+    # ---------------- 보드 ----------------
+    A("board_new", "board", "Ctrl+N", lambda w: w.board.new_board(), ctx=BOARD),
+    A("board_open", "board", "Ctrl+O", lambda w: w.board.open_dialog(), ctx=BOARD),
+    Sub("board/boardrecent", "_fill_board_recent"),
+    A("board_save", "board", "Ctrl+S", lambda w: w.board.save(), ctx=BOARD),
+    A("board_save_as", "board", "Ctrl+Shift+S", lambda w: w.board.save_as(), ctx=BOARD),
+    Sep("board"),
+    A("board_add", "board", "Ctrl+Shift+O", lambda w: w.board.add_dialog(), ctx=BOARD),
+    A("board_paste", "board", "Ctrl+V", lambda w: w.board.paste(), ctx=BOARD),
+    A("board_snapshot", "board", "Alt+B", lambda w: w.snapshot_to_board()),
+    A("board_send", "board", "", lambda w: w.browser.send_board()),
+    Sep("board"),
+    A("board_undo", "board/boardedit", "Ctrl+Z", lambda w: w.board.undo.undo(), ctx=BOARD),
+    A("board_redo", "board/boardedit", "Ctrl+Shift+Z Ctrl+Y", lambda w: w.board.undo.redo(), ctx=BOARD),
+    Sep("board/boardedit"),
+    A("board_select_all", "board/boardedit", "Ctrl+A", lambda w: w.board.select_all(), ctx=BOARD),
+    A("board_delete", "board/boardedit", "Delete Backspace", lambda w: w.board.delete_selected(), ctx=BOARD),
+    A("board_dup", "board/boardedit", "Ctrl+D", lambda w: w.board.duplicate(), ctx=BOARD),
+    Sep("board/boardedit"),
+    A("board_front", "board/boardedit", "Ctrl+]", lambda w: w.board.to_front(), ctx=BOARD),
+    A("board_back", "board/boardedit", "Ctrl+[", lambda w: w.board.to_back(), ctx=BOARD),
+    Sep("board/boardedit"),
+    A("board_flip_h", "board/boardedit", "Shift+H", lambda w: w.board.flip(True), ctx=BOARD),
+    A("board_flip_v", "board/boardedit", "Shift+V", lambda w: w.board.flip(False), ctx=BOARD),
+    A("board_rot_cw", "board/boardedit", "R", lambda w: w.board.rotate_by(90), ctx=BOARD),
+    A("board_rot_ccw", "board/boardedit", "Shift+R", lambda w: w.board.rotate_by(-90), ctx=BOARD),
+    A("board_rot_reset", "board/boardedit", "", lambda w: w.board.rotate_reset(), ctx=BOARD),
+    A("board_pack", "board/boardarrange", "P", lambda w: w.board.arrange_pack(), ctx=BOARD),
+    A("board_grid", "board/boardarrange", "G", lambda w: w.board.arrange_grid(), ctx=BOARD),
+    A("board_same_h", "board/boardarrange", "", lambda w: w.board.same_height(), ctx=BOARD),
+    A("board_same_w", "board/boardarrange", "", lambda w: w.board.same_width(), ctx=BOARD),
+    A("board_fit", "board/boardzoom", "Ctrl+0", lambda w: w.board.fit_all(), ctx=BOARD),
+    A("board_fit_sel", "board/boardzoom", "Ctrl+9", lambda w: w.board.fit_selection(), ctx=BOARD),
+    A("board_actual", "board/boardzoom", "2", lambda w: w.board.actual_size(), ctx=BOARD),
+    A("board_zoom_in", "board/boardzoom", "+ =", lambda w: w.board.zoom_by(1.25), ctx=BOARD),
+    A("board_zoom_out", "board/boardzoom", "-", lambda w: w.board.zoom_by(1 / 1.25), ctx=BOARD),
+    A("board_bg_dark", "board/boardbg", "", lambda w: w.board.set_bg("dark"), check="boardbg"),
+    A("board_bg_black", "board/boardbg", "", lambda w: w.board.set_bg("black"), check="boardbg"),
+    A("board_bg_gray", "board/boardbg", "", lambda w: w.board.set_bg("gray"), check="boardbg"),
+    A("board_op_100", "board/boardopacity", "", lambda w: w.set_board_opacity(100)),
+    A("board_op_80", "board/boardopacity", "", lambda w: w.set_board_opacity(80)),
+    A("board_op_60", "board/boardopacity", "", lambda w: w.set_board_opacity(60)),
+    A("board_op_40", "board/boardopacity", "", lambda w: w.set_board_opacity(40)),
+    A("board_op_20", "board/boardopacity", "", lambda w: w.set_board_opacity(20)),
+    Sep("board"),
+    A("board_open_viewer", "board", "Return Enter", lambda w: w.board.open_selected(), ctx=BOARD),
+    A("board_compare", "board", "C", lambda w: w.board.send_compare(), ctx=BOARD),
+    A("board_relink", "board", "", lambda w: w.board.relink(), ctx=BOARD),
+
     # ---------------- 도움말 ----------------
     A("shortcut_list", "help", "", lambda w: w.show_shortcuts()),
     A("about", "help", "", lambda w: w.show_about()),
@@ -284,10 +336,19 @@ ACTIONS: list = [
     A("mouse_dblclick", None, "", grp="view", fixed=True),
     A("mouse_select", None, "", grp="compare", fixed=True),
     A("mouse_drop", None, "", grp="file", fixed=True),
+    A("board_bg", None, "", grp="board"),
+    A("board_opacity", None, "", grp="board"),
+    A("board_stats", None, "", grp="board"),
+    A("board_wheel", None, "", grp="board", fixed=True),
+    A("board_pan", None, "", grp="board", fixed=True),
+    A("board_marquee", None, "", grp="board", fixed=True),
+    A("board_handles", None, "", grp="board", fixed=True),
+    A("board_dblclick", None, "", grp="board", fixed=True),
+    A("board_drop", None, "", grp="board", fixed=True),
 ]
 
 BY_ID: dict[str, Action] = {a.id: a for a in ACTIONS if isinstance(a, Action)}
-GROUPS = ("file", "play", "view", "compare", "help")
+GROUPS = ("file", "play", "view", "compare", "board", "help")
 
 
 # ---------------- 키 문자열 ----------------
@@ -387,6 +448,8 @@ def fixed_text(aid: str) -> str:
 
 
 def conflicts_ctx(a: str, b: str) -> bool:
+    if BOARD in (a, b):          # 보드 키는 보드 화면에서만 쓰이고 그곳에서 다른 동작보다 앞서므로 보드끼리만 겹친다
+        return a == b
     return a == ANY or b == ANY or a == b
 
 
@@ -493,12 +556,12 @@ class KeyMap(QObject):
             self._idx = idx
         return self._idx
 
-    def lookup(self, strings: list[str], still: bool) -> Action | None:
+    def lookup(self, strings: list[str], still: bool, board: bool = False) -> Action | None:
         idx = self._index()
-        want = STILL if still else MOTION
+        want = BOARD if board else (STILL if still else MOTION)
         for s in strings:
             cand = idx.get(s, [])
-            for a in cand:  # 문맥이 딱 맞는 것 먼저
+            for a in cand:  # 문맥이 딱 맞는 것 먼저(보드 화면에서는 보드 동작이 먼저, 뷰어 화면에서는 보드 동작을 안 쓴다)
                 if a.ctx == want:
                     return a
             for a in cand:

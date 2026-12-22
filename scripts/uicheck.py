@@ -729,7 +729,7 @@ st.grab().save(str(OUT / f"15_settings_ko_{win.width()}.png")); st.close()
 # 영어로 바꾸기: 다시 시작 없이 즉시
 win.set_language("en")
 pump(300)
-check("언어 변경 즉시 반영: 메뉴 제목", [a.text() for a in win.menuBar().actions()] == ["File", "Playback", "View", "Compare", "Help"],
+check("언어 변경 즉시 반영: 메뉴 제목", [a.text() for a in win.menuBar().actions()] == ["File", "Playback", "View", "Compare", "Board", "Help"],
       str([a.text() for a in win.menuBar().actions()]))
 check("언어 변경 즉시 반영: 버튼 풍선", plain(ct.b_play.toolTip()).startswith("Play / Pause"), plain(ct.b_play.toolTip()))
 check("언어 변경 즉시 반영: 레이아웃 풍선", plain(ct.layout_btns["diff"].toolTip()).startswith("Difference"), plain(ct.layout_btns["diff"].toolTip()))
@@ -1325,6 +1325,15 @@ check("상태줄: GL 한계로 축소 표시 안내", cv.is_limited(0) and "GL �
 cv.gl_limit = old_lim
 win.open_paths([str(A)], 0); ready([0]); pump(300)
 
+
+# ================= 레퍼런스 보드 =================
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import boardtests  # noqa: E402
+
+boardtests.run({"win": win, "check": check, "pump": pump, "wait": wait, "OUT": OUT, "MEDIA": MEDIA, "plain": plain,
+                "hangul_report": hangul_report})
+win.board.ask_save = lambda: "discard"
+win.set_language("ko")
 
 check("콘솔에 파이썬 예외 0 (paintEvent·슬롯 포함)", not sys.stderr.hits, str(sys.stderr.hits[:2]))
 

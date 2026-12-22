@@ -10,7 +10,7 @@ from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, QUrl
 from PySide6.QtCore import QMimeData
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QDrag, QImage, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFileDialog, QInputDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+    QButtonGroup, QToolButton, QApplication, QFileDialog, QInputDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
     QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
 )
 
@@ -25,6 +25,7 @@ from .controls import SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
 from . import i18n, timefmt
 from .i18n import tr
+from .board import Board
 from .browser import ITEMS_MIME, Browser, entries_from_mime
 from .entries import Entry, list_entries, seq_label
 from . import thumbs
@@ -63,10 +64,14 @@ class MainWindow(QMainWindow):
         self.overlay = SlotOverlay(self.canvas, self.sync, self.canvas)
         self.panel = FilePanel()
         self.browser = Browser()
+        self.board = Board(self.cfg)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
         self.stack.addWidget(self.browser)
-        self.mode = "viewer"            # viewer | browser
+        self.stack.addWidget(self.board)
+        self.mode = "viewer"            # viewer | browser | board
+        self._from_board = False        # 뷰어를 보드에서 열었으면 Esc 로 보드에 돌아간다
+        self._board_opacity = 100
         self.panel_want = True
         self.folder_open = "thumbs"     # 폴더를 열면: thumbs(썸네일부터) | first(첫 파일부터)
         self.autonext = False
@@ -92,6 +97,8 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout()
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        self._build_modebar()
+        root.addWidget(self.modebar)
         root.addWidget(self.splitter, 1)
         root.addWidget(self.controls)
         root.addWidget(self.statusbar)
@@ -137,6 +144,36 @@ class MainWindow(QMainWindow):
         h.addWidget(self.st_frame)
         h.addWidget(self.st_msg, 1)
         h.addWidget(self.st_pix)
+
+    def _build_modebar(self):
+        """위쪽 화면 전환 줄: 뷰어 / 썸네일 / 보드"""
+        self.modebar = QWidget()
+        self.modebar.setObjectName("modebar")
+        self.modebar.setFixedHeight(30)
+        h = QHBoxLayout(self.modebar)
+        h.setContentsMargins(8, 3, 8, 3)
+        h.setSpacing(2)
+        self.mode_btns: dict[str, QToolButton] = {}
+        grp = QButtonGroup(self.modebar)
+        grp.setExclusive(True)
+        for m, aid in (("viewer", "mode_viewer"), ("browser", "mode_browser"), ("board", "mode_board")):
+            b = QToolButton()
+            b.setObjectName("modebtn")
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setFixedHeight(22)
+            b.clicked.connect(lambda _c=False, a=aid: AC.BY_ID[a].cb(self))
+            grp.addButton(b)
+            h.addWidget(b)
+            self.mode_btns[m] = b
+        h.addStretch(1)
+        self.mode_btns["viewer"].setChecked(True)
+        self._retranslate_modebar()
+
+    def _retranslate_modebar(self):
+        for m, aid in (("viewer", "mode_viewer"), ("browser", "mode_browser"), ("board", "mode_board")):
+            self.mode_btns[m].setText(tr(f"mode.{m}"))
+            self.mode_btns[m].setToolTip(AC.tip(aid))
 
     def _act(self, menu: QMenu, text: str, fn, keys: str = "", checkable=False, checked=False, group=None, tip=""):
         """동적 메뉴 항목(최근 파일·트랙 등). 표에 있는 동작은 _build_menus 가 만든다."""
@@ -202,12 +239,17 @@ class MainWindow(QMainWindow):
                 if it.check and it.check != "toggle":
                     g = groups.setdefault(it.check, QActionGroup(self))
                     g.addAction(qa)
-                qa.triggered.connect(lambda _c=False, a=it: a.cb(self))
+                qa.triggered.connect(lambda _c=False, a=it: self._run_action(a))
                 m.addAction(qa)
                 self.qact[it.id] = qa
                 mark(it.menu)
         self._refresh_actions()
         self._bind_menu_refs()
+
+    def _run_action(self, a: Action):
+        if a.ctx == AC.BOARD and self.mode != "board":
+            self.show_board()           # 보드 메뉴는 어느 화면에서 눌러도 보드로 건너가서 실행
+        a.cb(self)
 
     def _refresh_actions(self):
         """이름·단축키·풍선을 현재 언어와 키 설정으로 다시 쓴다."""
@@ -232,6 +274,7 @@ class MainWindow(QMainWindow):
         self.act_link = q["link_play"]
         self.aspect_acts = {k: q[v] for k, v in ASPECT_IDS.items()}
         self.crop_acts = {k: q[v] for k, v in CROP_IDS.items()}
+        self.bg_acts = {k: q[f"board_bg_{k}"] for k in ("dark", "black", "gray")}
 
     def _sync_menu_state(self):
         c = self.canvas
@@ -256,12 +299,33 @@ class MainWindow(QMainWindow):
         self.act_link.setChecked(self.sync.linked)
         self.aspect_acts[c.aspect_name()].setChecked(True)
         self.crop_acts[c.crop_name()].setChecked(True)
+        self.bg_acts[self.board.bg].setChecked(True)
         self._chap_key = None  # 메뉴를 새로 만들었으면 챕터 동작의 켜짐·흐림을 다시 정한다
 
     # ---- 동적 하위 메뉴 ----
     def _fill_recent(self, m):
         self.menu_recent = m
         m.aboutToShow.connect(self._fill_recent_items)
+
+    def _fill_board_recent(self, m):
+        self.menu_board_recent = m
+        m.aboutToShow.connect(self._fill_board_recent_items)
+
+    def _fill_board_recent_items(self):
+        m = self.menu_board_recent
+        m.clear()
+        rec = [p for p in self.board.recent() if Path(p).exists()]
+        for p in rec:
+            self._act(m, disp(Path(p).name), lambda p=p: self.open_board_file(p), tip=disp(p))
+        if rec:
+            m.addSeparator()
+            self._act(m, tr("recent.clear"), self.board.clear_recent, tip=tr("recent.clear.d"))
+        else:
+            self._act(m, tr("recent.none"), lambda: None, tip=tr("recent.none")).setEnabled(False)
+
+    def open_board_file(self, p):
+        self.show_board()
+        self.board.open_board(Path(p))
 
     def _fill_speed(self, m):
         self.menu_speed = m
@@ -321,6 +385,14 @@ class MainWindow(QMainWindow):
         b.viewerRequested.connect(self.show_viewer)
         b.slotDropped.connect(self.load_into_slot)
         b.folderChanged.connect(lambda _f: self._update_title())
+        b.boardRequested.connect(self.send_to_board)
+        bd = self.board
+        bd.openRequested.connect(self.board_open_entry)
+        bd.compareRequested.connect(self.board_compare)
+        bd.message.connect(self.say)
+        bd.changed.connect(self._board_changed)
+        bd.opacityChanged.connect(self.set_board_opacity)
+        bd.topToggled.connect(self.set_always_on_top)
 
     # ================= 설정 =================
     def _load_settings(self):
@@ -348,6 +420,7 @@ class MainWindow(QMainWindow):
         self.set_autonext(as_bool(q.value("autonext")))
         self.set_panel_thumbs(as_bool(q.value("panel_thumbs")))
         self.browser.load(q)
+        self.board.set_bg(str(q.value("board_bg", "dark")))
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -356,6 +429,9 @@ class MainWindow(QMainWindow):
             self.set_always_on_top(True)
 
     def closeEvent(self, e):
+        if not self.board.confirm_discard():
+            e.ignore()
+            return
         q = self.cfg
         q.setValue("geometry", self.saveGeometry())
         q.setValue("volume", self.sync.volume)
@@ -378,6 +454,7 @@ class MainWindow(QMainWindow):
         self.browser.save(q)
         q.sync()
         self.browser.shutdown()
+        self.board.shutdown()
         thumbs.shared().shutdown()
         self.canvas.shutdown()
         super().closeEvent(e)
@@ -464,6 +541,13 @@ class MainWindow(QMainWindow):
     def set_folder_open(self, mode: str):
         self.folder_open = "first" if mode == "first" else "thumbs"
 
+    def _mode_changed(self):
+        """화면 전환 뒤 공통 정리: 전환 줄 표시·창 투명도(보드에서만 적용)·메뉴 확인 표시·제목"""
+        self.mode_btns[self.mode].setChecked(True)
+        self.setWindowOpacity(self._board_opacity / 100.0 if self.mode == "board" else 1.0)
+        self._update_title()
+        self._status()
+
     def show_viewer(self):
         if self.mode == "viewer":
             return
@@ -472,7 +556,62 @@ class MainWindow(QMainWindow):
         self.panel.setVisible(self.panel_want)
         self.controls.setVisible(True)
         self.canvas.setFocus()
-        self._update_title()
+        self._mode_changed()
+
+    def show_board(self):
+        """같은 창에서 레퍼런스 보드 화면으로(재생은 멈춘다)"""
+        if self.mode == "board":
+            return
+        self.sync.pause()
+        self.mode = "board"
+        self._from_board = False
+        self.stack.setCurrentWidget(self.board)
+        self.panel.setVisible(False)
+        self.controls.setVisible(False)
+        self.board.view.setFocus()
+        self._mode_changed()
+
+    def board_open_entry(self, e: Entry):
+        """보드 항목을 뷰어로 연다(Esc 로 보드에 돌아오면 보기 상태가 그대로)"""
+        self.show_viewer()
+        self._from_board = True
+        self.canvas.set_layout("single")
+        self._load_entries([e], 0)
+        self._add_recent(e.path)
+
+    def board_compare(self, entries: list):
+        self.show_viewer()
+        self._from_board = True
+        self.send_compare(entries)
+        self._from_board = True
+
+    def send_to_board(self, entries: list):
+        """썸네일 브라우저에서 고른 항목을 보드에 올린다"""
+        self.show_board()
+        self.board.add_entries(entries)
+
+    def snapshot_to_board(self):
+        """뷰어에 보이는 현재 화면(프레임)을 이미지 한 장으로 보드에"""
+        if self.mode != "viewer" or self._ref() is None:
+            self.say(tr("say.board_nothing"))
+            return
+        img = self.canvas.grabFramebuffer()
+        if img.isNull():
+            self.say(tr("say.board_nothing"))
+            return
+        self.show_board()
+        self.board.add_image(img, tr("board.snapshot"))
+
+    def set_board_opacity(self, pct: int):
+        self._board_opacity = max(20, min(100, int(pct)))
+        self.board.set_opacity_slider(self._board_opacity)
+        if self.mode == "board":
+            self.setWindowOpacity(self._board_opacity / 100.0)
+
+    def _board_changed(self):
+        self.bg_acts[self.board.bg].setChecked(True)
+        if self.mode == "board":
+            self._update_title()
 
     def show_browser(self, folder=None, select=None):
         """같은 창에서 썸네일 격자를 펼친다. folder 가 없으면 지금 보던 파일의 폴더, select 는 선택·스크롤할 파일."""
@@ -489,25 +628,33 @@ class MainWindow(QMainWindow):
             folder = Path.home()
         self.sync.pause()
         self.mode = "browser"
+        self._from_board = False
         self.stack.setCurrentWidget(self.browser)
         self.panel.setVisible(False)
         self.controls.setVisible(False)
         self.browser.show_folder(folder, select)
         self.browser.view.setFocus()
-        self._update_title()
+        self._mode_changed()
 
     def toggle_browser(self):
         if self.mode == "viewer":
             self.show_browser()
+        elif self.mode == "board":
+            self.show_browser(self.browser.folder)
         else:
             self.show_viewer()
 
     def escape(self):
-        """Esc: 전체 화면이면 나가고, 뷰어면 이 폴더의 브라우저를 펼친다."""
+        """Esc: 전체 화면이면 나가고, 보드에서 연 뷰어면 보드로, 뷰어면 이 폴더의 브라우저를, 보드면 선택을 푼다."""
         if self.isFullScreen():
             self.toggle_fullscreen()
         elif self.mode == "viewer":
-            self.show_browser()
+            if self._from_board:
+                self.show_board()
+            else:
+                self.show_browser()
+        elif self.mode == "board":
+            self.board.clear_selection()
 
     def open_from_browser(self, e: Entry):
         """썸네일을 열면 뷰어로. 뷰어의 이전/다음 파일은 브라우저의 현재 정렬·검색 순서를 따른다."""
@@ -766,6 +913,9 @@ class MainWindow(QMainWindow):
         self.overlay.update()
 
     def _update_title(self):
+        if self.mode == "board":
+            self.setWindowTitle(f"{self.board.title()} — OneView")
+            return
         if self.mode == "browser" and self.browser.folder is not None:
             f = self.browser.folder
             self.setWindowTitle(f"{disp(f.name or str(f))} — OneView")
@@ -819,6 +969,12 @@ class MainWindow(QMainWindow):
             self.overlay.update()
 
     def _status(self):
+        if self.mode == "board":
+            self.st_zoom.setText(f"{round(self.board.view.zoom * 100)}%")
+            for w in (self.st_res, self.st_fps, self.st_frame, self.st_pix):
+                w.setText("")
+            self.st_res.setToolTip(AC.plain_tip(tr("st.res"), tr("st.res.d")))
+            return
         c = self.canvas
         self.st_zoom.setText(f"{c.zoom_percent:.0f}%")
         p = c.player(c.active_slot) or self._ref()
@@ -1224,7 +1380,7 @@ class MainWindow(QMainWindow):
                 w.show()
             self._fs_hidden = []
         else:
-            self._fs_hidden = [w for w in (self.menuBar(), self.panel, self.statusbar) if w.isVisible()]
+            self._fs_hidden = [w for w in (self.menuBar(), self.modebar, self.panel, self.statusbar) if w.isVisible()]
             for w in self._fs_hidden:
                 w.hide()
             self.showFullScreen()
@@ -1241,6 +1397,9 @@ class MainWindow(QMainWindow):
         if h:
             h.setFlag(Qt.WindowStaysOnTopHint, bool(on))
         self.act_top.setChecked(self.always_on_top)
+        self.board.b_top.blockSignals(True)
+        self.board.b_top.setChecked(self.always_on_top)
+        self.board.b_top.blockSignals(False)
 
     def show_shortcuts(self):
         ShortcutsDialog(self).exec()
@@ -1320,6 +1479,8 @@ class MainWindow(QMainWindow):
             self.controls.retranslate()
             self.panel.retranslate()
             self.browser.retranslate()
+            self.board.retranslate()
+            self._retranslate_modebar()
             KM.save(self.cfg)
 
     def _is_still(self) -> bool:
@@ -1328,14 +1489,21 @@ class MainWindow(QMainWindow):
 
     def keyPressEvent(self, e):
         k = AC.event_key(e)
-        a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still())
-        if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)):
+        a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still(), self.mode == "board")
+        if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
+                (self.mode == "board" and not self._board_key_ok(a)):
             return super().keyPressEvent(e)
         a.cb(self)
         e.accept()
         self._status()
 
-    BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "ontop"}
+    BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "ontop",
+                    "mode_viewer", "mode_browser", "mode_board"}
+    BOARD_KEYS = {"browser_toggle", "exit_fullscreen", "ontop", "mode_viewer", "mode_browser", "mode_board"}
+
+    def _board_key_ok(self, a: Action) -> bool:
+        """보드 화면에서 쓰는 키: 보드 동작·파일·도움말·화면 전환(재생·비교 키는 막는다)"""
+        return a.ctx == AC.BOARD or a.group in ("file", "help", "board") or a.id in self.BOARD_KEYS
 
     def _browser_key_ok(self, a: Action) -> bool:
         """썸네일 브라우저에서 창 단축키로 허용하는 동작(재생·비교 키는 막는다)"""
@@ -1366,6 +1534,8 @@ class MainWindow(QMainWindow):
         self.controls.retranslate()
         self.panel.retranslate()
         self.browser.retranslate()
+        self.board.retranslate()
+        self._retranslate_modebar()
         self._update_title()
         self.overlay.update()
         self._tick()

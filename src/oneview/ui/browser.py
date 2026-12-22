@@ -579,6 +579,7 @@ class Browser(QWidget):
     openRequested = Signal(object)       # Entry
     compareRequested = Signal(list)      # [Entry]
     viewerRequested = Signal()
+    boardRequested = Signal(list)        # [Entry]
     slotDropped = Signal(int, list)      # (슬롯 0~3, [Entry])
     folderChanged = Signal(object)
 
@@ -606,12 +607,14 @@ class Browser(QWidget):
             b.setFixedSize(28, 26)
         self.crumbs = Crumbs()
         self.b_compare = _tb()
+        self.b_board = _tb()
         self.b_viewer = _tb()
         self.b_back.clicked.connect(self.go_back)
         self.b_fwd.clicked.connect(self.go_forward)
         self.b_up.clicked.connect(self.go_up)
         self.crumbs.navigate.connect(lambda p: self.navigate(p))
         self.b_compare.clicked.connect(self.send_compare)
+        self.b_board.clicked.connect(self.send_board)
         self.b_viewer.clicked.connect(self.viewerRequested)
         top = QHBoxLayout()
         top.setContentsMargins(10, 8, 10, 2)
@@ -622,6 +625,7 @@ class Browser(QWidget):
         top.addWidget(self.crumbs, 1)
         top.addSpacing(8)
         top.addWidget(self.b_compare)
+        top.addWidget(self.b_board)
         top.addWidget(self.b_viewer)
 
         # ---- 아래 줄: 크기·정렬·이름·검색 ----
@@ -732,6 +736,8 @@ class Browser(QWidget):
         self.b_up.setToolTip(T("browser_up"))
         self.b_compare.setText(tr("br.compare"))
         self.b_compare.setToolTip(T("browser_compare"))
+        self.b_board.setText(tr("br.to_board"))
+        self.b_board.setToolTip(T("board_send"))
         self.b_viewer.setText(tr("br.to_viewer"))
         self.b_viewer.setToolTip(T("browser_toggle"))
         self.lbl_size.setText(tr("br.size"))
@@ -1007,6 +1013,11 @@ class Browser(QWidget):
         if 2 <= len(es) <= 4:
             self.compareRequested.emit(es)
 
+    def send_board(self):
+        its = [i for i in self.selected_items() if i.kind in ("video", "image", "seq")]
+        if its:
+            self.boardRequested.emit([i.entry for i in its])
+
     def _menu(self, pos):
         ix = self.view.indexAt(pos)
         if not ix.isValid():
@@ -1023,6 +1034,8 @@ class Browser(QWidget):
         a = m.addAction(tr("br.menu.compare"), self.send_compare)
         a.setEnabled(2 <= len(self.compare_entries()) <= 4)
         a.setToolTip(T("browser_compare"))
+        a = m.addAction(tr("br.menu.to_board"), self.send_board)
+        a.setToolTip(T("board_send"))
         m.addSeparator()
         a = m.addAction(tr("br.menu.reveal_mac" if sys.platform == "darwin" else "br.menu.reveal_win"), lambda: reveal(sel[0].path))
         a.setToolTip(T("browser_reveal"))
@@ -1097,6 +1110,7 @@ class Browser(QWidget):
         self.b_fwd.setEnabled(bool(self._fwd))
         self.b_up.setEnabled(self.folder is not None and self.folder.parent != self.folder)
         self.b_compare.setEnabled(2 <= len(self.compare_entries()) <= 4)
+        self.b_board.setEnabled(any(i.kind in ("video", "image", "seq") for i in self.selected_items()))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

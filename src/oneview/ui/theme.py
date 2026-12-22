@@ -41,6 +41,10 @@ QToolButton:checked {{ background: {BG2}; }}
 QToolButton:pressed {{ background: {LINE}; }}
 QToolButton:disabled {{ background: transparent; }}
 QToolButton#textbtn {{ padding: 0 8px; color: {FG}; }}
+QToolButton#textbtn:checked {{ color: {ACCENT}; }}
+#modebar {{ background: {BG1}; border-bottom: 1px solid {LINE}; }}
+QToolButton#modebtn {{ padding: 0 14px; color: {FG_DIM}; border: 1px solid transparent; }}
+QToolButton#modebtn:checked {{ background: {BG2}; color: {ACCENT}; border-color: {LINE}; }}
 QToolButton#textbtn:disabled {{ color: {FG_OFF}; }}
 
 QPushButton {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; padding: 4px 12px; }}
