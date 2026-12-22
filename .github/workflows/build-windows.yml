@@ -11,13 +11,23 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
       MPV_TAG: v0.42.0
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
 
       - uses: astral-sh/setup-uv@v6
+
+      - name: 콘솔 인코딩 UTF-8
+        shell: pwsh
+        run: |
+          chcp 65001
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
       - name: 버전 읽기
         id: ver
@@ -26,6 +36,9 @@ jobs:
           $v = uv run --no-project python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])"
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "version = $v"
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            throw "태그($env:GITHUB_REF_NAME)와 pyproject 버전(v$v)이 다르다"
+          }
 
       - name: libmpv(x86_64) 받기
         shell: pwsh
@@ -60,6 +73,19 @@ jobs:
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv run python -c "import mpv; v=mpv.backend.mpv_client_api_version(); print('libmpv client API', v>>16, v&0xffff)"
 
+      - name: 단위 시험 (pytest)
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run pytest -q
+
+      - name: 한글 경로 점검 (scripts/pathcheck.py) - 실패하면 빌드 실패
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run python scripts/pathcheck.py
+          if ($LASTEXITCODE -ne 0) { throw "pathcheck 실패: 한글·일본어·공백·괄호 경로를 못 연다" }
+
       - name: 아이콘·확장자 연결 항목 생성
         shell: pwsh
         run: |
@@ -73,23 +99,44 @@ jobs:
       - name: 스모크 2 - 산출물 안의 libmpv.dll
         shell: pwsh
         run: |
-          $d = Get-ChildItem dist/OneView -Recurse -Filter 'libmpv-2.dll' | Select-Object -First 1
-          if (-not $d) { Get-ChildItem dist/OneView | Select-Object Name; throw "dist/OneView 안에 libmpv-2.dll 이 없다" }
+          $d = Get-ChildItem dist/CookieMediaViewer -Recurse -Filter 'libmpv-2.dll' | Select-Object -First 1
+          if (-not $d) { Get-ChildItem dist/CookieMediaViewer | Select-Object Name; throw "dist/CookieMediaViewer 안에 libmpv-2.dll 이 없다" }
           Write-Host "있음: $($d.FullName)"
-          if (-not (Test-Path dist/OneView/OneView.exe)) { throw "OneView.exe 없음" }
+          if (-not (Test-Path dist/CookieMediaViewer/CookieMediaViewer.exe)) { throw "CookieMediaViewer.exe 없음" }
           # 묶인 DLL 만으로(PATH 에 없이) 로드되고 API 버전을 돌려주는지
           $code = "import ctypes,sys;d=ctypes.WinDLL(sys.argv[1]);d.mpv_client_api_version.restype=ctypes.c_ulong;v=d.mpv_client_api_version();print('bundled libmpv API',v>>16,v&0xffff)"
           uv run python -c $code $d.FullName
+          $v = & dist/CookieMediaViewer/CookieMediaViewer.exe --version
+          Write-Host "exe --version: $v"
 
-      - name: 스모크 3 - exe 를 띄워 5초 버티는지 (GPU 없는 러너라 실패해도 경고만)
+      - name: 묶인 exe 검수 (--qa) - GPU 없는 러너라 GL 이 안 되면 GL 항목은 경고
         shell: pwsh
-        continue-on-error: true
         run: |
-          $p = Start-Process dist/OneView/OneView.exe -PassThru
-          Start-Sleep -Seconds 5
-          if ($p.HasExited) { throw "5초 안에 종료됨 (exit $($p.ExitCode))" }
-          Write-Host "5초 생존"
-          Stop-Process $p -Force
+          # GPU 가 없으니 Qt 소프트웨어 OpenGL 을 쓴다. 그래도 GL 이 안 뜨면 qa 가 GL 항목을 「건너뜀」으로 기록한다.
+          $env:QT_OPENGL = "software"
+          New-Item -ItemType Directory -Force build/qa_out | Out-Null
+          $p = Start-Process dist/CookieMediaViewer/CookieMediaViewer.exe -ArgumentList @('--qa', '-', 'build/qa_out') -PassThru -Wait
+          Write-Host "--qa 종료 코드: $($p.ExitCode)"
+          if (Test-Path build/qa_out/qa.log) { Get-Content build/qa_out/qa.log -Encoding UTF8 | Select-Object -Last 60 }
+          if (-not (Test-Path build/qa_out/result.json)) { throw "--qa 가 result.json 을 남기지 못했다(창 생성 전에 죽음)" }
+          $d = Get-Content build/qa_out/result.json -Raw -Encoding UTF8 | ConvertFrom-Json
+          Write-Host "버전 $($d.version) / libmpv $($d.libmpv) / hwdec $($d.hwdec) / GL $($d.gl | ConvertTo-Json -Compress)"
+          Write-Host "통과 $($d.passed) / 실패 $($d.failed) / 건너뜀 $($d.skipped)"
+          if (-not $d.gl.available) { Write-Warning "GL 컨텍스트를 만들지 못했다: GL 이 필요한 항목은 건너뛰었고 나머지(한글 경로·썸네일·보드·언어·단축키)만 필수로 본다" }
+          $software = ($d.gl.renderer -match 'llvmpipe|Software|GDI Generic|Basic Render')
+          if ($software) { Write-Warning "소프트웨어 렌더러($($d.gl.renderer)): GL 렌더링 항목의 실패는 경고로만 본다" }
+          $hard = @($d.results | Where-Object { -not $_.ok -and -not ($software -and $_.gl) })
+          $soft = @($d.results | Where-Object { -not $_.ok -and $software -and $_.gl })
+          foreach ($r in $soft) { Write-Warning "GL 항목 실패(경고): $($r.name) - $($r.detail)" }
+          foreach ($r in $hard) { Write-Host "::error::$($r.name) - $($r.detail)" }
+          if ($hard.Count -gt 0) { throw "--qa 필수 항목 $($hard.Count)건 실패" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-windows-exe
+          path: build/qa_out
+          if-no-files-found: ignore
 
       - name: Inno Setup 으로 설치 파일 만들기
         shell: pwsh
@@ -101,13 +148,95 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC 실패" }
           Get-ChildItem dist/*.exe | Format-Table Name, Length
 
+      - name: 설치 시험 - 조용히 설치 → 실행 5초 → 한글 경로 파일 열기 → 제거
+        shell: pwsh
+        env:
+          QT_OPENGL: software
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = "dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}.exe"
+          if (-not (Test-Path $setup)) { throw "설치 파일 없음: $setup" }
+          $dir = Join-Path $env:RUNNER_TEMP "cmv-install"
+          $p = Start-Process $setup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$dir`"", "/LOG=`"$env:RUNNER_TEMP\cmv-setup.log`"") -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\cmv-setup.log" -Tail 40; throw "설치 종료 코드 $($p.ExitCode)" }
+          $exe = Join-Path $dir "CookieMediaViewer.exe"
+          if (-not (Test-Path $exe)) { Get-ChildItem $dir | Select-Object Name; throw "설치 폴더에 CookieMediaViewer.exe 가 없다" }
+          Write-Host "설치됨: $exe"
+          # 설치 표시 이름(제어판 > 앱)
+          $key = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
+            Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -like '쿠키미디어 뷰어*' } | Select-Object -First 1
+          if (-not $key) { Write-Warning "제어판 목록에서 「쿠키미디어 뷰어」 항목을 못 찾았다(관리자 설치면 HKLM 일 수 있음)" }
+          else { Write-Host "제어판 표시 이름: $((Get-ItemProperty $key.PSPath).DisplayName)" }
+          # 1) 그냥 실행해서 5초 버티는지
+          $a = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 5
+          if ($a.HasExited) { throw "설치된 exe 가 5초 안에 종료됨 (exit $($a.ExitCode))" }
+          Write-Host "5초 생존"
+          Stop-Process $a -Force
+          # 2) 한글 경로의 파일을 인자로 열어 5초 버티는지
+          $kdir = Join-Path $env:RUNNER_TEMP "한글 폴더\테스트 (1)"
+          New-Item -ItemType Directory -Force $kdir | Out-Null
+          uv run python -c "import sys;from PIL import Image;Image.new('RGB',(320,180),(200,40,40)).save(sys.argv[1])" (Join-Path $kdir "결전 컷 (1).png")
+          $b = Start-Process $exe -ArgumentList @("`"$(Join-Path $kdir '결전 컷 (1).png')`"") -PassThru
+          Start-Sleep -Seconds 5
+          if ($b.HasExited) { throw "한글 경로 파일을 인자로 열었더니 5초 안에 종료됨 (exit $($b.ExitCode))" }
+          Write-Host "한글 경로 인자: 5초 생존"
+          Stop-Process $b -Force
+          # 3) 설치본의 --qa
+          New-Item -ItemType Directory -Force build/qa_installed | Out-Null
+          $q = Start-Process $exe -ArgumentList @('--qa', '-', 'build/qa_installed') -PassThru -Wait
+          Write-Host "설치본 --qa 종료 코드: $($q.ExitCode)"
+          if (Test-Path build/qa_installed/result.json) {
+            $d = Get-Content build/qa_installed/result.json -Raw -Encoding UTF8 | ConvertFrom-Json
+            Write-Host "설치본 --qa: 통과 $($d.passed) / 실패 $($d.failed) / 건너뜀 $($d.skipped) / GL $($d.gl.available)"
+          } else { Write-Warning "설치본 --qa 가 result.json 을 남기지 못했다" }
+          # 4) 제거 프로그램
+          $un = Get-ChildItem $dir -Filter 'unins*.exe' | Select-Object -First 1
+          if (-not $un) { throw "제거 프로그램(unins*.exe)이 없다" }
+          $u = Start-Process $un.FullName -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -PassThru -Wait
+          if ($u.ExitCode -ne 0) { throw "제거 종료 코드 $($u.ExitCode)" }
+          Start-Sleep -Seconds 2
+          if (Test-Path $exe) { throw "제거 뒤에도 exe 가 남아 있다" }
+          Write-Host "제거 완료"
+
+      - name: SHA256SUMS.txt 만들기
+        shell: pwsh
+        run: |
+          $f = Get-Item "dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}.exe"
+          $line = "$((Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower())  $($f.Name)`n"
+          [System.IO.File]::WriteAllText((Join-Path $PWD "dist/SHA256SUMS.txt"), $line, [System.Text.UTF8Encoding]::new($false))
+          Get-Content dist/SHA256SUMS.txt
+
       - uses: actions/upload-artifact@v4
         with:
-          name: OneView-Setup-${{ steps.ver.outputs.version }}
-          path: dist/OneView-Setup-${{ steps.ver.outputs.version }}.exe
+          name: CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}
+          path: |
+            dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}.exe
+            dist/SHA256SUMS.txt
 
       - name: 릴리스에 첨부 (태그일 때)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/OneView-Setup-${{ steps.ver.outputs.version }}.exe
+          files: dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}.exe
+
+      - name: 릴리스의 SHA256SUMS.txt 에 윈도우 줄 합치기 (태그일 때)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          # 맥 빌드(scripts/build_mac.sh)가 올린 SHA256SUMS.txt 가 이미 있으면 거기에 이 줄을 더하고, 없으면 새로 올린다.
+          $tag = $env:GITHUB_REF_NAME
+          New-Item -ItemType Directory -Force build/sums | Out-Null
+          Remove-Item build/sums/* -Force -ErrorAction SilentlyContinue
+          gh release download $tag -p SHA256SUMS.txt -D build/sums --clobber 2>$null
+          $mine = @(Get-Content dist/SHA256SUMS.txt -Encoding UTF8 | Where-Object { $_.Trim() })
+          $names = $mine | ForEach-Object { ($_ -split '\s+', 2)[1] }
+          $keep = @()
+          if (Test-Path build/sums/SHA256SUMS.txt) {
+            $keep = @(Get-Content build/sums/SHA256SUMS.txt -Encoding UTF8 | Where-Object { $_.Trim() -and ($names -notcontains (($_ -split '\s+', 2)[1].TrimStart('*'))) })
+          }
+          $all = ($keep + $mine) -join "`n"
+          [System.IO.File]::WriteAllText((Join-Path $PWD "build/sums/merged.txt"), "$all`n", [System.Text.UTF8Encoding]::new($false))
+          Copy-Item build/sums/merged.txt build/sums/SHA256SUMS.txt -Force
+          Get-Content build/sums/SHA256SUMS.txt
+          gh release upload $tag build/sums/SHA256SUMS.txt --clobber

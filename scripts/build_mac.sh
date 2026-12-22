@@ -20,7 +20,7 @@ uv run --with pyinstaller pyinstaller --noconfirm --distpath dist --workpath bui
 rm -rf dist/CookieMediaViewer   # COLLECT 중간 산출물(.app 안에 이미 들어 있음)
 
 echo "== libmpv 묶기"
-FW=$APP/Contents/Frameworks
+FW="$APP/Contents/Frameworks"
 rm -rf build/mpvlibs; mkdir -p build/mpvlibs/deps
 cp "$LIBMPV" build/mpvlibs/libmpv.2.dylib
 chmod u+w build/mpvlibs/libmpv.2.dylib

@@ -602,6 +602,7 @@ class QA:
             cv.load(0, P8)
             ok = wait(lambda: cv.source_size(0) == (7680, 4320), 30)
             pump(1200)
+            wait(lambda: nonblack(grab("big_8k_probe"))[0] > 20, 40)      # 8K PNG 디코딩이 느린 컴퓨터에서도 첫 화면을 기다린다
             cv.fit()
             pump(500)
             img = grab("big_8k_fit")
@@ -611,6 +612,7 @@ class QA:
                   f"display={(w_, h_)}")
             check("GL 한계 읽음", cv.gl_limit >= 4096, f"limit={cv.gl_limit}")
             cv.actual_size()
+            wait(lambda: cv.display_size(0) == cv.source_size(0) or cv.is_limited(0), 40)
             pump(800)
             check("8K 100%: 원본 해상도로 올림", cv.display_size(0) == cv.source_size(0) or cv.is_limited(0), f"display={cv.display_size(0)}")
             bad = 0
@@ -627,6 +629,7 @@ class QA:
                     bad += 1
             check("8K 100% 픽셀 값 = 원본 픽셀", bad == 0, f"불일치 {bad}/4")
             cv.set_zoom_percent(400)
+            wait(lambda: cv.display_size(0) == cv.source_size(0), 40)
             pump(800)
             bad = 0
             for fx, fy in ((0.5, 0.5), (0.4, 0.45), (0.6, 0.55)):
@@ -797,6 +800,11 @@ class QA:
         win, cv = self.win, self.cv
         win.set_policy("never")
         win.show_viewer()
+        for i in range(4):          # 앞 구역이 남긴 칸을 비워 두어야 열린 파일이 0번 칸에 들어간다
+            win.clear_slot(i)
+        cv.set_layout("single")
+        cv.set_active_slot(0)
+        self.pump(300)
         for name, size in (("결전 컷 (1).png", (320, 180)), ("日本語 テスト.jpg", (400, 300)),
                            (unicodedata.normalize("NFD", "세로 사진.png"), (360, 640))):
             win.open_paths([str(br / name)])
@@ -838,6 +846,31 @@ class QA:
         win.resize(1280, 780)
         self.shot("browser_ko")
 
+    def media_folder(self):
+        """주어진 미디어 폴더 자체(읽기만)를 썸네일로 펼치고, 첫 영상·이미지 하나를 뷰어에서 연다"""
+        from .media import classify
+        from .ui.entries import list_entries
+
+        win, cv, m = self.win, self.cv, self.media
+        ents = [e for e in list_entries(m) if e.kind in ("video", "image", "seq")]
+        win.show_browser(m)
+        b = win.browser
+        items = lambda: [i for i in b.model.items if i.kind not in ("folder", "audio")]  # noqa: E731
+        self.wait(lambda: win.mode == "browser" and not b._loading, 60)
+        done = self.wait(lambda: bool(items()) and all(i.req.key in b.mgr.mem or i.req.key in b.mgr._failed for i in items()), 180)
+        failed = [i.name for i in items() if i.req.key in b.mgr._failed]
+        self.check("미디어 폴더 썸네일: 항목이 보임·생성 완료", done and len(items()) >= len(ents) > 0, f"{len(items())}개 (미디어 {len(ents)}) stats={b.mgr.stats}")
+        self.check("미디어 폴더 썸네일: 못 만든 항목", True, f"{len(failed)}개 {failed[:5]}")
+        self.shot("browser_media_folder")
+        if self.gl_ok and ents:
+            win.set_policy("never")
+            win.open_paths([str(ents[0].path)])
+            ok = self.wait(lambda: cv.source_size(0) != (0, 0), 30)
+            self.pump(800)
+            std = self.nonblack(self.grab("media_folder_open"))[0]
+            self.check(f"미디어 폴더 첫 파일 열기: {ents[0].label}", ok and std > 3, f"size={cv.source_size(0)} std={std:.1f}", gl=True)
+            win.clear_slot(0)
+
     def board(self, br: Path):
         from .ui.entries import list_entries
 
@@ -876,9 +909,17 @@ class QA:
         self.check("언어 전환(한국어): 창 제목·메뉴", "쿠키미디어 뷰어" in win.windowTitle() and any("도움말" in m for m in menus),
                    f"{win.windowTitle()!r} {menus}")
 
+    def press(self, widget, key, mods):
+        """QtTest 는 묶음에서 빠져 있으므로 키 이벤트를 직접 보낸다"""
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent
+
+        text = chr(key) if 32 <= key < 127 else ""
+        for t in (QEvent.KeyPress, QEvent.KeyRelease):
+            self.app.sendEvent(widget, QKeyEvent(t, key, mods, text))
+
     def shortcut(self):
         from PySide6.QtCore import Qt
-        from PySide6.QtTest import QTest
 
         from .ui.actions import KM
 
@@ -887,15 +928,15 @@ class QA:
         win.show_viewer()
         cv.set_layout("single")
         KM.set_keys(aid, [key])
-        QTest.keyClick(cv, Qt.Key_7, Qt.ControlModifier | Qt.AltModifier)
+        self.press(cv, Qt.Key_7, Qt.ControlModifier | Qt.AltModifier)
         self.pump(200)
         self.check("단축키 바꾸기: 새 키가 동작을 실행", cv.layout == "stack", f"layout={cv.layout}")
         KM.reset(aid)
         cv.set_layout("single")
-        QTest.keyClick(cv, Qt.Key_7, Qt.ControlModifier | Qt.AltModifier)
+        self.press(cv, Qt.Key_7, Qt.ControlModifier | Qt.AltModifier)
         self.pump(200)
         self.check("단축키 되돌리기: 새 키는 더 이상 동작 안 함", cv.layout == "single", f"layout={cv.layout}")
-        QTest.keyClick(cv, Qt.Key_7, Qt.AltModifier)
+        self.press(cv, Qt.Key_7, Qt.AltModifier)
         self.pump(200)
         self.check("기본 단축키(Alt+7)가 상하 비교", cv.layout == "stack", f"layout={cv.layout}")
         cv.set_layout("single")
@@ -1033,6 +1074,8 @@ def run_installed(app, args: list[str]) -> int:
         else:
             qa.skip("한글 경로 열기(창)", "GL 컨텍스트가 없어 건너뜀")
         qa.browser(br, expected)
+        if qa.media is not None and qa.media.is_dir():
+            qa.media_folder()
         qa.board(br)
         qa.language()
         qa.shortcut()
