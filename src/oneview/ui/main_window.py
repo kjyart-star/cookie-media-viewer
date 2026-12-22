@@ -22,7 +22,7 @@ from . import actions as AC
 from .actions import KM, Action, Sep, Sub
 from .controls import SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
-from . import i18n
+from . import i18n, timefmt
 from .i18n import tr
 from .entries import Entry, list_entries, seq_label
 from .filepanel import MIME, FilePanel
@@ -203,7 +203,9 @@ class MainWindow(QMainWindow):
         self.ch_acts = {k: q[f"ch_{k}"] for k in CHANNEL_NAMES}
         self.layout_acts = {k: q[f"layout_{k}"] for k in LAYOUTS}
         self.act_mute, self.act_labels, self.act_panel = q["mute"], q["labels"], q["panel_toggle"]
-        self.act_frames, self.act_full, self.act_top, self.act_sync = q["time_mode"], q["fullscreen"], q["ontop"], q["sync_view"]
+        self.act_full, self.act_top, self.act_sync = q["fullscreen"], q["ontop"], q["sync_view"]
+        self.fmt_acts = {k: q[f"fmt_{k}"] for k in timefmt.FORMATS}
+        self.act_remaining, self.act_slot_frame, self.act_osd = q["remaining"], q["slot_frame"], q["osd"]
 
     def _sync_menu_state(self):
         c = self.canvas
@@ -214,7 +216,10 @@ class MainWindow(QMainWindow):
         self.act_mute.setChecked(self.sync.muted)
         self.act_labels.setChecked(self.overlay.show_labels)
         self.act_panel.setChecked(self.panel.isVisible())
-        self.act_frames.setChecked(self.controls.frame_mode)
+        self.fmt_acts[self.controls.time_fmt].setChecked(True)
+        self.act_remaining.setChecked(self.controls.remaining)
+        self.act_slot_frame.setChecked(self.overlay.show_frames)
+        self.act_osd.setChecked(self.overlay.osd)
         self.act_full.setChecked(self.isFullScreen())
         self.act_top.setChecked(self.always_on_top)
         self.act_sync.setChecked(c.sync_view)
@@ -250,7 +255,8 @@ class MainWindow(QMainWindow):
         s.ended.connect(self._on_ended)
         ct.layoutRequested.connect(c.set_layout)
         ct.loopModeChanged.connect(self.set_loop_mode)
-        ct.timeModeChanged.connect(self.set_frame_mode)
+        ct.timeFormatChanged.connect(self.set_time_format)
+        ct.timeline.describe = self._hover_text
         ct.fpsChanged.connect(self.set_seq_fps)
         ct.fullscreenRequested.connect(self.toggle_fullscreen)
         ct.panelToggled.connect(self.set_panel)
@@ -271,7 +277,10 @@ class MainWindow(QMainWindow):
         self.controls.set_muted(self.sync.muted)
         self.act_mute.setChecked(self.sync.muted)
         self.set_policy(q.value("seq_policy", "ask"))
-        self.set_frame_mode(as_bool(q.value("frame_mode")))
+        self.set_time_format(str(q.value("time_fmt", timefmt.FORMATS[0])))
+        self.set_remaining(as_bool(q.value("time_remaining")))
+        self.set_slot_frame(as_bool(q.value("label_frame"), True))
+        self.set_osd(as_bool(q.value("osd")))
         self.set_loop_mode(as_int(q.value("loop_mode"), 0))
         self.controls.spin_fps.setValue(float(q.value("seq_fps", 24) or 24))
         self.toggle_labels(as_bool(q.value("labels"), True))
@@ -291,7 +300,10 @@ class MainWindow(QMainWindow):
         q.setValue("volume", self.sync.volume)
         q.setValue("muted", self.sync.muted)
         q.setValue("seq_policy", self._seq_policy)
-        q.setValue("frame_mode", self.controls.frame_mode)
+        q.setValue("time_fmt", self.controls.time_fmt)
+        q.setValue("time_remaining", self.controls.remaining)
+        q.setValue("label_frame", self.overlay.show_frames)
+        q.setValue("osd", self.overlay.osd)
         q.setValue("loop_mode", self.controls.loop_mode)
         q.setValue("seq_fps", self.controls.spin_fps.value())
         q.setValue("labels", self.overlay.show_labels)
@@ -596,19 +608,21 @@ class MainWindow(QMainWindow):
         ab = tuple(None if t is None else round(t * fps) for t in s.ab)
         ct.timeline.set_state(0 if still else n, fr, ab, self._missing)
         ref = self._ref()
-        base = ref.source.first if ref is not None and isinstance(ref.source, Sequence) else 1
+        first = self._first_number()
+        base = first if first is not None else 1
         if still or not ps:
-            cur = tot = "—"
-        elif ct.frame_mode:
-            cur, tot = str(base + fr), str(base + n - 1)
+            cur = tot = timefmt.DASH
         else:
-            cur, tot = theme.fmt_tc(fr, fps), theme.fmt_tc(n, fps)
+            cur, tot = timefmt.position(fr, n, fps, first, ct.time_fmt, ct.remaining)
         ct.lbl_cur.setText(cur)
         ct.lbl_tot.setText(tot)
+        ct.timeline.set_scale(fps, first)
         self._frame_text = f"{base + fr} / {base + n - 1}" if ps and not still else ""
+        self.overlay.osd_text = self._osd_text(fr, n, fps, first) if (self.overlay.osd and ps and not still) else ""
         self._status()
         key = (self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
-               tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), self.overlay.show_labels)
+               tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), self.overlay.show_labels,
+               self.overlay.osd_text, self.overlay.show_frames)
         if key != self._ovl_key:
             self._ovl_key = key
             self.overlay.update()
@@ -677,10 +691,40 @@ class MainWindow(QMainWindow):
         if v > 0 and self.sync.muted:
             self.set_muted(False)
 
-    def set_frame_mode(self, on: bool):
-        self.controls.set_frame_mode(on)
-        self.act_frames.setChecked(on)
+    def set_time_format(self, fmt: str):
+        self.controls.set_time_format(fmt)
+        self.fmt_acts[self.controls.time_fmt].setChecked(True)
         self._tick()
+
+    def set_remaining(self, on: bool):
+        self.controls.set_remaining(on)
+        self.act_remaining.setChecked(bool(on))
+        self._tick()
+
+    def set_slot_frame(self, on: bool):
+        self.overlay.show_frames = bool(on)
+        self.act_slot_frame.setChecked(bool(on))
+        self._ovl_key = None
+        self._tick()
+
+    def set_osd(self, on: bool):
+        self.overlay.osd = bool(on)
+        self.act_osd.setChecked(bool(on))
+        self._ovl_key = None
+        self._tick()
+
+    def _first_number(self):
+        """기준 슬롯이 시퀀스면 첫 파일 번호(예: 1001), 아니면 None"""
+        ref = self._ref()
+        return ref.source.first if ref is not None and isinstance(ref.source, Sequence) else None
+
+    def _hover_text(self, fr: int) -> str:
+        t, tc, f = timefmt.hover(fr, self.sync.frame_count, self.sync.fps, self._first_number())
+        return tr("hover.text", time=t, tc=tc, n=f)
+
+    def _osd_text(self, fr, n, fps, first) -> str:
+        t, _tc, f = timefmt.hover(fr, n, fps, first)
+        return f"{t}\n{tr('osd.frame', n=f)}"
 
     def set_seq_fps(self, v: float):
         """시퀀스 슬롯을 새 fps 로 다시 불러오되 현재 프레임을 유지"""

@@ -1,9 +1,9 @@
 """타임라인(스크럽·A-B 구간·시퀀스 누락 프레임 표시)과 눌러서 전환하는 글자."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QBrush
-from PySide6.QtWidgets import QLabel, QWidget
+from PySide6.QtWidgets import QLabel, QToolTip, QWidget
 
 from . import theme
 
@@ -31,6 +31,29 @@ class Timeline(QWidget):
         self.ab: tuple[int | None, int | None] = (None, None)
         self.missing: list[int] = []
         self._down = False
+        self.describe = None   # (프레임) -> 풍선에 보일 시간·프레임 글
+        self.fps, self.first = 24.0, None
+
+    def set_scale(self, fps, first):
+        self.fps, self.first = fps, first
+
+    def hover_text(self, x: float) -> str:
+        """마우스 x 위치의 시간·프레임 글(없으면 빈 글)"""
+        if not (self.isEnabled() and self.count > 1 and self.describe):
+            return ""
+        return self.describe(self._frame_at(x))
+
+    def _show_hover(self, pos, gpos):
+        h = self.hover_text(pos.x())
+        if h:
+            QToolTip.showText(gpos, f"<div><b>{h}</b></div>" + self.toolTip(), self)
+
+    def event(self, ev):
+        if ev.type() == QEvent.ToolTip:
+            if self.hover_text(ev.pos().x()):
+                self._show_hover(ev.pos(), ev.globalPos())
+                return True
+        return super().event(ev)
 
     def set_state(self, count: int, frame: int, ab, missing):
         key = (count, frame, ab, tuple(missing))
@@ -127,6 +150,8 @@ class Timeline(QWidget):
     def mouseMoveEvent(self, e):
         if self._down:
             self._scrub(e)
+        elif QToolTip.isVisible():
+            self._show_hover(e.position().toPoint(), e.globalPosition().toPoint())
 
     def mouseReleaseEvent(self, e):
         self._down = False

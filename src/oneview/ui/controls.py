@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from ..canvas import CHANNEL_NAMES, LAYOUTS
 from . import actions as AC
-from . import theme
+from . import theme, timefmt
 from .i18n import tr
 from .icons import icon
 from .timeline import ClickLabel, Timeline
@@ -164,7 +164,7 @@ class ColorPopup(QFrame):
 class ControlBar(QWidget):
     layoutRequested = Signal(str)
     loopModeChanged = Signal(int)
-    timeModeChanged = Signal(bool)  # True 면 프레임 번호
+    timeFormatChanged = Signal(str)  # timefmt.FORMATS 중 하나
     fpsChanged = Signal(float)
     fullscreenRequested = Signal()
     panelToggled = Signal(bool)
@@ -176,7 +176,9 @@ class ControlBar(QWidget):
         super().__init__(parent)
         self.setObjectName("controlbar")
         self.sync, self.canvas = sync, canvas
-        self.frame_mode = False
+        self.time_fmt = timefmt.FORMATS[0]
+        self.remaining = False
+        self.has_seq = False
         self.loop_mode = 0
         mono = QFontDatabase.systemFont(QFontDatabase.FixedFont)
         mono.setPixelSize(12)
@@ -186,10 +188,9 @@ class ControlBar(QWidget):
         self.lbl_tot = ClickLabel("00:00:00:00")
         for l, al in ((self.lbl_cur, Qt.AlignRight), (self.lbl_tot, Qt.AlignLeft)):
             l.setFont(mono)
-            l.setFixedWidth(84)
             l.setAlignment(al | Qt.AlignVCenter)
             l.setCursor(Qt.PointingHandCursor)
-            l.clicked.connect(self._toggle_time_mode)
+            l.clicked.connect(self.cycle_time_format)
         self.timeline = Timeline()
         top = QHBoxLayout()
         top.setContentsMargins(10, 4, 10, 0)
@@ -279,6 +280,7 @@ class ControlBar(QWidget):
         self.b_full.clicked.connect(self.fullscreenRequested)
         self.b_panel.toggled.connect(self.panelToggled)
         self.b_color.clicked.connect(self.show_color)
+        self._size_labels()
         self.retranslate()
 
     def retranslate(self):
@@ -296,7 +298,7 @@ class ControlBar(QWidget):
         self.spin_fps.setToolTip(T("seq_fps"))
         self.timeline.setToolTip(T("timeline", also=("seek_b5", "seek_f5")))
         for l in (self.lbl_cur, self.lbl_tot):
-            l.setToolTip(T("time_mode"))
+            l.setToolTip(T("time_display"))
         self.b_color.setToolTip(T("color_tools", also=("ch_cycle",)))
         self.b_full.setToolTip(T("fullscreen"))
         for key, b in self.layout_btns.items():
@@ -305,12 +307,24 @@ class ControlBar(QWidget):
         self.set_loop_mode(self.loop_mode)
 
     # ---- 동작 ----
-    def _toggle_time_mode(self):
-        self.set_frame_mode(not self.frame_mode)
-        self.timeModeChanged.emit(self.frame_mode)
+    def cycle_time_format(self):
+        i = timefmt.FORMATS.index(self.time_fmt)
+        self.set_time_format(timefmt.FORMATS[(i + 1) % len(timefmt.FORMATS)])
+        self.timeFormatChanged.emit(self.time_fmt)
 
-    def set_frame_mode(self, on: bool):
-        self.frame_mode = bool(on)
+    def set_time_format(self, fmt: str):
+        self.time_fmt = fmt if fmt in timefmt.FORMATS else timefmt.FORMATS[0]
+        self._size_labels()
+
+    def set_remaining(self, on: bool):
+        self.remaining = bool(on)
+
+    def _size_labels(self):
+        """이 형식의 가장 긴 글이 잘리지 않는 고정 폭(숫자가 흔들리지 않게)"""
+        fm = self.lbl_cur.fontMetrics()
+        w = fm.horizontalAdvance(timefmt.sample(self.time_fmt, self.has_seq)) + 8
+        for l in (self.lbl_cur, self.lbl_tot):
+            l.setFixedWidth(w)
 
     def cycle_loop(self):
         self.set_loop_mode((self.loop_mode + 1) % 3)
@@ -362,3 +376,6 @@ class ControlBar(QWidget):
                   self.b_loop, self.timeline, self.lbl_cur, self.lbl_tot):
             w.setEnabled(not still)
         self.spin_fps.setEnabled(has_seq)
+        if has_seq != self.has_seq:
+            self.has_seq = has_seq
+            self._size_labels()

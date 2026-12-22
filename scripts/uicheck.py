@@ -138,8 +138,11 @@ key(Qt.Key_M)
 t0 = ct.lbl_cur.text()
 QTest.mouseClick(ct.lbl_cur, Qt.LeftButton)
 pump(150)
-check("타임코드↔프레임 전환", ct.frame_mode and ct.lbl_cur.text() != t0, f"{t0}->{ct.lbl_cur.text()}")
-QTest.mouseClick(ct.lbl_cur, Qt.LeftButton)
+check("숫자 클릭 → 표시 형식 순환(시간+프레임 → 시간)", ct.time_fmt == "time" and ct.lbl_cur.text() != t0, f"{t0}->{ct.lbl_cur.text()}")
+for _ in range(3):
+    QTest.mouseClick(ct.lbl_cur, Qt.LeftButton)
+pump(100)
+check("네 번 눌러 처음 형식으로", ct.time_fmt == "time_frame")
 # A-B
 key(Qt.Key_Home); pump(300)
 sync.seek_time(1.0); pump(300)
@@ -666,7 +669,7 @@ def hangul_report(extra=()):
                 if it:
                     chk("표 머리", it.text())
     ct.color_popup.hide()
-    chk("슬롯 안내", tr("overlay.drop", key="X") + tr("overlay.empty", n=1) + tr("overlay.diff", a=1, b=2))
+    chk("슬롯 안내", tr("hover.text", time="0", tc="0", n=1) + tr("osd.frame", n=1) + tr("overlay.drop", key="X") + tr("overlay.empty", n=1) + tr("overlay.diff", a=1, b=2))
     chk("창 제목", win.windowTitle())
     chk("상태줄", win.st_msg.text())
     return bad
@@ -760,6 +763,85 @@ del win.show_settings
 win.set_language("auto")
 check("자동(시스템 따라가기) 설정", i18n.setting() == "auto" and i18n.language() == i18n.system_lang())
 win.set_language("ko")
+
+# ================= 시간·프레임 표시 =================
+from oneview.ui import timefmt as TF  # noqa: E402
+from PySide6.QtWidgets import QToolTip  # noqa: E402
+from PySide6.QtGui import QHelpEvent  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint  # noqa: E402
+
+check("기본 표시 형식 = 시간 + 프레임", ct.time_fmt == "time_frame" and not ct.remaining)
+# 순수 함수: 형식별 문자열(알려진 값)
+P = TF.position
+check("형식 시간+프레임", P(1233, 3000, 24, None, "time_frame") == ("00:00:51.375  1234", "00:02:05.000  3000"), str(P(1233, 3000, 24, None, "time_frame")))
+check("형식 시간만", P(1233, 3000, 24, None, "time") == ("00:00:51.375", "00:02:05.000"))
+check("형식 프레임만", P(1233, 3000, 24, None, "frame") == ("1234", "3000"))
+check("형식 타임코드+프레임", P(1233, 3000, 24, None, "tc_frame") == ("00:00:51:09  1234", "00:02:05:00  3000"))
+check("시퀀스: 실제 파일 번호(1001 시작) + 몇 번째", P(4, 30, 24, 1001, "frame") == ("1005 (5)", "1030 (30)"), str(P(4, 30, 24, 1001, "frame")))
+check("남은 시간으로 표시", P(1233, 3000, 24, None, "time_frame", True)[0] == "-00:01:13.583  -1766", P(1233, 3000, 24, None, "time_frame", True)[0])
+check("1시간 넘는 시간", TF.fmt_time(3723.456) == "01:02:03.456")
+check("정지 이미지·빈 화면은 —", P(0, 0, 24, None, "time_frame") == ("—", "—"))
+check("타임라인 지점 글", TF.hover(100, 3000, 24, None) == ("00:00:04.167", "00:00:04:04", "101"), str(TF.hover(100, 3000, 24, None)))
+# 실제 창: 메뉴·표시와 일치
+win.open_paths([str(A)], 0)
+for i in range(1, 4):
+    win.clear_slot(i)
+cv.set_layout("single"); ready([0]); sync.pause(); sync.seek_frame(33); pump(400)
+fps_ = sync.fps
+for fmt in TF.FORMATS:
+    win.qact[f"fmt_{fmt}"].trigger(); pump(150)
+    exp = TF.position(sync.frame, sync.frame_count, fps_, None, fmt)
+    check(f"창 표시 {fmt}: {ct.lbl_cur.text()} | {ct.lbl_tot.text()}", (ct.lbl_cur.text(), ct.lbl_tot.text()) == exp and ct.time_fmt == fmt and win.qact[f"fmt_{fmt}"].isChecked(), str(exp))
+    fm = ct.lbl_cur.fontMetrics()
+    check(f"  → 글자 안 잘림({fmt}, 창 {win.width()}px)", ct.lbl_cur.width() >= fm.horizontalAdvance(ct.lbl_cur.text()) and ct.lbl_tot.width() >= fm.horizontalAdvance(ct.lbl_tot.text())
+          and ct.timeline.width() >= 120, f"{ct.lbl_cur.width()} {ct.timeline.width()}")
+    shot(f"22_timefmt_{fmt}")
+win.qact["fmt_time_frame"].trigger()
+win.qact["remaining"].trigger(); pump(150)
+check("남은 시간 토글(창)", ct.remaining and ct.lbl_cur.text().startswith("-") and win.qact["remaining"].isChecked(), ct.lbl_cur.text())
+shot("23_remaining")
+win.qact["remaining"].trigger(); pump(100)
+check("남은 시간 해제", not ct.remaining and not ct.lbl_cur.text().startswith("-"))
+# 타임라인 위 풍선 글
+tl = ct.timeline
+x = tl.rect().center().x()
+fr_mid = tl._frame_at(x)
+check("타임라인 풍선: 그 지점 시간·프레임", tl.hover_text(x) == win._hover_text(fr_mid) and TF.hover(fr_mid, sync.frame_count, fps_, None)[0] in tl.hover_text(x), tl.hover_text(x))
+cp = tl.rect().center()
+QApplication.sendEvent(tl, QHelpEvent(QEvent.ToolTip, cp, tl.mapToGlobal(cp))); pump(400)
+tipw = [w for w in QApplication.topLevelWidgets() if w.metaObject().className() == "QTipLabel" and w.isVisible()]
+check("타임라인 위에서 풍선이 실제로 뜸", bool(tipw) and TF.hover(fr_mid, sync.frame_count, fps_, None)[2] in (tipw[0].text() if tipw else ""), (tipw[0].text()[:120] if tipw else "") + f" want={TF.hover(fr_mid, sync.frame_count, fps_, None)[2]}")
+if tipw:
+    compose([ct.timeline, *tipw], OUT / f"24_timeline_hover_{win.width()}.png")
+QToolTip.hideText()
+# 비교 중 슬롯 라벨에 현재 프레임(오프셋 반영)
+win.open_paths([str(B)], 1); ready([0, 1]); cv.set_layout("side"); sync.pause(); sync.seek_frame(10); pump(500)
+t_a = win.overlay.slot_text(0)
+check("비교 중 슬롯 라벨에 현재 프레임(기본 켬)", win.overlay.show_frames and "#" in t_a and "#" in win.overlay.slot_text(1), f"{t_a} | {win.overlay.slot_text(1)}")
+sync.set_offset(1, 3); pump(500)
+import re as _re  # noqa: E402
+n0 = int(_re.search(r"#(\d+)", win.overlay.slot_text(0)).group(1)); n1 = int(_re.search(r"#(\d+)", win.overlay.slot_text(1)).group(1))
+check("슬롯 라벨 프레임에 오프셋 반영(+3)", n1 - n0 == 3, f"{n0} {n1}")
+shot("25_slot_frames")
+win.qact["slot_frame"].trigger(); pump(100)
+check("슬롯 라벨 프레임 끄기", "#" not in win.overlay.slot_text(0) and not win.qact["slot_frame"].isChecked())
+win.qact["slot_frame"].trigger()
+sync.set_offset(1, 0)
+win.clear_slot(1); cv.set_layout("single"); cv.set_active_slot(0); pump(300)
+check("슬롯 하나뿐이면 라벨에 프레임 안 붙임", "#" not in win.overlay.slot_text(0))
+# OSD
+check("OSD 기본 꺼짐", not win.overlay.osd and win.overlay.osd_text == "")
+sync.seek_frame(33); pump(500)
+img_off = cv.grabFramebuffer()
+win.qact["osd"].trigger(); pump(500)
+check("OSD 켜면 시간·프레임 글", win.overlay.osd and "00:00:01.375" in win.overlay.osd_text and "34" in win.overlay.osd_text, repr(win.overlay.osd_text))
+shot("26_osd")
+img_on = cv.grabFramebuffer()
+check("스크린샷(캔버스 캡처)에는 OSD 가 안 들어감", img_on == img_off)
+win.qact["osd"].trigger(); pump(100)
+check("OSD 끄기", win.overlay.osd_text == "")
+KM.set_preset("potplayer")
+
 
 check("콘솔에 파이썬 예외 0 (paintEvent·슬롯 포함)", not sys.stderr.hits, str(sys.stderr.hits[:2]))
 

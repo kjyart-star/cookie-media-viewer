@@ -84,3 +84,4 @@
 - `actions.tip(id)` → 「이름 — 설명 (현재 키)」 풍선 HTML. `actions.event_key(e)` 는 한글 입력기 상태에서도 물리 키로 되돌린다.
 - `i18n.tr("키", 값=…)`, `i18n.set_language("auto"|"ko"|"en")`. 동작 문구는 `act.<id>`(이름) · `act.<id>.d`(설명).
 - `MainWindow.set_language(setting)` 는 메뉴를 다시 만들고 버튼·풍선·목록 머리를 즉시 갱신한다. `show_settings()` `show_key_settings()`.
+- `ui/timefmt.py`(Qt 무관): `position(fr, n, fps, first, fmt, remaining) -> (현재, 전체)`, `hover(fr, n, fps, first)`, `fmt_time(sec)`, `FORMATS`. `ControlBar.time_fmt/remaining`, `Timeline.describe/hover_text(x)`, `SlotOverlay.show_frames/osd/osd_text`, `MainWindow.set_time_format/set_remaining/set_slot_frame/set_osd`.

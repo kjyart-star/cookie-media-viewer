@@ -19,6 +19,9 @@ class SlotOverlay(QWidget):
         super().__init__(parent)
         self.canvas, self.sync = canvas, sync
         self.show_labels = True
+        self.show_frames = True   # 비교 중 슬롯 라벨에 그 슬롯의 현재 프레임
+        self.osd = False          # 화면 위 큰 시간·프레임 글씨
+        self.osd_text = ""
         self.drop_slot: int | None = None
         self.pills: list[tuple[int, QRectF]] = []  # 마지막으로 그린 슬롯 라벨(풍선용)
         self._new: list[tuple[int, QRectF]] = []
@@ -40,11 +43,50 @@ class SlotOverlay(QWidget):
         w, h = p.size
         res = f"{w}×{h}" if w else ""
         off = self.sync.offsets[i]
-        parts = [str(i + 1), name] + ([res] if res else []) + ([f"{off:+d}f"] if off else [])
+        fr = self._frame_label(i, p)
+        parts = [str(i + 1), name] + ([res] if res else []) + ([f"{off:+d}f"] if off else []) + ([fr] if fr else [])
         return "  ".join(parts)
 
     def pill_at(self, pos):
         return next((s for s, r in self.pills if s is not None and r.contains(pos)), None)
+
+    def _frame_label(self, i: int, p) -> str:
+        """비교 중(슬롯 2개 이상)이고 영상·시퀀스일 때 그 슬롯의 현재 프레임(오프셋 반영). 시퀀스는 실제 파일 번호."""
+        if not self.show_frames or sum(1 for q in self.canvas.players() if q is not None and q.source is not None) < 2:
+            return ""
+        if not p.has_media or p.frame_count <= 1:
+            return ""
+        n = p.frame
+        if isinstance(p.source, Sequence):
+            return f"#{p.source.first + n}"
+        return f"#{n + 1}"
+
+    def _paint_osd(self, p: QPainter):
+        t = self.osd_text
+        if not t:
+            return
+        a, b = t.split("\n", 1)
+        f1 = QFont(self.font())
+        f1.setPixelSize(30)
+        f1.setBold(True)
+        f1.setStyleHint(QFont.Monospace)
+        f1.setFamily("Menlo")
+        f2 = QFont(f1)
+        f2.setPixelSize(20)
+        from PySide6.QtGui import QFontMetrics
+        m1, m2 = QFontMetrics(f1), QFontMetrics(f2)
+        w = max(m1.horizontalAdvance(a), m2.horizontalAdvance(b)) + 28
+        h = m1.height() + m2.height() + 18
+        r = QRectF(16, self.height() - h - 16, w, h)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 150))
+        p.drawRoundedRect(r, 6, 6)
+        p.setFont(f1)
+        p.setPen(QColor(theme.ACCENT))
+        p.drawText(QRectF(r.left() + 14, r.top() + 6, w, m1.height()), Qt.AlignLeft | Qt.AlignVCenter, a)
+        p.setFont(f2)
+        p.setPen(QColor(theme.FG))
+        p.drawText(QRectF(r.left() + 14, r.top() + 10 + m1.height(), w, m2.height()), Qt.AlignLeft | Qt.AlignVCenter, b)
 
     def _pill(self, p: QPainter, x: float, y: float, text: str, selected: bool, right=False, maxw=None, slot=None):
         fm = p.fontMetrics()
@@ -91,6 +133,7 @@ class SlotOverlay(QWidget):
                 c.setAlpha(60)
                 p.fillRect(rect, c)
                 self._frame(p, rect, theme.ACCENT, 3)
+        self._paint_osd(p)
         p.end()
         self.pills = self._new
 
