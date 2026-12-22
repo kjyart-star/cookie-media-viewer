@@ -1,0 +1,56 @@
+# OneView 설계 기준 (2026-12-22)
+
+영상·이미지·이미지 시퀀스를 한 창에서 재생하고 비교하는 통합 뷰어. 맥(Apple Silicon)·윈도우(x64) 설치형. UI 문구는 한국어.
+
+## 구성
+
+- Python 3.14 (uv), PySide6 6.12.x, libmpv 0.42 (python-mpv 1.0.8 의 렌더 컨텍스트), PyInstaller 6.22.x
+- 재생 엔진은 mpv 하나. 영상·이미지·시퀀스 모두 mpv 가 디코딩한다.
+- 화면은 QOpenGLWidget 하나(`Canvas`). 슬롯(최대 4개)마다 mpv 인스턴스 1개가 **미디어 원본 해상도의 FBO(RGBA16F)** 에 그리고, Canvas 의 GLSL 셰이더가 FBO 들을 합성한다.
+- 확대·이동·채널·노출·감마·차이·와이프는 전부 Canvas 셰이더에서 한다(mpv 의 video-zoom 은 쓰지 않는다). 그래서 모든 슬롯이 같은 좌표계로 동기된다.
+- mpv/ffmpeg 가 못 여는 포맷(카메라 RAW, 일부 HEIC·PSD)은 `decoders.py` 가 16비트 TIFF 로 풀어 캐시 폴더에 두고 그 파일을 mpv 에 넘긴다(rawpy, pillow-heif, psd-tools).
+
+## 모듈 (src/oneview/)
+
+| 파일 | 책임 |
+|---|---|
+| `media.py` | 확장자 분류(video/image/audio), 시퀀스 인식, 폴더 내 이웃 파일 목록. Qt·mpv 의존 없음, 단위 테스트 대상 |
+| `decoders.py` | 폴백 디코딩 → 캐시 TIFF 경로 반환 |
+| `player.py` | mpv 인스턴스 1개 + 렌더 컨텍스트 래퍼. load / play / pause / seek(초·프레임) / step / speed / 속성(길이·fps·해상도·현재 프레임) |
+| `sync.py` | 슬롯들의 동기 제어: 모두 재생·정지·탐색·프레임 이동, 슬롯별 프레임 오프셋, 드리프트 보정, 반복·A-B 구간 |
+| `canvas.py` | GL 합성: 레이아웃(단일 / 좌우 / 상하 / 2x2 / 와이프 / 차이 / 겹치기), 뷰 변환, 채널·노출·감마, 픽셀 값 읽기 |
+| `ui/` | 메인 창, 하단 조작 막대·타임라인, 파일 목록 패널, 메뉴, 단축키, 설정 저장 |
+| `__main__.py` | 진입점. 명령줄 인자·파일 연결로 넘어온 경로 열기 |
+
+## 기능
+
+재생(영상·시퀀스 공통): 재생/정지, 프레임 앞뒤 이동, 5초·1분 이동, 타임라인 드래그(스크럽), 배속(0.1~8배), 역재생(시퀀스는 정확히, 영상은 mpv play-direction), 반복(없음/한 개/전체), A-B 구간 반복, 음량·음소거, 오디오 트랙·자막 트랙 선택, 외부 자막 불러오기, 스크린샷(현재 화면 PNG 저장), 전체 화면, 항상 위, 재생 목록(폴더의 다음/이전 파일), 최근 파일, 타임코드/프레임 번호 표시 전환.
+
+이미지: 맞춤/100%/확대·축소(휠은 커서 기준, 최대 6400%, 400% 이상은 최근접 필터로 픽셀이 보이게), 드래그 이동, 90도 회전, 좌우·상하 뒤집기, 폴더 이전/다음, 애니메이션 GIF/WebP/APNG 재생, 정보(해상도·비트·크기), 커서 아래 픽셀 값(RGBA) 표시.
+
+비교(영상·이미지·시퀀스를 섞어도 됨): 슬롯 1·2·4개. 레이아웃 = 좌우, 상하, 2x2, 와이프(드래그 분할선, 세로/가로), 차이(|A-B| x 증폭), 겹치기(A/B 를 키 하나로 순간 전환). 확대·이동은 모든 슬롯 동기(끄기 가능). 재생·탐색 동기, 슬롯별 프레임 오프셋(±1프레임). 슬롯마다 파일명 표시. 오디오는 선택한 슬롯 하나만.
+
+시퀀스: 파일 하나를 열면 같은 폴더에서 `이름 + 구분자(. _ - 없음) + 숫자 + 확장자` 가 3장 이상 이어지면 시퀀스로 묻고(설정: 항상/묻기/안 함) 재생. fps 지정(기본 24, 1~120), 프레임 범위 표시, 누락 프레임은 직전 프레임 유지 + 타임라인에 표시. 폴더를 끌어다 놓으면 안의 시퀀스들을 목록으로.
+
+색(Pdplayer 식 간단 기능): 채널 보기 R/G/B/A/휘도, 노출(스톱), 감마, 초기화.
+
+입력: 끌어다 놓기(슬롯 위에 놓으면 그 슬롯, 여러 개면 순서대로 채움), 파일 연결(더블클릭으로 열기).
+
+## 단축키
+
+Space 재생/정지 · ←/→ 한 프레임 · Shift+←/→ 5초 · ↑/↓ 1분 · J/K/L 역재생/정지/재생(L 반복 누르면 배속) · [ ] 배속 ∓ · Backspace 배속 초기화 · Home/End 처음/끝 · I/O A-B 구간 시작/끝, P 구간 해제 · F 화면 맞춤 · 1 100% · +/- 확대/축소 · 더블클릭·Enter 전체 화면 · PageUp/PageDown 이전/다음 파일 · Tab 겹치기에서 A/B 전환 · W 와이프 · D 차이 · G 2x2 · S 좌우 · R/Shift+R 회전 · H/V 뒤집기 · C 채널 순환 · Ctrl/Cmd+O 열기 · Ctrl/Cmd+S 스크린샷 · M 음소거 · , . 선택 슬롯 오프셋 ∓1
+
+## 지원 확장자
+
+영상: mp4 m4v mov mkv webm avi wmv flv ts m2ts mts mpg mpeg vob ogv 3gp mxf f4v rm rmvb asf divx y4m
+이미지: jpg jpeg png gif webp bmp tif tiff tga exr hdr dpx cin psd psb avif heic heif jxl jp2 j2k pbm pgm ppm pnm pfm sgi ico svg(가능하면) + RAW(cr2 cr3 nef arw dng raf orf rw2 pef srw)
+오디오: mp3 wav flac m4a aac ogg opus (파형 없이 재생만)
+목록에 없는 확장자도 mpv 로 일단 열어 본다.
+
+## 규칙
+
+- mpv 옵션: `vo=libmpv`, `hwdec=auto-safe`, `hr-seek=yes`, `keep-open=yes`, `image-display-duration=inf`, `osc=no`, `input-default-bindings=no`. Qt 초기화 뒤 `locale.setlocale(LC_NUMERIC, "C")`.
+- FBO 크기에 devicePixelRatio 를 반영한다.
+- libmpv 위치: 번들 앱에서는 앱 안의 라이브러리를 먼저 찾고, 개발 중에는 Homebrew(`/opt/homebrew/lib`).
+- 배포: 맥은 PyInstaller `.app` + dylibbundler 로 libmpv 의존 묶기 + ad-hoc 서명 + `.dmg`. 윈도우는 GitHub Actions(windows-latest)에서 mpv 공식 libmpv zip 을 받아 PyInstaller onedir + Inno Setup.
+- libmpv(Homebrew)는 GPL. 사내 사용 전제. 외부 배포 전에 LGPL 빌드로 바꿔야 한다.
