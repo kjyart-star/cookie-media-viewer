@@ -112,3 +112,29 @@ def test_nfd_names_display_nfc_but_open_original(tmp_path):
     assert seq.label.startswith(unicodedata.normalize("NFC", "결전"))
     assert seq.path_for(1).exists() or True  # 파일시스템이 정규화하면 어느 쪽이든 열린다
     assert seq.prefix == unicodedata.normalize("NFD", "결전") or seq.prefix == "결전"
+
+
+def test_group_sequences_same_rule_as_detect(tmp_path):
+    names = [f"shot_{i:04d}.EXR" for i in range(1, 5)] + ["shot_0005.exr", "a_1.png", "a_2.png", "b.png"]
+    touch(tmp_path, names)
+    seqs, rest = media.group_sequences(tmp_path, names)
+    assert len(seqs) == 1 and seqs[0][0].count == 5 and seqs[0][0].padding == 4
+    assert sorted(rest) == ["a_1.png", "a_2.png", "b.png"]
+    d = media.detect_sequence(tmp_path / "shot_0003.EXR")
+    assert d is not None and (d.prefix, d.padding, d.numbers) == (seqs[0][0].prefix, 4, seqs[0][0].numbers)
+
+
+def test_group_sequences_mixed_width(tmp_path):
+    names = ["f_08.png", "f_09.png", "f_10.png", "f_11.png"]
+    touch(tmp_path, names)
+    seqs, rest = media.group_sequences(tmp_path, names)
+    assert len(seqs) == 1 and seqs[0][0].padding == 2 and seqs[0][0].numbers == [8, 9, 10, 11] and not rest
+    assert all(seqs[0][0].path_for(n).exists() for n in seqs[0][0].numbers)
+    assert media.detect_sequence(tmp_path / "f_10.png").count == 4
+
+
+def test_unpadded_not_mixed_with_padded(tmp_path):
+    names = ["g1.png", "g2.png", "g3.png", "g01.png", "g02.png"]
+    touch(tmp_path, names)
+    seqs, rest = media.group_sequences(tmp_path, names)
+    assert len(seqs) == 1 and seqs[0][0].padding == 0 and sorted(rest) == ["g01.png", "g02.png"]

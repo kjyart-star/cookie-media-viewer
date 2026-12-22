@@ -97,36 +97,55 @@ class Sequence:
         return disp(f"{self.prefix}{self.sep}[{self.first}-{self.last}]{self.ext}")
 
 
+def group_sequences(folder, names) -> tuple[list[tuple[Sequence, list[str]]], list[str]]:
+    """이미지 파일 이름들을 시퀀스로 묶는 단일 규칙(detect_sequence·썸네일 브라우저 공통).
+    이름 + 구분자 + 숫자 + 확장자, 확장자는 대소문자 무시, 앞에 0 이 붙은 번호는 그 자릿수끼리만(0 패딩),
+    같은 자릿수의 0 없는 번호(08 09 10 의 10)도 그 묶음에 든다. 3장 미만은 낱장.
+    반환: ([(Sequence, 멤버 이름들(번호순))], 낱장 이름들)"""
+    folder = Path(folder)
+    parsed = []
+    for name in names:
+        p = Path(name)
+        m = _SEQ_RE.match(p.stem)
+        if m:
+            parsed.append((name, m["prefix"], m["sep"], m["num"], p.suffix))
+    widths: dict[tuple, set] = {}
+    for _n, pre, sep, num, ext in parsed:
+        if num.startswith("0") and len(num) > 1:
+            widths.setdefault((pre, sep, ext.lower()), set()).add(len(num))
+    groups: dict[tuple, list] = {}
+    for name, pre, sep, num, ext in parsed:
+        k = (pre, sep, ext.lower())
+        padded = (num.startswith("0") and len(num) > 1) or len(num) in widths.get(k, ())
+        groups.setdefault(k + (len(num) if padded else 0,), []).append((int(num), name, ext))
+    seqs: list[tuple[Sequence, list[str]]] = []
+    used: set[str] = set()
+    for (pre, sep, _e, padding), lst in groups.items():
+        lst.sort(key=lambda t: t[0])
+        nums = sorted({t[0] for t in lst})
+        if len(nums) < MIN_SEQUENCE:
+            continue
+        seqs.append((Sequence(folder, pre, sep, lst[0][2], padding, nums), [t[1] for t in lst]))
+        used.update(t[1] for t in lst)
+    return seqs, [n for n in names if n not in used]
+
+
 def detect_sequence(path) -> Sequence | None:
     """파일이 같은 폴더의 3장 이상 이어지는 번호 파일의 일부면 Sequence, 아니면 None."""
     p = Path(path)
     if classify(p) != "image":
         return None
-    m = _SEQ_RE.match(p.stem)
-    if not m:
-        return None
-    prefix, sep, num = m["prefix"], m["sep"], m["num"]
-    padded = num.startswith("0") and len(num) > 1
-    padding = len(num) if padded else 0
-    ext = p.suffix
-    numbers = []
     try:
-        entries = list(p.parent.iterdir())
+        names = [e.name for e in p.parent.iterdir() if classify(e) == "image"]
     except OSError:
         return None
-    for e in entries:
-        if e.suffix.lower() != ext.lower():
-            continue
-        mm = _SEQ_RE.match(e.stem)
-        if not mm or mm["prefix"] != prefix or mm["sep"] != sep:
-            continue
-        if padding and len(mm["num"]) != padding:
-            continue
-        numbers.append(int(mm["num"]))
-    numbers = sorted(set(numbers))
-    if len(numbers) < MIN_SEQUENCE:
-        return None
-    return Sequence(p.parent, prefix, sep, ext, padding, numbers)
+    if p.name not in names:
+        names.append(p.name)
+    seqs, _ = group_sequences(p.parent, names)
+    for seq, members in seqs:
+        if p.name in members:
+            return seq
+    return None
 
 
 def neighbors(path) -> tuple[list[Path], int]:

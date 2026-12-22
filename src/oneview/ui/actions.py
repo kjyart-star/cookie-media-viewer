@@ -204,7 +204,7 @@ ACTIONS: list = [
     A("color_reset", "view", "", lambda w: w.reset_color()),
     Sep("view"),
     A("labels", "view", "", lambda w: w.toggle_labels(), check="toggle"),
-    A("panel_toggle", "view", "F6 Ctrl+B", lambda w: w.set_panel(not w.panel.isVisible()), check="toggle"),
+    A("panel_toggle", "view", "F6 Ctrl+B", lambda w: w.set_panel(not w.panel_want), check="toggle"),
     A("panel_thumbs", "view", "", lambda w: w.set_panel_thumbs(not w.panel.thumbs_on), check="toggle"),
     A("fmt_time_frame", "view/timefmt", "", lambda w: w.set_time_format("time_frame"), check="timefmt"),
     A("fmt_time", "view/timefmt", "", lambda w: w.set_time_format("time"), check="timefmt"),

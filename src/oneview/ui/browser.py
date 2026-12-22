@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
     QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
 )
 
-from ..media import Sequence, classify, disp, natural_key
+from ..media import Sequence, classify, disp, group_sequences, natural_key
 from . import actions as AC
 from . import theme, thumbs
 from .entries import Entry, seq_label
@@ -39,7 +39,6 @@ from .i18n import tr
 ITEMS_MIME = "application/x-oneview-items"
 SORTS = ("name", "mtime", "size", "kind")
 KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "audio": 4}
-_SEQ_RE = re.compile(r"^(?P<prefix>.*?)(?P<sep>[._-]?)(?P<num>\d+)$")
 PAD = 10
 THUMB_MIN, THUMB_MAX, THUMB_DEFAULT = 96, 256, 160
 BATCH = 300
@@ -145,32 +144,15 @@ class _Scan(QRunnable):
                     continue
                 if n % BATCH == 0:
                     sig.progress.emit(gen, n)
-        # 시퀀스 묶기: 이름 + 구분자 + 숫자 + 확장자 가 3장 이상(media.detect_sequence 와 같은 규칙)
-        groups: dict[tuple, list] = {}
-        singles: list[Item] = []
-        for name, k, size, mt, mns in files:
-            if k == "image":
-                p = Path(name)
-                m = _SEQ_RE.match(p.stem)
-                if m:
-                    num = m["num"]
-                    padded = num.startswith("0") and len(num) > 1
-                    key = (m["prefix"], m["sep"], p.suffix.lower(), len(num) if padded else 0)
-                    groups.setdefault(key, []).append((int(num), name, size, mt, mns, p.suffix))
-                    continue
-            singles.append(Item(k, self.folder / name, disp(name), mt, size, tm=mns, ts=size))
-        out: list[Item] = folders + singles
-        for (prefix, sep, _ext, padding), lst in groups.items():
-            if len(lst) < 3:
-                for _num, name, size, mt, mns, _s in lst:
-                    out.append(Item("image", self.folder / name, disp(name), mt, size, tm=mns, ts=size))
-                continue
-            lst.sort(key=lambda t: t[0])
-            nums = sorted({t[0] for t in lst})
-            seq = Sequence(self.folder, prefix, sep, lst[0][5], padding, nums)
-            first = lst[0]
-            out.append(Item("seq", seq.path_for(seq.first), seq_label(seq), max(t[3] for t in lst),
-                            sum(t[2] for t in lst), seq, tm=first[4], ts=first[2]))
+        # 시퀀스 묶기: media.group_sequences 와 같은 규칙(detect_sequence 와 단일 구현)
+        info = {f[0]: f for f in files}
+        seqs, rest = group_sequences(self.folder, [f[0] for f in files if f[1] == "image"])
+        out: list[Item] = folders + [Item(f[1], self.folder / f[0], disp(f[0]), f[3], f[2], tm=f[4], ts=f[2])
+                                     for f in files if f[1] != "image" or f[0] in rest]
+        for seq, members in seqs:
+            first = info[members[0]]
+            out.append(Item("seq", seq.path_for(seq.first), seq_label(seq), max(info[m][3] for m in members),
+                            sum(info[m][2] for m in members), seq, tm=first[4], ts=first[2]))
         out.sort(key=lambda i: (i.kind != "folder", natural_key(i.name)))
         for i in range(0, len(out), BATCH):
             if not self.alive():

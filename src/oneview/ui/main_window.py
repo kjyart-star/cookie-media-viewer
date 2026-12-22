@@ -67,6 +67,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.canvas)
         self.stack.addWidget(self.browser)
         self.mode = "viewer"            # viewer | browser
+        self.panel_want = True
         self.folder_open = "thumbs"     # 폴더를 열면: thumbs(썸네일부터) | first(첫 파일부터)
         self.autonext = False
         self.deinterlace = False
@@ -240,7 +241,7 @@ class MainWindow(QMainWindow):
         self.layout_acts[c.layout].setChecked(True)
         self.act_mute.setChecked(self.sync.muted)
         self.act_labels.setChecked(self.overlay.show_labels)
-        self.act_panel.setChecked(self.panel.isVisible())
+        self.act_panel.setChecked(self.panel_want)
         self.fmt_acts[self.controls.time_fmt].setChecked(True)
         self.act_remaining.setChecked(self.controls.remaining)
         self.act_slot_frame.setChecked(self.overlay.show_frames)
@@ -367,7 +368,7 @@ class MainWindow(QMainWindow):
         q.setValue("loop_mode", self.controls.loop_mode)
         q.setValue("seq_fps", self.controls.spin_fps.value())
         q.setValue("labels", self.overlay.show_labels)
-        q.setValue("panel", self.panel.isVisible())
+        q.setValue("panel", self.panel_want)
         if self.panel.isVisible():
             q.setValue("panel_width", self.splitter.sizes()[0])
         q.setValue("always_on_top", self.always_on_top)
@@ -468,6 +469,7 @@ class MainWindow(QMainWindow):
             return
         self.mode = "viewer"
         self.stack.setCurrentWidget(self.canvas)
+        self.panel.setVisible(self.panel_want)
         self.controls.setVisible(True)
         self.canvas.setFocus()
         self._update_title()
@@ -488,6 +490,7 @@ class MainWindow(QMainWindow):
         self.sync.pause()
         self.mode = "browser"
         self.stack.setCurrentWidget(self.browser)
+        self.panel.setVisible(False)
         self.controls.setVisible(False)
         self.browser.show_folder(folder, select)
         self.browser.view.setFocus()
@@ -1206,7 +1209,9 @@ class MainWindow(QMainWindow):
         self.overlay.update()
 
     def set_panel(self, on: bool):
-        self.panel.setVisible(bool(on))
+        """파일 목록 패널. 썸네일 브라우저·보드 화면에서는 가리고(격자가 그 역할), 뷰어로 돌아오면 원래대로"""
+        self.panel_want = bool(on)
+        self.panel.setVisible(bool(on) and self.mode == "viewer")
         self.act_panel.setChecked(bool(on))
         self.controls.b_panel.blockSignals(True)
         self.controls.b_panel.setChecked(bool(on))
