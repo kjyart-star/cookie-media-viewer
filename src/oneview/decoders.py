@@ -44,8 +44,8 @@ def _ext(path) -> str:
 
 
 def needs_fallback(path) -> bool:
-    """RAW 는 mpv 가 못 열므로 항상 True. 그 외(heic/psd/svg 포함)는 mpv 먼저 시도하므로 False."""
-    return _ext(path) in RAW_EXT
+    """RAW 와 HEIC 는 항상 True(mpv 는 HEIC 를 잘못된 크기로 열 때가 있다). psd/svg 는 mpv 먼저 시도."""
+    return _ext(path) in RAW_EXT or _ext(path) in HEIC_EXT
 
 
 def cache_dir() -> Path:

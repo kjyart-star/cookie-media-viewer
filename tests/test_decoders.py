@@ -53,7 +53,7 @@ def test_prune_under_limit_noop(tmp_path):
     [
         ("a.cr2", True), ("a.CR3", True), ("a.nef", True), ("a.arw", True), ("a.dng", True),
         ("a.raf", True), ("a.orf", True), ("a.rw2", True), ("a.pef", True), ("a.srw", True),
-        ("a.heic", False), ("a.psd", False), ("a.svg", False), ("a.png", False), ("noext", False),
+        ("a.heic", True), ("a.psd", False), ("a.svg", False), ("a.png", False), ("noext", False),
     ],
 )
 def test_needs_fallback(name, expected):
