@@ -1,16 +1,16 @@
 """하단 조작 막대(2줄)와 색 도구 팝업."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QPainter
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QSlider, QToolButton,
+    QButtonGroup, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QSlider, QToolButton,
     QVBoxLayout, QWidget,
 )
 
 from ..canvas import CHANNEL_NAMES, LAYOUTS
 from . import actions as AC
-from . import theme, timefmt
+from . import seqfps, theme, timefmt
 from .i18n import tr
 from .icons import icon
 from .timeline import ClickLabel, Timeline
@@ -56,6 +56,54 @@ class MiniSlider(QSlider):
     def mouseMoveEvent(self, e):
         if e.buttons() & Qt.LeftButton:
             self._set_from(e.position().x())
+
+
+class FpsSpin(QDoubleSpinBox):
+    """시퀀스 fps 칸. 글자 부분을 누르면 자주 쓰는 fps 목록 팝업(12·15·23.976·24·25·29.97·30·48·50·60) + 「직접 입력」,
+    위·아래 화살표·키보드 입력은 그대로(1~120). 목록에서 고르면 presetChosen."""
+    presetChosen = Signal(float)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setRange(seqfps.MIN_FPS, seqfps.MAX_FPS)
+        self.setDecimals(3)
+        self.setSuffix(" fps")
+        self.setKeyboardTracking(False)
+        self.menu: QMenu | None = None
+        self.lineEdit().installEventFilter(self)
+
+    def textFromValue(self, v: float) -> str:
+        return seqfps.fps_text(round(v, 3))
+
+    def valueFromText(self, text: str) -> float:
+        v = seqfps.parse(text.replace(self.suffix(), ""))
+        return self.value() if v is None else v
+
+    def eventFilter(self, obj, ev):
+        if obj is self.lineEdit() and ev.type() == QEvent.MouseButtonPress and self.isEnabled() \
+                and ev.button() == Qt.LeftButton and not self.lineEdit().hasFocus():
+            self.show_menu()
+            return True
+        return super().eventFilter(obj, ev)
+
+    def show_menu(self, popup: bool = True) -> QMenu:
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        for v in seqfps.PRESETS:
+            a = m.addAction(f"{seqfps.fps_text(v)} fps")
+            a.setCheckable(True)
+            a.setChecked(seqfps.same(v, self.value()))
+            a.triggered.connect(lambda _c=False, v=v: self.presetChosen.emit(v))
+        m.addSeparator()
+        m.addAction(tr("fps.custom"), self.start_typing).setToolTip(tr("fps.custom.d"))
+        self.menu = m
+        if popup:
+            m.popup(self.mapToGlobal(QPoint(0, -m.sizeHint().height())))   # 조작 막대가 화면 아래라서 위로 띄운다
+        return m
+
+    def start_typing(self):
+        self.setFocus()
+        self.lineEdit().selectAll()
 
 
 def tool(ic: str, tip: str = "", checkable=False, size=26) -> QToolButton:
@@ -223,13 +271,9 @@ class ControlBar(QWidget):
         self.vol.setValue(100)
         self.vol.setFixedWidth(64)
         self.vol.setFocusPolicy(Qt.NoFocus)
-        self.spin_fps = QDoubleSpinBox()
-        self.spin_fps.setRange(1, 120)
-        self.spin_fps.setDecimals(2)
+        self.spin_fps = FpsSpin()
         self.spin_fps.setValue(24)
-        self.spin_fps.setSuffix(" fps")
-        self.spin_fps.setFixedWidth(78)
-        self.spin_fps.setKeyboardTracking(False)
+        self.spin_fps.setFixedWidth(88)
         self.spin_fps.setEnabled(False)
         self.layout_btns: dict[str, QToolButton] = {}
         self.layout_group = QButtonGroup(self)
@@ -292,7 +336,8 @@ class ControlBar(QWidget):
         self.b_loop.clicked.connect(self.cycle_loop)
         self.b_mute.toggled.connect(self.muteToggled)
         self.vol.valueChanged.connect(self.volumeChanged)
-        self.spin_fps.editingFinished.connect(lambda: self.fpsChanged.emit(self.spin_fps.value()))
+        self.spin_fps.editingFinished.connect(self._fps_edited)
+        self.spin_fps.presetChosen.connect(self._fps_chosen)
         self.b_full.clicked.connect(self.fullscreenRequested)
         self.b_panel.toggled.connect(self.panelToggled)
         self.b_browser.clicked.connect(self.browserRequested)
@@ -363,6 +408,21 @@ class ControlBar(QWidget):
         w = fm.horizontalAdvance(timefmt.sample(self.time_fmt, self.has_seq)) + 8
         for l in (self.lbl_cur, self.lbl_tot):
             l.setFixedWidth(w)
+
+    def _fps_edited(self):
+        self.fpsChanged.emit(self.spin_fps.value())
+
+    def _fps_chosen(self, v: float):
+        self.set_fps(v)
+        self.fpsChanged.emit(v)
+
+    def set_fps(self, v: float):
+        """신호 없이 칸의 값만 바꾼다(시퀀스가 열리거나 바뀔 때 표시를 맞춘다). 직접 입력 중이면 건드리지 않는다."""
+        if self.spin_fps.lineEdit().hasFocus() or seqfps.same(self.spin_fps.value(), v):
+            return
+        self.spin_fps.blockSignals(True)
+        self.spin_fps.setValue(v)
+        self.spin_fps.blockSignals(False)
 
     def cycle_loop(self):
         self.set_loop_mode((self.loop_mode + 1) % 3)

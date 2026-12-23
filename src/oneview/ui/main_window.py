@@ -28,11 +28,11 @@ from .i18n import tr
 from .board import Board
 from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal
 from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label
-from . import thumbs
+from . import seqfps, thumbs
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
 from .update_ui import UpdateController
-from .settings import as_bool, as_int, make_settings
+from .settings import as_bool, as_float, as_int, make_settings
 
 SLOT_MIME = "application/x-oneview-slot"
 ASPECT_IDS = {"source": "aspect_src", "16:9": "aspect_169", "4:3": "aspect_43", "1:1": "aspect_11",
@@ -56,6 +56,8 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.setStyleSheet(theme.QSS)
         self.cfg = make_settings()
+        self.seq_mem = seqfps.SeqFpsMemory(self.cfg)        # 시퀀스별 fps 기억
+        self.seq_fps_default = seqfps.DEFAULT_FPS           # 기억이 없는 시퀀스를 처음 열 때(설정 창에서 바꿈)
         self.prefs = folder_prefs(self.cfg)   # 폴더별 시퀀스 설정(묶지 않는 폴더·펼친 시퀀스) — 브라우저·패널과 같은 settings
         i18n.set_language(str(self.cfg.value("lang", "auto")))
         self.resize(1280, 800)
@@ -446,7 +448,8 @@ class MainWindow(QMainWindow):
         self.set_slot_frame(as_bool(q.value("label_frame"), True))
         self.set_osd(as_bool(q.value("osd_on"), True))
         self.set_loop_mode(as_int(q.value("loop_mode"), 0))
-        self.controls.spin_fps.setValue(float(q.value("seq_fps", 24) or 24))
+        self.seq_fps_default = seqfps.clamp(as_float(q.value("seq_fps_default"), seqfps.DEFAULT_FPS))
+        self.controls.set_fps(self.seq_fps_default)
         self.toggle_labels(as_bool(q.value("labels"), True))
         self._panel_w = max(160, as_int(q.value("panel_width"), 230))
         self.set_panel(as_bool(q.value("panel_on"), False))
@@ -526,7 +529,7 @@ class MainWindow(QMainWindow):
         q.setValue("label_frame", self.overlay.show_frames)
         q.setValue("osd_on", self.overlay.osd)
         q.setValue("loop_mode", self.controls.loop_mode)
-        q.setValue("seq_fps", self.controls.spin_fps.value())
+        q.setValue("seq_fps_default", self.seq_fps_default)
         q.setValue("labels", self.overlay.show_labels)
         q.setValue("panel_on", self.panel_want)
         q.setValue("panel_width", self._panel_w)
@@ -817,7 +820,11 @@ class MainWindow(QMainWindow):
         empty_before = [c.player(i) is None for i in range(MAX_SLOTS)]
         live = [i for i, p in enumerate(c.players()) if p is not None and p.source is not None]
         keep_t = s.time if live and min(live) not in slots else None  # 기준 슬롯이 남으면 같은 시각에 맞춘다
-        fps = self.controls.spin_fps.value()
+        new_seqs = [e.seq for e in entries if e.seq is not None]
+        kept = [c.player(i) for i in live if i not in slots and isinstance(c.player(i).source, Sequence)]
+        fps = seqfps.initial_fps(new_seqs, self.seq_mem, self.seq_fps_default, kept[0].fps if kept else None)  # 기억 -> 기본값, 비교 중이면 남은 칸과 같은 fps
+        if new_seqs:
+            self.controls.set_fps(fps)
         for slot, e in zip(slots, entries):
             c.load(slot, e.source, fps)
             s.offsets[slot] = 0
@@ -1119,6 +1126,9 @@ class MainWindow(QMainWindow):
         ct.set_mode(still, any(isinstance(p.source, Sequence) for p in ps))
         ct.set_playing(s.playing)
         ct.set_speed(s.speed)
+        rf = self._ref()
+        if rf is not None and isinstance(rf.source, Sequence):
+            ct.set_fps(rf.fps)   # 칸은 기준 슬롯 시퀀스의 fps 를 따라간다
         n = s.frame_count
         fr = min(s.frame, max(0, n - 1))
         fps = s.fps
@@ -1420,25 +1430,36 @@ class MainWindow(QMainWindow):
         return tr("hover.text", time=t, tc=tc, n=f)
 
     def set_seq_fps(self, v: float):
-        """시퀀스 슬롯을 새 fps 로 다시 불러오되 현재 프레임을 유지"""
-        v = max(1.0, min(120.0, float(v)))
-        seqs = [(i, p.source) for i, p in enumerate(self.canvas.players()) if p is not None and isinstance(p.source, Sequence)]
-        if not seqs:
+        """시퀀스 슬롯들의 fps 를 바꾼다. 같은 프레임을 유지하고 재생 중이면 멈추지 않는다(Player.reload_fps). 시퀀스별로 기억."""
+        v = seqfps.clamp(v)
+        seqs = [(i, p) for i, p in enumerate(self.canvas.players()) if p is not None and isinstance(p.source, Sequence)]
+        if not seqs or all(seqfps.same(p.fps, v) for _, p in seqs):
+            self.controls.set_fps(v)
             return
-        fr = self.sync.frame
-        was = self.sync.playing
-        for i, src in seqs:
-            self.canvas.load(i, src, v)
-        self.sync.pause()
-        ref_slot = min(i for i, p in enumerate(self.canvas.players()) if p is not None and p.source is not None)
-
-        def restore():
-            self.sync.seek_frame(fr)
-            if was:
-                self.sync.play()
-
-        self._later(ref_slot, restore)
+        s = self.sync
+        old = s.fps
+        ref = self._ref()
+        if ref is not None and isinstance(ref.source, Sequence) and old:   # 구간(A-B)은 초 단위라 같은 프레임을 가리키게 환산
+            s.set_ab(*(None if t is None else t * old / v for t in s.ab))
+        for _i, p in seqs:
+            p.reload_fps(v)
+            self.seq_mem.put(p.source, v)
+        s.fps_changed()
+        self.controls.set_fps(v)
         self.say(tr("say.seqfps", v=f"{v:g}"))
+
+    def seq_fps_step(self, d: int):
+        """fps 를 목록(12·15·23.976·…·60)에서 한 칸 위/아래로"""
+        p = self.canvas.player(self.canvas.active_slot)
+        if p is None or not isinstance(p.source, Sequence):
+            p = next((q for q in self.canvas.players() if q is not None and isinstance(q.source, Sequence)), None)
+        if p is None:
+            self.say(tr("say.not_seq"))
+            return
+        v = seqfps.step(p.fps, d)
+        if not seqfps.same(v, p.fps):
+            self.set_seq_fps(v)
+        self.overlay.show_osd("speed", f"{v:g} fps")
 
     # ---- 보기 ----
     def set_size_percent(self, pct: float):

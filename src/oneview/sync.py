@@ -351,6 +351,13 @@ class SyncController(QObject):
     def nudge_offset(self, slot: int, delta: int):
         self.set_offset(slot, self.offsets[slot] + delta)
 
+    def fps_changed(self):
+        """시퀀스 fps 를 바꿨다(Player.reload_fps 뒤): 역재생 시계를 지금 위치에서 다시 시작"""
+        self._rev_last.clear()
+        if self._dir < 0 and self._playing:
+            self._rev_start(self.time)
+        self.changed.emit()
+
     def set_loop(self, on: bool):
         self.loop = bool(on)
 

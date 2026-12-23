@@ -26,3 +26,10 @@ def as_int(v, default=0) -> int:
         return int(v)
     except (TypeError, ValueError):
         return default
+
+
+def as_float(v, default=0.0) -> float:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return default

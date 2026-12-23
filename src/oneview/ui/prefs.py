@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import actions as AC
+from . import seqfps
 from . import i18n
 from .i18n import tr
 
@@ -47,9 +48,9 @@ class SettingsDialog(QDialog):
 
         self.fps = QDoubleSpinBox()
         self.fps.setRange(1, 120)
-        self.fps.setDecimals(2)
+        self.fps.setDecimals(3)
         self.fps.setSuffix(" fps")
-        self.fps.setValue(win.controls.spin_fps.value())
+        self.fps.setValue(win.seq_fps_default)
         self.fps.setKeyboardTracking(False)
         self.fps.setToolTip(T(tr("set.fps"), tr("set.fps.d")))
 
@@ -98,9 +99,8 @@ class SettingsDialog(QDialog):
         self.b_close.clicked.connect(self.accept)
 
     def _fps(self):
-        c = self.win.controls
-        c.spin_fps.setValue(self.fps.value())
-        c.fpsChanged.emit(self.fps.value())
+        """처음 여는 시퀀스의 기본 fps(열려 있는 시퀀스는 건드리지 않는다)"""
+        self.win.seq_fps_default = seqfps.clamp(self.fps.value())
 
     def _lang(self, _i=None):
         self.win.set_language(self.lang.currentData())

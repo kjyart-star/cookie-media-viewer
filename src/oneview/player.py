@@ -137,8 +137,12 @@ class _Props:
     def __getitem__(self, name):
         return self._m[name]
 
-    def loadfile(self, f, *a, **k):
-        self._m.command_async("loadfile", str(f), "replace")
+    def loadfile(self, f, opts: str = "", *a, **k):
+        """opts: 이 파일에만 쓰는 옵션 "k=v,k=v"(예: mf-fps=12,start=3.5)"""
+        if opts:
+            self._m.command_async("loadfile", str(f), "replace", "-1", opts)
+        else:
+            self._m.command_async("loadfile", str(f), "replace")
 
     def command(self, *a, **k):
         if a and a[0] == "stop":
@@ -176,6 +180,9 @@ class Player:
         self.source: Path | Sequence | None = None
         self._seq_fps = DEFAULT_FPS
         self._seq_len = 0
+        self._reload_until = 0.0            # reload_fps 직후 이 시각까지는 time-pos 가 비어 있어도(새 파일 시작 알림) 열기 전 위치를 쓴다
+        self._reload_tp = 0.0
+        self._seq_list: Path | None = None  # 시퀀스 프레임 목록 파일(@목록)
         self._fallback_src: Path | None = None  # mpv 가 열다 실패하면 폴백 디코드할 원본
         self._native: tuple[int, int] | None = None  # GL 한계를 넘어 줄여서 읽는 중일 때 원본 해상도
         self._force = False
@@ -260,6 +267,7 @@ class Player:
             key = hashlib.md5(str(files[0]).encode()).hexdigest()[:12]
             lst = CACHE_DIR / f"seq-{key}.txt"
             lst.write_text("\n".join(str(f) for f in files) + "\n", encoding="utf-8")
+            self._seq_list = lst
             self.m["mf-fps"] = self._seq_fps
             self.m.loadfile(f"mf://@{lst}")
         else:
@@ -273,6 +281,29 @@ class Player:
                 self._fallback_src = target  # mpv 실패(end-file error) 시 폴백으로 재시도
             self.m.loadfile(str(target))
         self._pending = True
+
+    def reload_fps(self, fps: float) -> bool:
+        """열린 시퀀스의 fps 만 바꿔 같은 프레임에서 다시 연다. 재생 중이면 멈추지 않고 이어 간다(재생·일시정지 상태 그대로).
+        mf-fps 는 파일을 열 때만 읽혀서(실행 중 set 은 무시됨, 실측) loadfile 의 파일별 옵션으로 mf-fps·start 를 함께 준다
+        -> 목록 다시 쓰기·pause 토글·탐색이 없이 한 번의 loadfile. 표시용 속성은 새 값으로 미리 채워 두어 그 사이 프레임·시간이 튀지 않게 한다."""
+        if not isinstance(self.source, Sequence) or self._seq_list is None:
+            return False
+        fps = float(fps)
+        fr = max(0, min(self._seq_len - 1, self.frame))
+        keep = {k: self.m._c.get(k) for k in ("dwidth", "dheight", "video-params", "file-size", "track-list")}
+        self.m.reset_file()
+        self.m._c.update({k: v for k, v in keep.items() if v is not None})
+        start = max(0.0, fr - 0.25) / fps if fr else 0.0
+        self.m._c["time-pos"] = start
+        self.m._c["duration"] = self._seq_len / fps
+        self.m._c["container-fps"] = fps
+        self.m._tp.clear()
+        self._reload_until, self._reload_tp = time.monotonic() + 1.0, start
+        self._seq_fps = fps
+        self.m["mf-fps"] = fps
+        self.m.loadfile(f"mf://@{self._seq_list}", f"mf-fps={fps},start={start:.6f}")
+        self._pending = True
+        return True
 
     def _apply_opts(self, opts: dict):
         for k, v in opts.items():
@@ -463,6 +494,8 @@ class Player:
     @property
     def time_pos(self) -> float:
         t = self.m.time_pos
+        if t is None and time.monotonic() < self._reload_until:
+            return self._reload_tp
         return float(t) if t is not None else 0.0
 
     @property
