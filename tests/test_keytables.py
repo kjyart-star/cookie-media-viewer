@@ -12,6 +12,10 @@ COMMON = {"Space", "Up", "Down", "Left", "Right", "Esc", "Return", "Enter", "Tab
           "Backspace", "Delete"}
 
 
+# 영상·오디오에서는 ↑/↓ 가 음량(영상 키가 먼저), 이미지·시퀀스에서는 이전/다음 파일 — 의도된 겹침
+VIDEO_OVERRIDES = {"Up": {"vol_up", "file_prev"}, "Down": {"vol_down", "file_next"}}
+
+
 @pytest.mark.parametrize("os_name", ["win", "mac"])
 @pytest.mark.parametrize("preset", AC.PRESETS)
 def test_no_conflicts(os_name, preset):
@@ -25,7 +29,8 @@ def test_no_conflicts(os_name, preset):
         for k in keys:
             by_key.setdefault(k, []).append(a)
     bad = [(k, [a.id, y.id]) for k, lst in by_key.items()
-           for a, y in itertools.combinations(lst, 2) if AC.conflicts_ctx(a.ctx, y.ctx)]
+           for a, y in itertools.combinations(lst, 2) if AC.conflicts_ctx(a.ctx, y.ctx)
+           and not (preset == "potplayer" and k in VIDEO_OVERRIDES and {a.id, y.id} <= VIDEO_OVERRIDES[k])]
     assert not bad, bad
 
 
@@ -104,3 +109,41 @@ def test_browser_keys_do_not_shadow_other_keys(os_name, preset):
             if len(others) > 1:
                 seen[(os_name, k)] = others
     assert all(BROWSER_OVERRIDES.get(key) == ids for key, ids in seen.items()), seen
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_up_down_volume_on_video_files_on_image(os_name, monkeypatch):
+    """영상·오디오(활성 칸)에서 ↑/↓ = 음량, 이미지·시퀀스에서는 ↑/↓ = 이전/다음 파일, PageUp/PageDown 은 언제나 파일"""
+    monkeypatch.setattr(AC, "KEY_OS", os_name)
+    km = AC.KeyMap()
+    look = lambda key, sound, still=False: (km.lookup([key], still, sound=sound) or AC.Action("none", None)).id  # noqa: E731
+    assert look("Up", True) == "vol_up" and look("Down", True) == "vol_down"            # 영상
+    assert look("Up", False) == "file_prev" and look("Down", False) == "file_next"      # 시퀀스(움직이지만 소리 없음)
+    assert look("Up", False, still=True) == "file_prev" and look("Down", False, still=True) == "file_next"   # 이미지
+    assert look("PgUp", True) == "file_prev" and look("PgDown", True) == "file_next"    # 영상에서도 파일 이동 키가 남는다
+    assert look("Shift+Up", True) == "vol_up" and look("Shift+Down", True) == "vol_down"
+    assert look("Left", True) == "seek_b5"                                              # 영상 키가 다른 동작을 가리지 않는다
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_up_down_user_override_wins(os_name, monkeypatch):
+    """사용자가 ↑/↓ 를 다른 동작에 주면 영상에서도 그 설정이 먼저, 음량 키에서는 빠진다. 음량 키를 바꾸면 ↑/↓ 는 파일 이동."""
+    monkeypatch.setattr(AC, "KEY_OS", os_name)
+    km = AC.KeyMap()
+    km.take("mute", "Up")
+    assert "Up" not in km.keys("vol_up") and "Up" not in km.keys("file_prev")
+    assert km.lookup(["Up"], False, sound=True).id == "mute"
+    km2 = AC.KeyMap()
+    km2.set_keys("vol_up", ["Ctrl+Up"])
+    assert km2.lookup(["Up"], False, sound=True).id == "file_prev"
+    assert km2.lookup(["Ctrl+Up"], False, sound=True).id == "vol_up"
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_frame_preset_keeps_up_down_files(os_name, monkeypatch):
+    """프레임 검토 프리셋은 영상에서도 ↑/↓ = 이전/다음 파일(음량은 Shift+↑/↓)"""
+    monkeypatch.setattr(AC, "KEY_OS", os_name)
+    km = AC.KeyMap()
+    km.set_preset("frame")
+    assert km.lookup(["Up"], False, sound=True).id == "file_prev" and km.lookup(["Down"], False, sound=True).id == "file_next"
+    assert km.lookup(["Shift+Up"], False, sound=True).id == "vol_up"

@@ -1979,6 +1979,33 @@ def mkey(k, mod=Qt.NoModifier):
     pump(120)
 
 
+def vol_nav_check(tag):
+    """영상에서 ↑/↓ = 음량(파일 그대로), 이미지·시퀀스에서 ↑/↓ = 이전/다음 파일(음량 그대로) — 현재 키표 기준"""
+    win.show_viewer(); cv.set_layout("single")
+    win.open_paths([str(MEDIA / "a_1280x720.mp4")], 0); ready([0]); pump(400)
+    sync.pause(); sync.set_volume(50); ct.set_volume(50)
+    mkey(Qt.Key_Up)
+    check(f"{tag} 영상: ↑ 음량 올림(파일 그대로)", sync.volume == 55 and cv.player(0).title == "a_1280x720.mp4", f"{sync.volume} {cv.player(0).title}")
+    mkey(Qt.Key_Down); mkey(Qt.Key_Down)
+    check(f"{tag} 영상: ↓ 음량 내림(파일 그대로)", sync.volume == 45 and cv.player(0).title == "a_1280x720.mp4", f"{sync.volume} {cv.player(0).title}")
+    mkey(Qt.Key_PageDown)
+    check(f"{tag} 영상: PageDown 은 그대로 다음 파일", wait(lambda: cv.player(0).title != "a_1280x720.mp4", 6), cv.player(0).title)
+    v0 = sync.volume
+    win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0); ready([0]); pump(400)
+    t0 = cv.player(0).title
+    mkey(Qt.Key_Down)
+    check(f"{tag} 이미지: ↓ 다음 파일(음량 그대로)", wait(lambda: cv.player(0).title != t0, 6) and sync.volume == v0, f"{cv.player(0).title} {sync.volume}")
+    mkey(Qt.Key_Up)
+    check(f"{tag} 이미지: ↑ 이전 파일(음량 그대로)", wait(lambda: cv.player(0).title == t0, 6) and sync.volume == v0, f"{cv.player(0).title} {sync.volume}")
+    win.open_paths([str(MEDIA / "seq" / "seq_0005.png")], 0); ready([0]); pump(600)
+    steps = []; orig_step = win.step_entry
+    win.step_entry = lambda d: steps.append(d)   # 시퀀스 폴더는 항목이 하나라 파일이 안 바뀌므로 호출만 본다
+    mkey(Qt.Key_Down); mkey(Qt.Key_Up)
+    del win.step_entry
+    check(f"{tag} 시퀀스: ↓/↑ = 다음/이전 파일 호출(음량 그대로)", steps == [1, -1] and sync.volume == v0, f"{steps} {sync.volume}")
+    sync.set_volume(100); ct.set_volume(100)
+
+
 win.show_viewer(); cv.set_layout("single"); win.open_paths([str(MEDIA / "a_1280x720.mp4")]); ready([0]); pump(500)
 use_os("mac")
 check("맥 키표: 열기 ⌘O·스크린샷 ⇧⌘S·전체화면 Enter/⌃⌘F 표기", win.qact["open"].text().endswith("⌘O") and win.qact["screenshot"].text().endswith("⇧⌘S")
@@ -2003,6 +2030,7 @@ win.overlay.hide_osd(); mkey(Qt.Key_Space); pump(200)
 check("맥 Space 재생/정지(공통 키)", win.overlay.osd_event is not None and win.overlay.osd_event["kind"] in ("play", "pause"))
 win.overlay.hide_osd(); mkey(Qt.Key_Right)
 check("맥 → 5초 이동(공통 키)", win.overlay.osd_event["kind"] == "seek_f")
+vol_nav_check("맥")
 n_dlg = []
 KM2 = KeySettingsDialog(win, save=lambda: KM.save(win.cfg)); KM2.show(); pump(200)
 names_mac = {a.id for a in KM2.rows}
@@ -2013,6 +2041,7 @@ check("맥: 「전체 기본값으로」는 맥 기본으로", KM.keys("open") =
 KM2.close()
 use_os("win")
 check("윈도우 키표 복귀: 열기 F3/Ctrl+O, 전체화면 F11", KM.keys("open") == ["F3", "Ctrl+O"] and "F11" in KM.keys("fullscreen"))
+vol_nav_check("윈도우")
 win.vol_step(0)
 
 # ---- 시퀀스: 묶음·낱장·fps·프레임 키·핑퐁·모든 프레임·채널 키·상태줄 ----
