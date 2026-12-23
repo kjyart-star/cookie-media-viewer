@@ -35,3 +35,9 @@ def test_measured_fps_from_samples():
         assert p.measured_fps is None  # 표본 없음
     finally:
         p._mpv.terminate()
+
+
+def test_framedrop_value_and_defaults():
+    from oneview import player
+    assert player.framedrop_value(True) == "no" and player.framedrop_value(False) == "vo"
+    assert player.FRAME_ALL == {"seq": True, "video": False}     # 시퀀스 기본 = 모든 프레임, 영상 기본 = 실시간

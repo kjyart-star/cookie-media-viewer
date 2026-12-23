@@ -141,6 +141,7 @@ ACTIONS: list = [
     Sep("play/speed"),
     A("speed_reset", "play/speed", lambda w: w.set_speed(1.0), ctx=MOTION),
     A("speed_show", "play/speed", lambda w: w.show_speed(), ctx=MOTION),
+    A("frame_all", "play", lambda w: w.set_all_frames(not w.all_frames_now()), check="toggle"),
     A("seq_fps_up", "play/speed", lambda w: w.seq_fps_step(1), ctx=MOTION),
     A("seq_fps_down", "play/speed", lambda w: w.seq_fps_step(-1), ctx=MOTION),
     A("goto", "play", lambda w: w.goto_position()),

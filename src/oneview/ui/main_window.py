@@ -29,6 +29,7 @@ from .board import Board
 from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal
 from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label
 from . import seqfps, thumbs
+from .. import player as player_mod
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
 from .update_ui import UpdateController
@@ -291,6 +292,7 @@ class MainWindow(QMainWindow):
         self.fmt_acts = {k: q[f"fmt_{k}"] for k in timefmt.FORMATS}
         self.act_remaining, self.act_slot_frame, self.act_osd = q["remaining"], q["slot_frame"], q["osd"]
         self.act_autonext, self.act_plrepeat, self.act_deint = q["autonext"], q["playlist_repeat"], q["deinterlace"]
+        self.act_frame_all = q["frame_all"]
         self.act_panel_thumbs = q["panel_thumbs"]
         self.act_sidebar = q["sidebar_toggle"]
         self.pv_acts = {m: q[f"panel_view_{m}"] for m in ("list", "small", "large")}
@@ -318,6 +320,7 @@ class MainWindow(QMainWindow):
         self.act_autonext.setChecked(self.autonext)
         self.act_plrepeat.setChecked(self.controls.loop_mode == 2)
         self.act_deint.setChecked(self.deinterlace)
+        self.act_frame_all.setChecked(self.all_frames_now())
         self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
         self.act_sidebar.setChecked(self.browser.sidebar_on)
         self.pv_acts[self.panel.br.mode].setChecked(True)
@@ -448,6 +451,9 @@ class MainWindow(QMainWindow):
         self.set_remaining(as_bool(q.value("time_remaining")))
         self.set_slot_frame(as_bool(q.value("label_frame"), True))
         self.set_osd(as_bool(q.value("osd_on"), True))
+        player_mod.FRAME_ALL["seq"] = as_bool(q.value("frame_all_seq"), True)
+        player_mod.FRAME_ALL["video"] = as_bool(q.value("frame_all_video"), False)
+        self.act_frame_all.setChecked(self.all_frames_now())
         self.set_loop_mode(as_int(q.value("loop_mode"), 0))
         self.seq_fps_default = seqfps.clamp(as_float(q.value("seq_fps_default"), seqfps.DEFAULT_FPS))
         self.controls.set_fps(self.seq_fps_default)
@@ -530,6 +536,8 @@ class MainWindow(QMainWindow):
         q.setValue("label_frame", self.overlay.show_frames)
         q.setValue("osd_on", self.overlay.osd)
         q.setValue("loop_mode", self.controls.loop_mode)
+        q.setValue("frame_all_seq", player_mod.FRAME_ALL["seq"])
+        q.setValue("frame_all_video", player_mod.FRAME_ALL["video"])
         q.setValue("seq_fps_default", self.seq_fps_default)
         q.setValue("labels", self.overlay.show_labels)
         q.setValue("panel_on", self.panel_want)
@@ -1076,6 +1084,7 @@ class MainWindow(QMainWindow):
 
     def _active_changed(self, slot):
         self.sync.set_audio_slot(slot)
+        self.act_frame_all.setChecked(self.all_frames_now())
         self.aspect_acts[self.canvas.aspect_name()].setChecked(True)
         self.crop_acts[self.canvas.crop_name()].setChecked(True)
         self._update_title()
@@ -1089,6 +1098,7 @@ class MainWindow(QMainWindow):
         self._missing = []
         if ref is not None and isinstance(ref.source, Sequence):
             self._missing = [n - ref.source.first for n in ref.source.missing]
+        self.act_frame_all.setChecked(self.all_frames_now())
         self.panel.mark_current([p.source for p in self.canvas.players() if p is not None and p.source])
         self.sync.set_audio_slot(self.canvas.active_slot)
         if self.deinterlace:
@@ -1463,6 +1473,24 @@ class MainWindow(QMainWindow):
     def _hover_text(self, fr: int) -> str:
         t, tc, f = timefmt.hover(fr, self.sync.frame_count, self.sync.fps, self._first_number())
         return tr("hover.text", time=t, tc=tc, n=f)
+
+    def _frame_kind(self) -> str:
+        """선택 슬롯(없으면 기준 슬롯)이 시퀀스면 seq, 영상 등이면 video. 아무것도 없으면 seq"""
+        p = self.canvas.player(self.canvas.active_slot) or self._ref()
+        return p.kind if p is not None and p.source is not None else "seq"
+
+    def all_frames_now(self) -> bool:
+        return bool(player_mod.FRAME_ALL[self._frame_kind()])
+
+    def set_all_frames(self, on: bool):
+        """모든 프레임(느려도 안 건너뜀) <-> 실시간(느리면 건너뜀). 지금 보는 종류(영상/시퀀스)의 열린 슬롯에 바로 적용하고 기억한다."""
+        kind = self._frame_kind()
+        player_mod.FRAME_ALL[kind] = bool(on)
+        for p in self.canvas.players():
+            if p is not None and p.source is not None and p.kind == kind:
+                p.set_all_frames(bool(on))
+        self.act_frame_all.setChecked(bool(on))
+        self.say(tr("say.frame_all" if on else "say.frame_rt"))
 
     def set_seq_fps(self, v: float):
         """시퀀스 슬롯들의 fps 를 바꾼다. 같은 프레임을 유지하고 재생 중이면 멈추지 않는다(Player.reload_fps). 시퀀스별로 기억."""

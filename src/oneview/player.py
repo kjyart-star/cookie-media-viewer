@@ -26,6 +26,13 @@ CACHE_DIR = Path(tempfile.gettempdir()) / "cookiemediaviewer-cache"
 #  no 는 모든 프레임을 보여 주고 느리면 천천히 간다 -> 진행 속도는 Player.measured_fps 로 알 수 있다.
 SEQ_OPTS = {"framedrop": "no"}
 VIDEO_OPTS = {"framedrop": "vo"}
+# 「모든 프레임(느려져도 안 건너뜀) / 실시간(느리면 건너뜀)」 선택. 종류별 기본: 시퀀스 모든 프레임, 영상 실시간. 메인 창이 설정에서 읽어 바꾼다.
+FRAME_ALL = {"seq": True, "video": False}
+
+
+def framedrop_value(all_frames: bool) -> str:
+    """모든 프레임 = mpv framedrop=no, 실시간 = vo(늦으면 표시 프레임을 건너뜀)"""
+    return "no" if all_frames else "vo"
 
 
 # GUI 스레드가 mpv 코어를 기다리지 않게 하는 속성 창구.
@@ -254,7 +261,7 @@ class Player:
         """파일 경로(str/Path) 또는 Sequence. 불러온 뒤 정지 상태."""
         self.m.reset_file()
         self.m.pause = True
-        self._apply_opts(SEQ_OPTS if isinstance(source, Sequence) else VIDEO_OPTS)
+        self._apply_opts({"framedrop": framedrop_value(FRAME_ALL["seq" if isinstance(source, Sequence) else "video"])})
         if self._native is not None:
             self._native = None
             self.m.vf = ""
@@ -281,6 +288,14 @@ class Player:
                 self._fallback_src = target  # mpv 실패(end-file error) 시 폴백으로 재시도
             self.m.loadfile(str(target))
         self._pending = True
+
+    @property
+    def kind(self) -> str:
+        return "seq" if isinstance(self.source, Sequence) else "video"
+
+    def set_all_frames(self, on: bool):
+        """지금 열린 것에 바로: 모든 프레임(framedrop=no) / 실시간(vo)"""
+        self._apply_opts({"framedrop": framedrop_value(on)})
 
     def reload_fps(self, fps: float) -> bool:
         """열린 시퀀스의 fps 만 바꿔 같은 프레임에서 다시 연다. 재생 중이면 멈추지 않고 이어 간다(재생·일시정지 상태 그대로).
