@@ -283,7 +283,7 @@ class MainWindow(QMainWindow):
     def _bind_menu_refs(self):
         q = self.qact
         self.policy_acts = {k: q[f"policy_{k}"] for k in POLICIES}
-        self.loop_acts = [q[f"loop_{k}"] for k in ("none", "one", "all")]
+        self.loop_acts = [q[f"loop_{k}"] for k in ("none", "one", "all", "pingpong")]
         self.ch_acts = {k: q[f"ch_{k}"] for k in CHANNEL_NAMES}
         self.layout_acts = {k: q[f"layout_{k}"] for k in LAYOUTS}
         self.act_mute, self.act_labels, self.act_panel = q["mute"], q["labels"], q["panel_toggle"]
@@ -1379,12 +1379,13 @@ class MainWindow(QMainWindow):
         self.say(tr("say.ab_a" if which == "a" else "say.ab_b", tc=theme.fmt_tc(round(t * s.fps), s.fps)))
 
     def set_loop_mode(self, m: int):
-        """0 없음 / 1 한 개 / 2 전체(폴더 다음 파일로)"""
-        m = max(0, min(2, int(m)))
+        """0 없음 / 1 한 개 / 2 전체(폴더 다음 파일로) / 3 핑퐁(끝에서 거꾸로, 처음에서 다시 앞으로)"""
+        m = max(0, min(3, int(m)))
         self.controls.set_loop_mode(m)
         self.loop_acts[m].setChecked(True)
         self.act_plrepeat.setChecked(m == 2)
         self.sync.set_loop(m == 1)
+        self.sync.set_pingpong(m == 3)
 
     def _on_ended(self):
         if self.controls.loop_mode == 2:

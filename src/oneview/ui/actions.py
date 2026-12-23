@@ -147,6 +147,7 @@ ACTIONS: list = [
     A("loop_none", "play/loop", lambda w: w.set_loop_mode(0), check="loop"),
     A("loop_one", "play/loop", lambda w: w.set_loop_mode(1), check="loop"),
     A("loop_all", "play/loop", lambda w: w.set_loop_mode(2), check="loop"),
+    A("loop_pingpong", "play/loop", lambda w: w.set_loop_mode(3), check="loop"),
     Sep("play"),
     A("ab_a", "play", lambda w: w.mark_ab("a"), ctx=MOTION),
     A("ab_b", "play", lambda w: w.mark_ab("b"), ctx=MOTION),

@@ -301,8 +301,10 @@ STR: dict[str, tuple[str, str]] = {
     # ---- 풍선·도움말 전용 ----
     "act.speed_set": ("배속", "Speed"),
     "act.speed_set.d": ("재생 속도를 0.1~8배 중에서 고릅니다.", "Pick a playback speed from 0.1x to 8x."),
+    "act.loop_pingpong": ("핑퐁 반복", "Ping-Pong Repeat"),
+    "act.loop_pingpong.d": ("끝에 닿으면 거꾸로, 처음에 닿으면 다시 앞으로 계속 재생합니다(A-B 구간이 있으면 그 안에서). 영상·시퀀스 모두.", "At the end play backwards, at the start play forwards again, forever (inside the A-B range if set). Works for video and sequences."),
     "act.loop_cycle": ("반복", "Repeat"),
-    "act.loop_cycle.d": ("눌러서 없음 → 한 개 → 전체 반복으로 바꿉니다.", "Click to cycle No Repeat, Repeat One and Repeat All."),
+    "act.loop_cycle.d": ("눌러서 없음 → 한 개 → 전체 → 핑퐁 반복으로 바꿉니다.", "Click to cycle No Repeat, Repeat One, Repeat All and Ping-Pong."),
     "act.volume": ("음량", "Volume"),
     "act.volume.d": ("소리 크기를 0~100%로 정합니다.", "Set the sound level from 0 to 100%."),
     "act.seq_fps_up": ("시퀀스 fps 올리기", "Sequence fps Up"),

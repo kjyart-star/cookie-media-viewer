@@ -47,6 +47,14 @@ def _loop(p, mark=None):
         p.drawText(QRectF(6, 5.5, 6, 7), Qt.AlignCenter, mark)
 
 
+def _pingpong(p):
+    """앞뒤 반복: 양쪽에 화살촉이 있는 가로 화살표"""
+    p.drawLine(QPointF(5.5, 9), QPointF(12.5, 9))
+    p.setBrush(p.pen().color())
+    p.drawPolygon(_poly((1.5, 9), (6, 5.5), (6, 12.5)))
+    p.drawPolygon(_poly((16.5, 9), (12, 5.5), (12, 12.5)))
+
+
 def _speaker(p):
     p.drawPolygon(_poly((2.5, 7), (5.5, 7), (9.5, 3.5), (9.5, 14.5), (5.5, 11), (2.5, 11)))
 
@@ -196,7 +204,7 @@ def _l_overlay(p):
 _DRAW = {
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
-    "loop_all": lambda p: _loop(p, "A"), "volume": _volume, "mute": _mute,
+    "loop_all": lambda p: _loop(p, "A"), "loop_pingpong": _pingpong, "volume": _volume, "mute": _mute,
     "vm_list": _vm_list, "vm_small": _vm_small, "vm_large": _vm_large, "star": _star, "folder": _folder, "drive": _drive, "cloud": _cloud,
     "fullscreen": _fullscreen, "panel": _panel, "browser": _browser, "swap": _swap, "link": _link, "color": _color,
     "single": _l_single, "side": _l_side, "stack": _l_stack, "quad": _l_quad, "wipe": _l_wipe,

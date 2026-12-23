@@ -9,6 +9,16 @@ TICK_MS = 100
 REV_MS = 16  # 역재생 시 시퀀스를 직접 탐색하는 주기
 
 
+def pingpong_turn(t: float, direction: int, lo: float, hi: float, eps: float = 0.0) -> int:
+    """핑퐁(앞뒤 반복) 방향 결정: 정방향(+1)에서 hi(끝 또는 구간 B)에 닿으면 -1, 역방향(-1)에서 lo(처음 또는 구간 A)에 닿으면 +1,
+    아니면 지금 방향 그대로. eps 는 한 프레임의 절반 같은 허용 오차."""
+    if direction > 0 and t >= hi - eps:
+        return -1
+    if direction < 0 and t <= lo + eps:
+        return 1
+    return 1 if direction >= 0 else -1
+
+
 class SyncController(QObject):
     changed = Signal()  # 재생 상태·위치 갱신(tick 마다)
     ended = Signal()    # 반복 없이 끝까지 재생되어 멈춘 순간
@@ -18,6 +28,7 @@ class SyncController(QObject):
         self.canvas = canvas
         self.offsets = [0, 0, 0, 0]
         self.loop = False
+        self.pingpong = False   # 끝에 닿으면 방향을 뒤집어 처음까지, 처음에 닿으면 다시 정방향(A-B 구간이면 그 안에서)
         self.ab: tuple[float | None, float | None] = (None, None)
         self._playing = False
         self._linked = True
@@ -245,6 +256,9 @@ class SyncController(QObject):
         a, b = self.ab
         lo = a if (a is not None and b is not None and b > a) else 0.0
         if t <= lo + 0.5 / self.fps:
+            if self.pingpong:
+                self._pp_flip(1, lo)
+                return
             if a is not None and b is not None and b > a:
                 t = b
             elif self.loop:
@@ -262,6 +276,23 @@ class SyncController(QObject):
                     if self._rev_last.get(i) != n:
                         self._rev_last[i] = n
                         p.seek(n / p.fps)
+
+    def _pp_flip(self, direction: int, t: float):
+        """핑퐁: 끝(또는 B)에서 역방향으로, 처음(또는 A)에서 정방향으로 뒤집어 계속 재생한다.
+        시퀀스 역방향은 _rev_step 이 직접 탐색, 영상은 mpv play-direction(끝에서 뒤집을 땐 마지막 프레임으로 먼저 이동)."""
+        self._playing = True
+        if direction < 0:
+            self._set_direction(-1)
+            self._align(t)
+            for _, p in self._ctl():
+                p.pause() if isinstance(p.source, Sequence) else p.play()
+            self._rev_start(t)
+        else:
+            self._set_direction(1)
+            self._align(t)
+            for _, p in self._ctl():
+                p.play()
+        self.changed.emit()
 
     def _stop_at(self, t: float):
         self.pause()
@@ -361,6 +392,9 @@ class SyncController(QObject):
     def set_loop(self, on: bool):
         self.loop = bool(on)
 
+    def set_pingpong(self, on: bool):
+        self.pingpong = bool(on)
+
     def set_ab(self, a: float | None, b: float | None):
         self.ab = (a, b)
 
@@ -402,7 +436,9 @@ class SyncController(QObject):
             pass  # 역재생은 _rev_step 이 처리
         elif ps and self._playing:
             if all(p.eof for _, p in ps):
-                if self.loop:
+                if self.pingpong:
+                    self._pp_flip(-1, max(0.0, self.duration - 1.0 / self.fps))
+                elif self.loop:
                     self.seek_time(self.ab[0] or 0.0)
                     for _, p in ps:
                         p.play()
@@ -413,7 +449,10 @@ class SyncController(QObject):
                 t = self.time
                 a, b = self.ab
                 if a is not None and b is not None and b > a and t >= b:
-                    self.seek_time(a)
+                    if self.pingpong:
+                        self._pp_flip(-1, b)
+                    else:
+                        self.seek_time(a)
                 else:
                     (i0, _), rest = ps[0], ps[1:]
                     for i, p in rest:

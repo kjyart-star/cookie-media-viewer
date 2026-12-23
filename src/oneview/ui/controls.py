@@ -16,7 +16,7 @@ from .icons import icon
 from .timeline import ClickLabel, Timeline
 
 SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4, 8]
-LOOP_MODES = ["loop_none", "loop_one", "loop_all"]
+LOOP_MODES = ["loop_none", "loop_one", "loop_all", "loop_pingpong"]
 
 
 class MiniSlider(QSlider):
@@ -445,7 +445,7 @@ class ControlBar(QWidget):
         self.spin_fps.blockSignals(False)
 
     def cycle_loop(self):
-        self.set_loop_mode((self.loop_mode + 1) % 3)
+        self.set_loop_mode((self.loop_mode + 1) % len(LOOP_MODES))
         self.loopModeChanged.emit(self.loop_mode)
 
     def set_loop_mode(self, m: int):
