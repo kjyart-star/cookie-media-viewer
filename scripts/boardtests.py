@@ -11,6 +11,9 @@ import time
 import unicodedata
 from pathlib import Path
 
+# 점검은 윈도우 키표(Alt+1·Alt+B 등) 기준으로 고정한다 — 단독 실행해도 맥 표로 바뀌지 않게(uicheck.py 와 같은 기본값)
+os.environ.setdefault("CMV_KEYOS", "win")
+
 
 def run(ctx: dict):
     from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QUrl, Qt
@@ -20,6 +23,7 @@ def run(ctx: dict):
 
     from oneview.ui import actions as AC
     from oneview.ui import board as BD
+    from oneview.ui import board_popup as BD_POPUP
     from oneview.ui.i18n import tr
 
     win, check, pump, wait, OUT, MEDIA = ctx["win"], ctx["check"], ctx["pump"], ctx["wait"], ctx["OUT"], ctx["MEDIA"]
@@ -369,26 +373,30 @@ def run(ctx: dict):
 
     # ================= 붙여 넣기 =================
     n = len(b.items())
+    # 시스템 클립보드는 건드리지 않는다: Ctrl+V 의 키 경로는 b.paste 를 직접 주입한 내용으로 바꿔 시험한다
     pasted = make(tmp / "clip.png", 420, 300, 330, "CLIP", "PNG")
-    mi = QMimeData()
-    mi.setImageData(QImage(str(pasted)))
-    b._paste_mime = mi  # 시스템 클립보드를 거치지 않는다
-    pump(100)
+    pimg = QImage(str(pasted))
+    real_paste = b.paste
+    md = QMimeData()
+    md.setImageData(pimg)
+    b.paste = lambda: b.paste_mime(md, pimg)
     key(Qt.Key_V, Qt.ControlModifier)
     check("보드: Ctrl+V 이미지 데이터 붙여 넣기", len(b.items()) == n + 1 and b.selected() and b.selected()[0].src.mem is not None)
     mem_item = b.selected()[0]
     md = QMimeData()
     md.setUrls([QUrl.fromLocalFile(str(files[0]))])
-    b._paste_mime = md
-    pump(100)
+    b.paste = lambda: b.paste_mime(md)
     key(Qt.Key_V, Qt.ControlModifier)
     check("보드: Ctrl+V 파일 경로(파일 복사) 붙여 넣기", len(b.items()) == n + 2 and b.selected()[0].src.path == files[0])
-    mt = QMimeData()
-    mt.setText(str(files[2]))
-    b._paste_mime = mt
-    pump(100)
+    md = QMimeData()
+    md.setText(str(files[2]))
+    b.paste = lambda: b.paste_mime(md)
     b.paste()
     check("보드: 경로 글자 붙여 넣기", len(b.items()) == n + 3 and b.selected()[0].src.path == files[2])
+    md = QMimeData()
+    md.setText("file://" + QUrl.fromLocalFile(str(files[3])).path())
+    check("보드: file:// 글자 붙여 넣기", b.paste_mime(md) and b.selected()[0].src.path == files[3])
+    b.paste = real_paste
     check("보드: 붙여 넣은 그림도 표시됨", loaded())
 
     # ================= 영상·EXR·큰 JPEG: 대표 프레임 스틸 =================
@@ -444,10 +452,9 @@ def run(ctx: dict):
     # ================= 저장 → 새로 열기(한글 경로) =================
     drop(files)
     check("보드(저장): 5장 준비", len(b.items()) == 5 and loaded())
-    mi = QMimeData()
-    mi.setImageData(QImage(str(pasted)))
-    b._paste_mime = mi  # 시스템 클립보드를 거치지 않는다
-    b.paste()
+    md = QMimeData()
+    md.setImageData(pimg)
+    b.paste_mime(md, pimg)
     loaded()
     b.arrange_pack()
     its = b.items()
@@ -558,13 +565,9 @@ def run(ctx: dict):
     target = b.items()[1]
     b.clear_selection()
     target.setSelected(True)
-    QTest.mouseDClick(vp, Qt.LeftButton, Qt.NoModifier, at(target))
+    b.open_selected()          # 뷰어로 열기(우클릭 메뉴·Ctrl+Enter 와 같은 동작)
     pump(200)
-    if win.mode != "viewer":
-        b.view.mouseDoubleClickEvent(__import__("PySide6.QtGui", fromlist=["QMouseEvent"]).QMouseEvent(
-            QEvent.MouseButtonDblClick, QPointF(at(target)), QPointF(vp.mapToGlobal(at(target))), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
-        pump(200)
-    check("보드: 더블클릭 → 뷰어로 열림", win.mode == "viewer" and wait(lambda: win.canvas.player(0) and win.canvas.player(0).has_media)
+    check("보드: 「뷰어로 열기」 → 뷰어로 열림", win.mode == "viewer" and wait(lambda: win.canvas.player(0) and win.canvas.player(0).has_media)
           and Path(str(win.canvas.player(0).source)) == target.src.path, str(win.canvas.player(0).source if win.canvas.player(0) else None))
     key_target = win.canvas
     QTest.keyClick(key_target, Qt.Key_Escape)
@@ -585,7 +588,7 @@ def run(ctx: dict):
     check("보드: 1장 선택 → 비교로 보내기는 안내만", win.mode == "board")
     for itx in b.items()[:2]:
         itx.setSelected(True)
-    QTest.mouseClick(b.b_compare, Qt.LeftButton)
+    b.send_compare()
     pump(300)
     check("보드: 2장 선택 → 비교로 보내기(좌우)", win.mode == "viewer" and win.canvas.layout == "side"
           and wait(lambda: all(win.canvas.player(i) and win.canvas.player(i).has_media for i in (0, 1))))
@@ -630,34 +633,34 @@ def run(ctx: dict):
         sn = b.selected()[0]
         check("보드: 스냅샷은 메모리 이미지(저장 시 에셋)", sn.nat[0] > 100 and sn.nat[1] > 50 and loaded(), str(sn.nat))
 
-    # ================= 창: 배경색·투명도·항상 위 =================
+    # ================= 창: 배경색·항상 위 =================
+    def menu_act(item, text):
+        m = b.build_menu(item)
+        found = []
+
+        def walk(mm):
+            for a_ in mm.actions():
+                if a_.menu() is not None:
+                    walk(a_.menu())
+                elif a_.text() == text:
+                    found.append(a_)
+        walk(m)
+        return found[0] if found else None
+
     for name, col in BD.BG_COLORS.items():
-        b.combo_bg.setCurrentIndex(BD.BG_ORDER.index(name))
-        b.combo_bg.activated.emit(BD.BG_ORDER.index(name))
+        a_ = menu_act(None, AC.BY_ID[f"board_bg_{name}"].name)
+        a_.trigger()
         pump(50)
-        check(f"보드: 배경 {name}", b.bg == name and b.view.backgroundBrush().color().name() == QColor(col).name()
+        check(f"보드: 우클릭 메뉴 배경 {name}", b.bg == name and b.view.backgroundBrush().color().name() == QColor(col).name()
               and win.bg_acts[name].isChecked(), b.view.backgroundBrush().color().name())
     b.set_bg("dark")
     check("보드: 기본 배경은 어두운 회색", b.view.backgroundBrush().color().name() == QColor(BD.BG_COLORS["dark"]).name())
-    b.slider_op.setValue(40)
-    pump(60)
-    check("보드: 투명도 슬라이더 40% → 창 투명도", abs(win.windowOpacity() - 0.4) < 0.02 and b.lbl_op_val.text() == "40%", str(win.windowOpacity()))
-    b.slider_op.setValue(5)
-    check("보드: 투명도 최저 20%", b.slider_op.value() == 20 and abs(win.windowOpacity() - 0.2) < 0.02)
-    win.show_viewer()
-    pump(100)
-    check("보드: 보드를 떠나면 창은 불투명으로(설정 값은 기억)", win.windowOpacity() > 0.99 and b.slider_op.value() == 20)
-    win.show_board()
-    pump(100)
-    check("보드: 돌아오면 투명도 다시 적용", abs(win.windowOpacity() - 0.2) < 0.02)
-    win.qact["board_op_80"].trigger()
-    check("보드: 메뉴 투명도 80%", abs(win.windowOpacity() - 0.8) < 0.02 and b.slider_op.value() == 80)
-    win.set_board_opacity(100)
     top0 = win.always_on_top
-    QTest.mouseClick(b.b_top, Qt.LeftButton)
+    menu_act(None, AC.BY_ID["ontop"].name).trigger()
     pump(100)
-    check("보드: 「항상 위」 단추가 기존 동작 재사용", win.always_on_top != top0 and win.act_top.isChecked() == win.always_on_top)
-    QTest.mouseClick(b.b_top, Qt.LeftButton)
+    check("보드: 우클릭 메뉴 「항상 위」가 기존 동작 재사용", win.always_on_top != top0 and win.act_top.isChecked() == win.always_on_top
+          and menu_act(None, AC.BY_ID["ontop"].name).isChecked() == win.always_on_top)
+    menu_act(None, AC.BY_ID["ontop"].name).trigger()
     pump(100)
     check("보드: 「항상 위」 해제", win.always_on_top == top0)
 
@@ -680,7 +683,7 @@ def run(ctx: dict):
     win.sync.pause()
     key(Qt.Key_Space)
     check("보드: 보드 화면에서 Space 가 재생을 시작하지 않음", not win.sync.playing and win.mode == "board")
-    check("보드: 풍선에 이름·설명·키", "(" in plain(b.b_pack.toolTip()) and len(plain(b.b_pack.toolTip())) > 20, plain(b.b_pack.toolTip()))
+    check("보드: 풍선에 이름·설명·키", "(" in plain(b.b_fit.toolTip()) and len(plain(b.b_fit.toolTip())) > 20, plain(b.b_fit.toolTip()))
     m = win.menus["board"]
     check("보드: 메뉴 항목마다 풍선", all(len(plain(a.toolTip())) > 3 for a in m.actions() if not a.isSeparator()))
     win.menu_board_recent.aboutToShow.emit()
@@ -716,8 +719,7 @@ def run(ctx: dict):
                 bad = hangul_report()
                 check("보드(en): 화면 문구에 한글 0개", not bad, "; ".join(bad[:5]))
             # 잘림·겹침: 조작 줄 위젯이 폭 안에서 서로 겹치지 않음
-            bt = [x for x in (b.b_add, b.b_pack, b.b_grid, b.b_same_h, b.b_same_w, b.b_fit, b.b_fit_sel, b.b_actual,
-                              b.b_open, b.b_compare) if x.isVisible()]
+            bt = [x for x in (b.b_open_board, b.b_save, b.b_fit, b.b_fit_sel, b.b_arrange) if x.isVisible()]
             rects = [x.geometry() for x in bt]
             ov = [(bt[i].text(), bt[j].text()) for i in range(len(bt)) for j in range(i + 1, len(bt)) if rects[i].intersects(rects[j])]
             clipped = [x.text() for x in bt if x.sizeHint().width() > x.width() + 1]
@@ -747,11 +749,245 @@ def run(ctx: dict):
         win.resize(old_size)
         pump(200)
 
+    # ================= 더블클릭 → 크게 보기 팝업 =================
+    win.show_board()
+    pump(100)
+    b.new_board()
+    drop(files + [MEDIA / "a_1280x720.mp4"])
+    loaded(60)
+    b.arrange_pack()
+    b.clear_selection()
+    win.resize(1280, 780)
+    pump(200)
+    b.fit_all()
+    pump(300)
+    order = b._ordered(b.items())
+    tgt = order[1]
+    QTest.mouseDClick(vp, Qt.LeftButton, Qt.NoModifier, at(tgt))
+    pump(300)
+    pp = b.popup
+    check("팝업: 더블클릭하면 보드 위에 팝업(화면은 보드 그대로)", pp is not None and pp.isVisible() and win.mode == "board"
+          and pp.item is tgt and b.selected() == [tgt] and pp.geometry() == b.rect(), str(win.mode))
+    ir = pp.image_rect()
+    check("팝업: 그림이 화면에 맞춰 안쪽에 들어옴", pp.rect().contains(ir.toRect()) and ir.width() > pp.width() * 0.3
+          and abs(ir.width() / ir.height() - tgt.nat[0] / tgt.nat[1]) < 0.01, str(ir))
+    check("팝업: 원본 해상도 단계를 읽음(작은 그림은 원본 크기 그대로)", wait(lambda: b.cache.best(tgt.src.key, 4096)[0] is not None
+          and max(b.cache.best(tgt.src.key, 4096)[0].width(), b.cache.best(tgt.src.key, 4096)[0].height()) >= max(tgt.nat) * 0.9, 20), str(tgt.nat))
+    shot("68_board_popup")
+    shot_path = OUT / "board_popup.png"
+    win.grab().save(str(shot_path))
+    z0 = pp.zrel
+    anchor = QPointF(pp.width() * 0.6, pp.height() * 0.4)
+    r0 = pp.image_rect()
+    u0 = (anchor.x() - r0.left()) / r0.width()
+    pp.wheelEvent(QWheelEvent(anchor, pp.mapToGlobal(anchor), QPoint(0, 0), QPoint(0, 300), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+    r1 = pp.image_rect()
+    u1 = (anchor.x() - r1.left()) / r1.width()
+    check("팝업: 휠 확대(커서 아래 점 고정)", pp.zrel > z0 * 1.3 and abs(u0 - u1) < 0.002, f"{z0}->{pp.zrel} {u0} {u1}")
+    c0 = pp.image_rect().center()
+    QTest.mousePress(pp, Qt.LeftButton, Qt.NoModifier, QPoint(300, 300))
+    QTest.mouseMove(pp, QPoint(340, 330))
+    QTest.mouseMove(pp, QPoint(360, 345))
+    QTest.mouseRelease(pp, Qt.LeftButton, Qt.NoModifier, QPoint(360, 345))
+    c1 = pp.image_rect().center()
+    check("팝업: 끌어서 이동", abs((c1.x() - c0.x()) - 60) < 1 and abs((c1.y() - c0.y()) - 45) < 1 and b.popup is pp, f"{c0} {c1}")
+    pp.wheelEvent(QWheelEvent(anchor, pp.mapToGlobal(anchor), QPoint(0, 0), QPoint(0, -2000), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+    check("팝업: 휠 축소에 하한이 있음", pp.zrel >= BD_POPUP.ZREL_MIN - 1e-9, str(pp.zrel))
+    names = [i.name for i in pp.order]
+    cur = pp.order.index(pp.item)
+    QTest.keyClick(pp, Qt.Key_Right)
+    check("팝업: → 다음 항목(확대·이동은 처음으로, 보드 선택도 따라감)", pp.item is pp.order[(cur + 1) % len(pp.order)] and pp.zrel == 1.0
+          and b.selected() == [pp.item], str(names))
+    QTest.keyClick(pp, Qt.Key_Left)
+    QTest.keyClick(pp, Qt.Key_Left)
+    check("팝업: ← 이전 항목(맨 앞에서 맨 뒤로 돌아감)", pp.item is pp.order[(cur - 1) % len(pp.order)])
+    vid = [i for i in b.items() if i.kind == "video"][0]
+    pp.show_item(vid)
+    pump(100)
+    check("팝업: 영상 항목은 스틸 + 「뷰어로 열기」 단추", pp.b_viewer.isVisible() and not pp.b_viewer.isHidden(), str(pp.b_viewer.isVisible()))
+    QTest.mouseClick(pp.b_viewer, Qt.LeftButton)
+    pump(300)
+    check("팝업: 「뷰어로 열기」 단추 → 팝업 닫고 뷰어로", b.popup is None and win.mode == "viewer"
+          and wait(lambda: win.canvas.player(0) and win.canvas.player(0).has_media))
+    QTest.keyClick(win.canvas, Qt.Key_Escape)
+    pump(200)
+    check("팝업: 뷰어에서 Esc → 보드로 복귀", win.mode == "board")
+    b.open_popup(tgt)
+    pp = b.popup
+    QTest.keyClick(pp, Qt.Key_Escape)
+    pump(100)
+    check("팝업: Esc 로 닫힘(보드·선택 그대로)", b.popup is None and win.mode == "board" and b.selected() == [tgt])
+    b.open_popup(tgt)
+    pp = b.popup
+    QTest.mouseClick(pp, Qt.LeftButton, Qt.NoModifier, QPoint(8, 8))
+    pump(100)
+    check("팝업: 그림 바깥 클릭으로 닫힘", b.popup is None)
+    b.open_popup(tgt)
+    pp = b.popup
+    QTest.mouseClick(pp, Qt.LeftButton, Qt.NoModifier, pp.image_rect().center().toPoint())
+    pump(60)
+    check("팝업: 그림 안쪽 한 번 클릭은 닫지 않음", b.popup is pp)
+    QTest.mouseDClick(pp, Qt.LeftButton, Qt.NoModifier, pp.image_rect().center().toPoint())
+    pump(100)
+    check("팝업: 다시 더블클릭으로 닫힘", b.popup is None)
+    b.clear_selection()
+    tgt.setSelected(True)
+    key(Qt.Key_Return)
+    pump(100)
+    check("팝업: Enter 로도 열림(선택 항목)", b.popup is not None and b.popup.item is tgt)
+    QTest.keyClick(b.popup, Qt.Key_Escape)
+    pump(60)
+    mact = menu_act(tgt, AC.BY_ID["board_open_viewer"].name)
+    check("팝업: 「뷰어로 열기」는 우클릭 메뉴에 남아 있음", mact is not None and mact.isEnabled())
+    mact.trigger()
+    pump(300)
+    check("팝업: 우클릭 메뉴 「뷰어로 열기」 → 뷰어", win.mode == "viewer" and b.popup is None)
+    win.show_board()
+    pump(150)
+
+    # ================= 보드 위 조작 요소 정리·투명도 삭제 =================
+    from PySide6.QtWidgets import QSlider as _QS
+    check("정리: 캔버스(뷰포트) 위에 떠 있는 위젯 0", not [w_ for w_ in vp.findChildren(QWidget) if w_.isVisible()], str(vp.findChildren(QWidget)))
+    check("정리: 보드 위젯에 슬라이더·콤보 없음", not b.findChildren(_QS) and not b.findChildren(QComboBox))
+    tb = [w_ for w_ in b.findChildren(QAbstractButton) if w_.isVisible()]
+    check("정리: 위쪽 한 줄 단추 5개 이하(열기·저장·전체 맞춤·선택 맞춤·정렬)", 0 < len(tb) <= 5 and len({w_.y() for w_ in tb}) == 1, str(len(tb)))
+    check("정리: 창 투명도 동작·메뉴·함수·문구 없음", not [k for k in AC.BY_ID if "opac" in k or k.startswith("board_op_")]
+          and not hasattr(win, "set_board_opacity") and not hasattr(b, "slider_op") and abs(win.windowOpacity() - 1.0) < 0.01)
+
+    # ================= 레퍼런스 기능 점검(PureRef 기본) =================
+    b.new_board()
+    pump(100)
+    # -- 끌어다 놓기: 실제 드래그 이벤트 경로(들어옴→이동→놓기), 파일·폴더 섞어서
+    sub = D / "안쪽 폴더"
+    sub.mkdir(exist_ok=True)
+    make(sub / "폴더 속 그림 1.png", 400, 300, 5, "F1")
+    make(sub / "폴더 속 그림 2.png", 300, 400, 95, "F2")
+    (sub / "메모.txt").write_text("텍스트", encoding="utf-8")
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent
+    md = QMimeData()
+    md.setUrls([QUrl.fromLocalFile(str(files[0])), QUrl.fromLocalFile(str(sub)), QUrl.fromLocalFile(str(sub / "메모.txt"))])
+    dpos = QPoint(400, 260)
+    de = QDragEnterEvent(dpos, Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(vp, de)
+    dm = QDragMoveEvent(dpos, Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(vp, dm)
+    de2 = QDropEvent(QPointF(dpos), Qt.CopyAction, md, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(vp, de2)
+    pump(200)
+    check("참조: Finder 끌어다 놓기(들어옴 허용·놓기, 파일+폴더 → 3장, 이미지 아닌 건 건너뜀)",
+          de.isAccepted() and de2.isAccepted() and len(b.items()) == 3 and loaded(), f"{de.isAccepted()} {len(b.items())}")
+    md2 = QMimeData()
+    md2.setText("그냥 글자")
+    de3 = QDragEnterEvent(dpos, Qt.CopyAction, md2, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(vp, de3)
+    check("참조: 이미지·파일이 아닌 끌기는 받지 않음", not de3.isAccepted())
+    md3 = QMimeData()
+    md3.setImageData(QImage(str(files[4])))
+    n3 = len(b.items())
+    QApplication.sendEvent(vp, QDragEnterEvent(dpos, Qt.CopyAction, md3, Qt.LeftButton, Qt.NoModifier))
+    QApplication.sendEvent(vp, QDropEvent(QPointF(dpos), Qt.CopyAction, md3, Qt.LeftButton, Qt.NoModifier))
+    check("참조: 이미지 데이터를 끌어다 놓기(브라우저 사진 등)", len(b.items()) == n3 + 1 and b.items()[-1].src.mem is not None)
+    # -- 빈 곳 클릭·Esc 로 선택 해제
+    b.fit_all()
+    pump(200)
+    b.select_all()
+    check("참조: 전체 선택", len(b.selected()) == len(b.items()))
+    empty = QPoint(5, vp.height() - 5)
+    QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, empty)
+    pump(60)
+    check("참조: 빈 곳 클릭으로 선택 해제", not b.selected())
+    b.select_all()
+    key(Qt.Key_Escape)
+    check("참조: Esc 로 선택 해제", not b.selected() and win.mode == "board")
+    # -- 메모(글 항목)
+    nm = len(b.items())
+    mm = b.add_memo("첫째 줄\n둘째 줄 메모")
+    pump(100)
+    check("참조: 메모 추가(글 항목, 실행 취소 한 단계, 선택됨)", mm is not None and mm.kind == "memo" and len(b.items()) == nm + 1
+          and b.selected() == [mm] and b.loading() == 0)
+    b.set_memo_text(mm, "고친 글")
+    check("참조: 메모 고치기", mm.text == "고친 글")
+    key(Qt.Key_Z, Qt.ControlModifier)
+    check("참조: 메모 고치기 실행 취소", mm.text == "첫째 줄\n둘째 줄 메모")
+    key(Qt.Key_Z, Qt.ControlModifier | Qt.ShiftModifier)
+    check("참조: 메모 고치기 다시 실행", mm.text == "고친 글")
+    b.clear_selection()
+    mm.setSelected(True)
+    key(Qt.Key_D, Qt.ControlModifier)
+    dm_ = b.selected()[0]
+    check("참조: 메모 복제(글 그대로)", dm_ is not mm and dm_.kind == "memo" and dm_.text == "고친 글")
+    key(Qt.Key_Delete)
+    b.clear_selection()
+    mm.setSelected(True)
+    hs_m = b.view._handles()
+    sc_m = mm.sc
+    p_m = hs_m["br"].toPoint()
+    drag(p_m, p_m + QPoint(50, 30))
+    check("참조: 메모도 모서리 핸들로 크기 조절", mm.sc > sc_m * 1.05, f"{sc_m}->{mm.sc}")
+    mm.setSelected(True)
+    check("참조: 메모는 뷰어로 열기·팝업 대신 글 고치기(뷰어 안 열림)", b.item_entry(mm) is None and win.mode == "board")
+    memo_act = menu_act(None, AC.BY_ID["board_memo"].name)
+    check("참조: 우클릭 메뉴에 「메모 추가」", memo_act is not None)
+    key(Qt.Key_Z, Qt.ControlModifier)
+    # -- 흑백 보기
+    b.new_board()
+    drop([files[0], files[3]])
+    loaded()
+    b.arrange_pack()
+    b.clear_selection()
+    b.fit_all()
+    pump(300)
+
+    def spread(img, pt):
+        d_ = img.devicePixelRatio()
+        c = QColor(img.pixel(int(pt.x() * d_), int(pt.y() * d_)))
+        return max(c.red(), c.green(), c.blue()) - min(c.red(), c.green(), c.blue())
+
+    def probe_points():
+        out = []
+        for i in b.items():
+            r_ = i.scene_rect()
+            out.append(b.view.mapFromScene(QPointF(r_.left() + r_.width() * 0.12, r_.top() + r_.height() * 0.12)))
+        return out
+    vp.repaint()
+    img0 = vp.grab().toImage()
+    col0 = [spread(img0, q) for q in probe_points()]
+    key(Qt.Key_G, Qt.ShiftModifier)
+    pump(300)
+    vp.repaint()
+    img1 = vp.grab().toImage()
+    col1 = [spread(img1, q) for q in probe_points()]
+    check("참조: 흑백 보기 토글(Shift+G): 켜면 색이 빠지고 메뉴 확인 표시", b.gray and max(col0) > 40 and max(col1) <= 2 and win.qact["board_gray"].isChecked(),
+          f"{col0} {col1}")
+    bg_f = tmp / "흑백.cmvboard"
+    b.save_to(bg_f)
+    b.set_gray(False)
+    b.load_from(bg_f)
+    check("참조: 흑백 보기 상태가 보드 파일에 저장·복원", b.gray and json.loads(bg_f.read_text(encoding="utf-8")).get("gray") is True)
+    key(Qt.Key_G, Qt.ShiftModifier)
+    pump(100)
+    check("참조: 흑백 끄기(원본 그대로)", not b.gray and not win.qact["board_gray"].isChecked())
+    # -- 메모 저장·불러오기
+    b.new_board()
+    mm = b.add_memo("저장될 메모\n한글 ✔")
+    drop([files[1]])
+    loaded()
+    mf = tmp / "메모.cmvboard"
+    b.save_to(mf)
+    jd = json.loads(mf.read_text(encoding="utf-8"))
+    b.new_board()
+    ok_l = b.load_from(mf)
+    mi = [i for i in b.items() if i.kind == "memo"]
+    check("참조: 메모가 보드 파일에 저장·복원(글·크기·위치)", ok_l and len(mi) == 1 and mi[0].text == "저장될 메모\n한글 ✔" and mi[0].nat == mm.nat
+          and any(x.get("kind") == "memo" and "text" in x for x in jd["items"]) and loaded() and b.loading() == 0)
+    # -- 시퀀스 폴더 · 썸네일에서 보내기는 위 구역에서 확인, 여기서는 복제·삭제·Esc 키 경로
+    b.new_board()
+
     # ================= 정리 =================
     b.new_board()
     win.show_viewer()
     pump(150)
-    check("보드: 정리 후 뷰어 상태", win.mode == "viewer" and abs(win.windowOpacity() - 1.0) < 0.01)
+    check("보드: 정리 후 뷰어 상태", win.mode == "viewer")
 
 
 if __name__ == "__main__":

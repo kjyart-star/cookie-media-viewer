@@ -73,7 +73,6 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.board)
         self.mode = "viewer"            # viewer | browser | board
         self._from_board = False        # 뷰어를 보드에서 열었으면 Esc 로 보드에 돌아간다
-        self._board_opacity = 100
         self.panel_want = False         # 옛 파일 패널(뷰어 왼쪽 작은 목록)은 기본 숨김 — Finder 사이드바·썸네일이 그 역할
         self._panel_w = 230
         self._opened_at = 0.0           # 방금 열었는지(더블클릭의 둘째 클릭이 뷰어를 바로 닫지 않게)
@@ -421,7 +420,6 @@ class MainWindow(QMainWindow):
         bd.compareRequested.connect(self.board_compare)
         bd.message.connect(self.say)
         bd.changed.connect(self._board_changed)
-        bd.opacityChanged.connect(self.set_board_opacity)
         bd.topToggled.connect(self.set_always_on_top)
 
     # ================= 설정 =================
@@ -625,10 +623,9 @@ class MainWindow(QMainWindow):
         self.folder_open = "first" if mode == "first" else "thumbs"
 
     def _mode_changed(self):
-        """화면 전환 뒤 공통 정리: 전환 줄 표시·창 투명도(보드에서만 적용)·메뉴 확인 표시·제목"""
+        """화면 전환 뒤 공통 정리: 전환 줄 표시·메뉴 확인 표시·제목"""
         self.mode_btns["board"].setChecked(self.mode == "board")
         self._layout_split()
-        self.setWindowOpacity(self._board_opacity / 100.0 if self.mode == "board" else 1.0)
         self._update_title()
         self._status()
 
@@ -690,14 +687,9 @@ class MainWindow(QMainWindow):
         self.show_board()
         self.board.add_image(img, tr("board.snapshot"))
 
-    def set_board_opacity(self, pct: int):
-        self._board_opacity = max(20, min(100, int(pct)))
-        self.board.set_opacity_slider(self._board_opacity)
-        if self.mode == "board":
-            self.setWindowOpacity(self._board_opacity / 100.0)
-
     def _board_changed(self):
         self.bg_acts[self.board.bg].setChecked(True)
+        self.qact["board_gray"].setChecked(self.board.gray)
         if self.mode == "board":
             self._update_title()
 
@@ -1709,9 +1701,7 @@ class MainWindow(QMainWindow):
         if h:
             h.setFlag(Qt.WindowStaysOnTopHint, bool(on))
         self.act_top.setChecked(self.always_on_top)
-        self.board.b_top.blockSignals(True)
-        self.board.b_top.setChecked(self.always_on_top)
-        self.board.b_top.blockSignals(False)
+        self.board.set_top(self.always_on_top)
 
     def show_shortcuts(self):
         ShortcutsDialog(self).exec()

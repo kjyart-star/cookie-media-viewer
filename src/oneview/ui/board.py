@@ -25,14 +25,15 @@ from PySide6.QtGui import (
     QUndoCommand, QUndoStack,
 )
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QGraphicsItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QMessageBox,
-    QSizePolicy, QSlider, QStyleOptionGraphicsItem, QToolButton, QVBoxLayout, QWidget,
+    QFileDialog, QGraphicsItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
+    QSizePolicy, QStyleOptionGraphicsItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .. import decoders
 from ..media import IMAGE_EXT, VIDEO_EXT, classify, detect_sequence, disp
 from . import actions as AC
 from . import theme, thumbs
+from .board_popup import BoardPopup
 from .entries import Entry, list_entries
 from .i18n import tr
 
@@ -43,10 +44,11 @@ FILE_EXT = ".cmvboard"
 ROW_H = 360.0                               # 새 항목의 기본 높이(장면 단위)
 BG_COLORS = {"dark": "#2b2b2f", "black": "#000000", "gray": "#808080"}
 BG_ORDER = ("dark", "black", "gray")
-OPACITY_MIN, OPACITY_MAX = 20, 100
 ZOOM_MIN, ZOOM_MAX = 0.02, 32.0
 HANDLE = 9                                  # 모서리 핸들 크기(화면 px)
 RECENT_MAX = 10
+MEMO_PX = 22                                # 메모 글자 크기(배율 1 일 때 장면 px)
+MEMO_SIZE = (360, 220)
 SCENE_HALF = 5_000_000.0
 
 try:
@@ -355,6 +357,7 @@ class BoardItem(QGraphicsItem):
         self.kind = "image"                  # image | video | seq (seq 는 대표 프레임 한 장)
         self.saved_path: str | None = None   # 없어진 파일의 원래 경로(저장 때 그대로 보존)
         self.asset: str | None = None        # 보드 옆 assets 폴더 안의 파일 이름(메모리 이미지·불러온 에셋)
+        self.text = ""                       # 메모 항목(kind == "memo")의 글
         self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable)
         self.set_height(ROW_H)
 
@@ -414,6 +417,9 @@ class BoardItem(QGraphicsItem):
     # ---- 그리기 ----
     def paint(self, p: QPainter, opt: QStyleOptionGraphicsItem, widget=None):
         r = self.frame_rect()
+        if self.kind == "memo":
+            self._paint_memo(p, r)
+            return
         if self.missing:
             p.fillRect(r, QColor("#222226"))
             pen = QPen(QColor("#9a5a4a"), 2, Qt.DashLine)
@@ -429,11 +435,26 @@ class BoardItem(QGraphicsItem):
             p.fillRect(r, QColor("#2a2a2f"))
             self._label(p, r, self.name, QColor(theme.FG_DIM))
             return
+        if self.board.gray:
+            pm = self.board.gray_pm(pm)
         p.save()
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         if self.fx or self.fy:
             p.scale(-1.0 if self.fx else 1.0, -1.0 if self.fy else 1.0)
         p.drawPixmap(r, pm, QRectF(pm.rect()))
+        p.restore()
+
+    def _paint_memo(self, p: QPainter, r: QRectF):
+        p.save()
+        p.fillRect(r, QColor("#f2e394"))
+        p.setClipRect(r)
+        f = QFont(p.font())
+        f.setPixelSize(max(6, int(MEMO_PX * self.sc)))
+        p.setFont(f)
+        p.setPen(QColor("#2a2412") if self.text else QColor(0, 0, 0, 90))
+        pad = 12 * self.sc
+        p.drawText(r.adjusted(pad, pad, -pad, -pad), Qt.AlignTop | Qt.AlignLeft | Qt.TextWordWrap,
+                   self.text or tr("board.memo.empty"))
         p.restore()
 
     def _label(self, p: QPainter, r: QRectF, text: str, col: QColor):
@@ -714,7 +735,10 @@ class BoardView(QGraphicsView):
     def mouseDoubleClickEvent(self, e):
         it = self.itemAt(e.position().toPoint())
         if e.button() == Qt.LeftButton and it is not None and self._hit_handle(e.position()) is None:
-            self.board.open_in_viewer(it)
+            if it.kind == "memo":
+                self.board.edit_memo(it)
+            else:
+                self.board.open_popup(it)
             e.accept()
             return
         super().mouseDoubleClickEvent(e)
@@ -817,7 +841,6 @@ class Board(QWidget):
     compareRequested = Signal(list)         # [BoardItem] 2~4
     changed = Signal()                      # 제목·변경 표시가 바뀜
     message = Signal(str)
-    opacityChanged = Signal(int)
     topToggled = Signal(bool)
 
     def __init__(self, cfg=None, parent=None):
@@ -831,72 +854,47 @@ class Board(QWidget):
         self.cache = _cache
         self.path: Path | None = None
         self.bg = "dark"
+        self.gray = False
+        self.popup: BoardPopup | None = None
         self._batches: list[dict] = []
+        self._gray_cache: OrderedDict = OrderedDict()
         self.ask_save = self._ask_save
         self.loader.done.connect(self._on_loaded)
         self.scene.selectionChanged.connect(self._sel_changed)
         self.undo.cleanChanged.connect(lambda _c: self.changed.emit())
         self.undo.indexChanged.connect(lambda _i: self._after_change())
 
-        # ---- 조작 줄 ----
-        self.b_add, self.b_pack, self.b_grid = _tb(), _tb(), _tb()
-        self.b_same_h, self.b_same_w = _tb(), _tb()
-        self.b_fit, self.b_fit_sel, self.b_actual = _tb(), _tb(), _tb()
-        self.combo_bg = QComboBox()
-        self.combo_bg.setFocusPolicy(Qt.NoFocus)
-        self.lbl_op = QLabel()
-        self.slider_op = QSlider(Qt.Horizontal)
-        self.slider_op.setRange(OPACITY_MIN, OPACITY_MAX)
-        self.slider_op.setValue(OPACITY_MAX)
-        self.slider_op.setFixedWidth(110)
-        self.slider_op.setFocusPolicy(Qt.NoFocus)
-        self.lbl_op_val = QLabel("100%")
-        self.lbl_op_val.setMinimumWidth(34)
-        self.b_top = _tb(checkable=True)
-        self.b_open, self.b_compare = _tb(), _tb()
+        # ---- 조작 줄(캔버스 위에는 아무것도 띄우지 않고, 꼭 필요한 것만 위쪽 한 줄. 나머지는 우클릭 메뉴) ----
+        self.b_open_board, self.b_save = _tb(), _tb()
+        self.b_fit, self.b_fit_sel = _tb(), _tb()
+        self.b_arrange = _tb()
+        self.b_arrange.setPopupMode(QToolButton.InstantPopup)
+        self.menu_arrange = QMenu(self.b_arrange)
+        self.b_arrange.setMenu(self.menu_arrange)
+        for aid, fn in (("board_pack", self.arrange_pack), ("board_grid", self.arrange_grid),
+                        ("board_same_h", self.same_height), ("board_same_w", self.same_width)):
+            self.menu_arrange.addAction(AC.BY_ID[aid].name, fn).setData(aid)
+        self._top = False
         self.lbl_stats = QLabel()
         self.lbl_stats.setObjectName("brcount")
-        self.b_add.clicked.connect(self.add_dialog)
-        self.b_pack.clicked.connect(self.arrange_pack)
-        self.b_grid.clicked.connect(self.arrange_grid)
-        self.b_same_h.clicked.connect(self.same_height)
-        self.b_same_w.clicked.connect(self.same_width)
+        self.b_open_board.clicked.connect(self.open_dialog)
+        self.b_save.clicked.connect(self.save)
         self.b_fit.clicked.connect(self.fit_all)
         self.b_fit_sel.clicked.connect(self.fit_selection)
-        self.b_actual.clicked.connect(self.actual_size)
-        self.combo_bg.activated.connect(lambda _i: self.set_bg(self.combo_bg.currentData()))
-        self.slider_op.valueChanged.connect(self._opacity_moved)
-        self.b_top.toggled.connect(self.topToggled)
-        self.b_open.clicked.connect(self.open_selected)
-        self.b_compare.clicked.connect(self.send_compare)
         row1 = QHBoxLayout()
-        row1.setContentsMargins(10, 6, 10, 0)
+        row1.setContentsMargins(10, 6, 10, 6)
         row1.setSpacing(2)
-        for w in (self.b_add, self.b_pack, self.b_grid, self.b_same_h, self.b_same_w):
+        for w in (self.b_open_board, self.b_save):
             row1.addWidget(w)
         row1.addSpacing(10)
-        for w in (self.b_fit, self.b_fit_sel, self.b_actual):
+        for w in (self.b_fit, self.b_fit_sel, self.b_arrange):
             row1.addWidget(w)
         row1.addStretch(1)
-        row1.addWidget(self.b_open)
-        row1.addWidget(self.b_compare)
-        row2 = QHBoxLayout()
-        row2.setContentsMargins(10, 2, 10, 6)
-        row2.setSpacing(6)
-        row2.addWidget(self.combo_bg)
-        row2.addSpacing(8)
-        row2.addWidget(self.lbl_op)
-        row2.addWidget(self.slider_op)
-        row2.addWidget(self.lbl_op_val)
-        row2.addSpacing(8)
-        row2.addWidget(self.b_top)
-        row2.addStretch(1)
-        row2.addWidget(self.lbl_stats)
+        row1.addWidget(self.lbl_stats)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
         v.addLayout(row1)
-        v.addLayout(row2)
         v.addWidget(self.view, 1)
         self.set_bg("dark")
         self.retranslate()
@@ -905,27 +903,14 @@ class Board(QWidget):
     # ================= 글·풍선 =================
     def retranslate(self):
         T = AC.tip
-        for b, k, t in ((self.b_add, "board_add", "board.add"), (self.b_pack, "board_pack", "board.pack"),
-                        (self.b_grid, "board_grid", "board.grid"), (self.b_same_h, "board_same_h", "board.same_h"),
-                        (self.b_same_w, "board_same_w", "board.same_w"), (self.b_fit, "board_fit", "board.fit"),
-                        (self.b_fit_sel, "board_fit_sel", "board.fit_sel"),
-                        (self.b_actual, "board_actual", "board.actual"),
-                        (self.b_open, "board_open_viewer", "board.to_viewer"),
-                        (self.b_compare, "board_compare", "board.compare"), (self.b_top, "ontop", "board.ontop")):
+        for b, k, t in ((self.b_open_board, "board_open", "board.open"), (self.b_save, "board_save", "board.save"),
+                        (self.b_fit, "board_fit", "board.fit"), (self.b_fit_sel, "board_fit_sel", "board.fit_sel"),
+                        (self.b_arrange, "board_pack", "board.arrange")):
             b.setText(tr(t))
             b.setToolTip(T(k))
-        cur = self.bg
-        self.combo_bg.blockSignals(True)
-        self.combo_bg.clear()
-        for k in BG_ORDER:
-            self.combo_bg.addItem(tr(f"board.bg.{k}"), k)
-        self.combo_bg.setCurrentIndex(BG_ORDER.index(cur))
-        self.combo_bg.blockSignals(False)
-        self.combo_bg.setToolTip(T("board_bg"))
-        self.lbl_op.setText(tr("board.opacity"))
-        self.lbl_op.setToolTip(T("board_opacity"))
-        self.slider_op.setToolTip(T("board_opacity"))
-        self.lbl_op_val.setToolTip(T("board_opacity"))
+        for a in self.menu_arrange.actions():
+            a.setText(AC.BY_ID[a.data()].name)
+            a.setToolTip(T(a.data()))
         self.lbl_stats.setToolTip(T("board_stats"))
         self._stats()
         self.view.viewport().update()
@@ -934,10 +919,8 @@ class Board(QWidget):
         n = len(self.items())
         m = len(self.selected())
         self.lbl_stats.setText(tr("board.stats", n=n, m=m, z=round(self.view.zoom * 100)))
-        self.b_open.setEnabled(m >= 1)
-        self.b_compare.setEnabled(2 <= m <= 4)
-        for b in (self.b_pack, self.b_grid, self.b_same_h, self.b_same_w, self.b_fit):
-            b.setEnabled(n > 0)
+        self.b_arrange.setEnabled(n > 0)
+        self.b_fit.setEnabled(n > 0)
         self.b_fit_sel.setEnabled(m >= 1)
 
     # ================= 상태 질의 =================
@@ -983,10 +966,13 @@ class Board(QWidget):
         self.message.emit(msg)
 
     # ================= 그림 요청·읽기 완료 =================
+    @staticmethod
+    def level_for_need(item: BoardItem, need_px: float) -> int:
+        return level_for(min(max(need_px, 1.0), max(item.nat)))
+
     def pixmap_for(self, item: BoardItem, need_px: float):
         src = item.src
-        nat_long = max(item.nat)
-        want = level_for(min(max(need_px, 1.0), nat_long))
+        want = self.level_for_need(item, need_px)
         pm, exact = self.cache.best(src.key, want)
         if not exact and not self._failed(src.key):
             self.loader.request(src, want)
@@ -1015,7 +1001,7 @@ class Board(QWidget):
 
     def loading(self) -> int:
         """아직 그림이 하나도 없는 항목 수(없어진 파일 제외)"""
-        return sum(1 for i in self.items() if not i.missing and not self.cache.has(i.src.key))
+        return sum(1 for i in self.items() if i.kind != "memo" and not i.missing and not self.cache.has(i.src.key))
 
     # ================= 추가 =================
     def _free_z(self) -> float:
@@ -1040,7 +1026,8 @@ class Board(QWidget):
         else:
             self._place(items, center, first)
         for it in items:
-            self.loader.request(it.src, 256)
+            if it.kind != "memo":
+                self.loader.request(it.src, 256)
 
     def _batch_check(self):
         for b in list(self._batches):
@@ -1141,10 +1128,17 @@ class Board(QWidget):
     def paste(self):
         """클립보드: 파일 경로(파인더에서 복사·경로 글자)와 이미지 데이터 둘 다"""
         md = getattr(self, "_paste_mime", None)  # 점검용: 시스템 클립보드를 건드리지 않고 붙여넣기 내용을 직접 준다
+        image = None
         if md is None:
-            md = QGuiApplication.clipboard().mimeData()
-        if md is None:
-            return
+            cb = QGuiApplication.clipboard()
+            md = cb.mimeData()
+            if md is None:
+                return
+            image = cb.image() if md.hasImage() else None
+        self.paste_mime(md, image)
+
+    def paste_mime(self, md, image: QImage | None = None) -> bool:
+        """붙여 넣을 내용(파일 경로·경로 글자·이미지 데이터)을 직접 받아 올린다. 올렸으면 True(점검은 시스템 클립보드 대신 이걸 쓴다)."""
         paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()] if md.hasUrls() else []
         if not paths and md.hasText() and not md.hasImage():
             for line in md.text().splitlines():
@@ -1156,11 +1150,11 @@ class Board(QWidget):
                 if t and os.path.exists(t):
                     paths.append(t)
         if paths:
-            self.add_paths(paths)
-            return
+            return bool(self.add_paths(paths))
         if md.hasImage():
-            img = md.imageData()
-            self.add_image(img if isinstance(img, QImage) else QImage(img), tr("board.pasted"))
+            img = image if image is not None else (md.imageData() if isinstance(md.imageData(), QImage) else QImage(md.imageData()))
+            return self.add_image(img, tr("board.pasted")) is not None
+        return False
 
     def add_dialog(self):
         exts = " ".join(f"*.{e}" for e in sorted(IMAGE_EXT | VIDEO_EXT))
@@ -1206,7 +1200,7 @@ class Board(QWidget):
             n = BoardItem(self, i.src, i.nat, i.name, i.nat_known)
             n.kind = getattr(i, "kind", "image")
             n.sc, n.fx, n.fy, n.missing = i.sc, i.fx, i.fy, i.missing
-            n.saved_path, n.asset = i.saved_path, i.asset
+            n.saved_path, n.asset, n.text = i.saved_path, i.asset, i.text
             n.setRotation(i.rotation())
             n.setPos(i.pos() + QPointF(28, 28))
             n.setZValue(z + k)
@@ -1378,31 +1372,78 @@ class Board(QWidget):
     def zoom_by(self, f: float):
         self.view.set_zoom(self.view.zoom * f)
 
+    def gray_pm(self, pm: QPixmap) -> QPixmap:
+        k = pm.cacheKey()
+        hit = self._gray_cache.get(k)
+        if hit is None:
+            img = pm.toImage()
+            g = img.convertToFormat(QImage.Format_Grayscale8).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            if img.hasAlphaChannel():
+                q = QPainter(g)
+                q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+                q.drawImage(0, 0, img)
+                q.end()
+            hit = (pm, QPixmap.fromImage(g))
+            self._gray_cache[k] = hit
+            while len(self._gray_cache) > 40:
+                self._gray_cache.popitem(last=False)
+        return hit[1]
+
+    def set_gray(self, on: bool):
+        """흑백 보기(보는 방식만 바꾼다: 원본·항목은 그대로, 보드 파일에는 켜짐 여부를 저장)"""
+        on = bool(on)
+        if on != self.gray:
+            self.gray = on
+            self.view.viewport().update()
+            self.changed.emit()
+
+    # ================= 메모 =================
+    def add_memo(self, text: str | None = None, at: QPointF | None = None) -> BoardItem | None:
+        """글 항목(메모)을 올린다. text 가 None 이면 입력창을 띄운다(취소하면 만들지 않음)."""
+        if text is None:
+            text, ok = QInputDialog.getMultiLineText(self, tr("board.memo.title"), tr("board.memo.label"), "")
+            if not ok or not text.strip():
+                return None
+        it = self._memo_item(text)
+        self._add_items([it], at, tr("board.cmd.memo"))
+        return it
+
+    def _memo_item(self, text: str) -> BoardItem:
+        it = BoardItem(self, Src(f"memo:{uuid.uuid4().hex}", None, "image"), MEMO_SIZE, tr("board.memo"))
+        it.kind = "memo"
+        it.text = text
+        it.sc = 1.0
+        return it
+
+    def set_memo_text(self, item: BoardItem, text: str):
+        old = item.text
+        if old == text:
+            return
+
+        def put(t):
+            item.text = t
+            item.update()
+            self._after_change()
+        self.undo.push(CallCmd(tr("board.cmd.memo_edit"), lambda: put(text), lambda: put(old)))
+
+    def edit_memo(self, item: BoardItem | None = None):
+        if item is None:
+            item = next((i for i in reversed(self.selected()) if i.kind == "memo"), None)
+        if item is None or item.kind != "memo":
+            return
+        text, ok = QInputDialog.getMultiLineText(self, tr("board.memo.title"), tr("board.memo.label"), item.text)
+        if ok:
+            self.set_memo_text(item, text)
+
     def set_bg(self, name: str):
         if name not in BG_COLORS:
             name = "dark"
         self.bg = name
         self.view.setBackgroundBrush(QBrush(QColor(BG_COLORS[name])))
-        i = BG_ORDER.index(name)
-        if self.combo_bg.currentIndex() != i:
-            self.combo_bg.blockSignals(True)
-            self.combo_bg.setCurrentIndex(i)
-            self.combo_bg.blockSignals(False)
         if self.cfg is not None:
             self.cfg.setValue("board_bg", name)
         self.view.viewport().update()
         self.changed.emit()
-
-    def _opacity_moved(self, v: int):
-        self.lbl_op_val.setText(f"{v}%")
-        self.opacityChanged.emit(v)
-
-    def set_opacity_slider(self, pct: int):
-        pct = max(OPACITY_MIN, min(OPACITY_MAX, int(pct)))
-        self.slider_op.blockSignals(True)
-        self.slider_op.setValue(pct)
-        self.slider_op.blockSignals(False)
-        self.lbl_op_val.setText(f"{pct}%")
 
     # ================= 뷰어 연동 =================
     def item_entry(self, item: BoardItem) -> Entry | None:
@@ -1422,6 +1463,31 @@ class Board(QWidget):
             if seq:
                 return Entry(seq.path_for(seq.first), "seq", seq, seq.start_index_of(p))
         return Entry(p, classify(p) if classify(p) != "unknown" else "video")
+
+    # ================= 크게 보기 팝업 =================
+    def open_popup(self, item: BoardItem | None = None):
+        """항목을 보드 위 팝업으로 크게 본다(더블클릭·Enter). 메모는 글을 고친다."""
+        if item is None:
+            sel = self.selected()
+            item = sel[-1] if sel else None
+        if item is None:
+            return
+        if item.kind == "memo":
+            self.edit_memo(item)
+            return
+        if self.popup is not None:
+            self.popup.close_popup()
+        self.popup = BoardPopup(self)
+        self.popup.open_for(item)
+
+    def close_popup(self):
+        if self.popup is not None:
+            self.popup.close_popup()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.popup is not None:
+            self.popup.setGeometry(self.rect())
 
     def open_in_viewer(self, item: BoardItem):
         e = self.item_entry(item)
@@ -1484,30 +1550,65 @@ class Board(QWidget):
             self._after_change()
         self.undo.push(CallCmd(tr("board.cmd.relink"), do, undo))
 
+    def set_top(self, on: bool):
+        """「항상 위」 표시만 맞춘다(창 동작은 메인 창이)"""
+        self._top = bool(on)
+
     def context_menu(self, gpos, item: BoardItem | None):
+        m = self.build_menu(item)
+        self._menu_obj = m
+        m.exec(gpos)
+
+    def build_menu(self, item: BoardItem | None) -> QMenu:
         m = QMenu(self)
         m.setToolTipsVisible(True)
         T = AC.tip
 
-        def add(text, fn, aid, enabled=True):
-            a = m.addAction(text, fn)
+        def add(menu, text, fn, aid, enabled=True, check=None):
+            a = menu.addAction(text, fn)
             a.setToolTip(T(aid))
             a.setEnabled(enabled)
+            if check is not None:
+                a.setCheckable(True)
+                a.setChecked(check)
             return a
+        N = lambda aid: AC.BY_ID[aid].name  # noqa: E731
         sel = self.selected()
-        add(AC.BY_ID["board_open_viewer"].name, self.open_selected, "board_open_viewer", bool(sel))
-        add(AC.BY_ID["board_compare"].name, self.send_compare, "board_compare", 2 <= len(sel) <= 4)
-        add(AC.BY_ID["board_relink"].name, lambda: self.relink(item), "board_relink",
+        add(m, N("board_open_viewer"), self.open_selected, "board_open_viewer", bool(sel) and not any(i.kind == "memo" for i in sel))
+        add(m, N("board_compare"), self.send_compare, "board_compare", 2 <= len(sel) <= 4)
+        add(m, N("board_relink"), lambda: self.relink(item), "board_relink",
             item is not None and (item.missing or (item.src.path is not None and not item.src.path.exists())))
+        if item is not None and item.kind == "memo":
+            add(m, N("board_memo_edit"), lambda: self.edit_memo(item), "board_memo_edit")
         m.addSeparator()
         for aid, fn in (("board_front", self.to_front), ("board_back", self.to_back), ("board_dup", self.duplicate),
                         ("board_flip_h", lambda: self.flip(True)), ("board_flip_v", lambda: self.flip(False)),
                         ("board_rot_cw", lambda: self.rotate_by(90)), ("board_delete", self.delete_selected)):
-            add(AC.BY_ID[aid].name, fn, aid, bool(sel))
+            add(m, N(aid), fn, aid, bool(sel))
         m.addSeparator()
-        add(AC.BY_ID["board_paste"].name, self.paste, "board_paste")
-        self._menu_obj = m
-        m.exec(gpos)
+        sm = m.addMenu(tr("sub.boardarrange"))
+        for aid, fn in (("board_pack", self.arrange_pack), ("board_grid", self.arrange_grid),
+                        ("board_same_h", self.same_height), ("board_same_w", self.same_width)):
+            add(sm, N(aid), fn, aid, bool(self.items()))
+        m.addSeparator()
+        add(m, N("board_paste"), self.paste, "board_paste")
+        add(m, N("board_add"), self.add_dialog, "board_add")
+        add(m, N("board_memo"), self.add_memo, "board_memo")
+        m.addSeparator()
+        vm = m.addMenu(tr("sub.boardzoom"))
+        add(vm, N("board_fit"), self.fit_all, "board_fit", bool(self.items()))
+        add(vm, N("board_fit_sel"), self.fit_selection, "board_fit_sel", bool(sel))
+        add(vm, N("board_actual"), self.actual_size, "board_actual")
+        add(m, N("board_gray"), lambda: self.set_gray(not self.gray), "board_gray", check=self.gray)
+        bm = m.addMenu(tr("sub.boardbg"))
+        for k in BG_ORDER:
+            add(bm, N(f"board_bg_{k}"), lambda k=k: self.set_bg(k), f"board_bg_{k}", check=self.bg == k)
+        add(m, AC.BY_ID["ontop"].name, lambda: self.topToggled.emit(not self._top), "ontop", check=self._top)
+        m.addSeparator()
+        add(m, N("board_open"), self.open_dialog, "board_open")
+        add(m, N("board_save"), self.save, "board_save")
+        add(m, N("board_save_as"), self.save_as, "board_save_as")
+        return m
 
     # ================= 저장·불러오기 =================
     def _ask_save(self) -> str:
@@ -1571,7 +1672,9 @@ class Board(QWidget):
                 d = {"kind": getattr(it, "kind", "image"), "x": it.pos().x(), "y": it.pos().y(), "scale": it.sc,
                      "rot": it.rotation(), "fx": it.fx, "fy": it.fy, "z": it.zValue(), "nat": list(it.nat),
                      "name": it.name}
-                if it.src.mem is not None or it.asset:
+                if it.kind == "memo":
+                    d["text"] = it.text
+                elif it.src.mem is not None or it.asset:
                     if not it.asset:
                         n = 1
                         while f"{n:03d}.png" in used:
@@ -1596,7 +1699,7 @@ class Board(QWidget):
                         pass
                 rows.append(d)
             c = self.view.center_scene()
-            data = {"format": "cmvboard", "version": 1, "bg": self.bg,
+            data = {"format": "cmvboard", "version": 1, "bg": self.bg, "gray": self.gray,
                     "view": {"cx": c.x(), "cy": c.y(), "zoom": self.view.zoom}, "items": rows}
             tmp = path.with_name(path.name + ".tmp")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1638,10 +1741,11 @@ class Board(QWidget):
                 continue
             self.scene.addItem(it)
             n_missing += 1 if it.missing else 0
-            if not it.missing:
+            if not it.missing and it.kind != "memo":
                 self.loader.request(it.src, 256)
         self.path = Path(path)
         self.set_bg(str(data.get("bg", "dark")))
+        self.gray = bool(data.get("gray", False))
         self.undo.clear()
         self.undo.setClean()
         v = data.get("view") or {}
@@ -1660,6 +1764,14 @@ class Board(QWidget):
     def _item_from(self, d: dict, base: Path) -> BoardItem:
         nat = (int(d["nat"][0]), int(d["nat"][1]))
         kind = str(d.get("kind", "image"))
+        if kind == "memo":
+            it = self._memo_item(str(d.get("text", "")))
+            it.nat = nat
+            it.sc = float(d.get("scale", 1.0))
+            it.setRotation(float(d.get("rot", 0.0)))
+            it.setPos(float(d["x"]), float(d["y"]))
+            it.setZValue(float(d.get("z", 0.0)))
+            return it
         asset = d.get("asset")
         found: Path | None = None
         orig = None

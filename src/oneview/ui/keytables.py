@@ -85,6 +85,7 @@ WIN = {
     "board_save_as": "Ctrl+Shift+S",
     "board_add": "Ctrl+Shift+O",
     "board_paste": "Ctrl+V",
+    "board_memo": "T",
     "board_snapshot": "Alt+B",
     "board_undo": "Ctrl+Z",
     "board_redo": "Ctrl+Shift+Z Ctrl+Y",
@@ -104,7 +105,9 @@ WIN = {
     "board_actual": "2",
     "board_zoom_in": "+ =",
     "board_zoom_out": "-",
-    "board_open_viewer": "Return Enter",
+    "board_gray": "Shift+G",
+    "board_popup": "Return Enter",
+    "board_open_viewer": "Ctrl+Return Ctrl+Enter",
     "board_compare": "C",
 }
 WIN_FRAME = {
@@ -196,6 +199,7 @@ MAC = {
     "board_save_as": "Ctrl+Shift+S",
     "board_add": "Ctrl+Shift+O",
     "board_paste": "Ctrl+V",
+    "board_memo": "T",
     "board_snapshot": "Ctrl+Alt+B",
     "board_undo": "Ctrl+Z",
     "board_redo": "Ctrl+Shift+Z",
@@ -215,7 +219,9 @@ MAC = {
     "board_actual": "2",
     "board_zoom_in": "Ctrl+= +",
     "board_zoom_out": "Ctrl+- -",
-    "board_open_viewer": "Return Enter",
+    "board_gray": "Shift+G",
+    "board_popup": "Return Enter",
+    "board_open_viewer": "Ctrl+Return Ctrl+Enter",
     "board_compare": "C",
 }
 MAC_FRAME = {
