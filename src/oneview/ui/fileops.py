@@ -146,7 +146,8 @@ def copy_paths(paths) -> None:
 
 # ---------- 즐겨찾기·최근에 반영 ----------
 def _under(p: str, base: str) -> bool:
-    return p == base or p.startswith(base.rstrip("/\\") + os.sep)
+    b = base.rstrip("/\\")   # 윈도우는 저장된 경로에 / 와 \ 가 섞일 수 있어 둘 다 구분자로 본다
+    return p == base or (p.startswith(b) and p[len(b):len(b) + 1] in ("/", "\\"))
 
 
 def places_follow(cfg, old, new=None):
