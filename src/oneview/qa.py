@@ -1035,6 +1035,8 @@ def run_installed(app, args: list[str]) -> int:
         os.environ["ONEVIEW_SETTINGS_DIR"] = tempfile.mkdtemp(prefix="cmv-qa-cfg-")
     if not os.environ.get("ONEVIEW_THUMB_DIR"):
         os.environ["ONEVIEW_THUMB_DIR"] = tempfile.mkdtemp(prefix="cmv-qa-thumbs-")
+    if not os.environ.get("ONEVIEW_CACHE_DIR"):
+        os.environ["ONEVIEW_CACHE_DIR"] = tempfile.mkdtemp(prefix="cmv-qa-seqcache-")   # 시퀀스 프레임 캐시도 사용자 캐시 폴더 밖
     log_f = open(out / "qa.log", "w", encoding="utf-8", buffering=1)
 
     def log(*a):

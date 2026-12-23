@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from . import actions as AC
 from . import seqfps
+from .. import seqcache
 from . import i18n
 from .i18n import tr
 
@@ -57,6 +58,22 @@ class SettingsDialog(QDialog):
         self.fps.setKeyboardTracking(False)
         self.fps.setToolTip(T(tr("set.fps"), tr("set.fps.d")))
 
+        self.cache_mode = QComboBox()
+        for k in seqcache.MODES:
+            self.cache_mode.addItem(tr(f"set.seq_cache.{k}"), k)
+        self.cache_mode.setCurrentIndex(seqcache.MODES.index(win.seqcache.mode))
+        self.cache_mode.setToolTip(T(tr("set.seq_cache"), tr("set.seq_cache.d")))
+
+        self.cache_limit = QDoubleSpinBox()
+        self.cache_limit.setRange(0, 1024)
+        self.cache_limit.setDecimals(1)
+        self.cache_limit.setSingleStep(0.5)
+        self.cache_limit.setSuffix(" GB")
+        self.cache_limit.setSpecialValueText(tr("set.seq_cache_limit.auto"))   # 0 = 자동
+        self.cache_limit.setValue(win.seqcache.limit_gb)
+        self.cache_limit.setKeyboardTracking(False)
+        self.cache_limit.setToolTip(T(tr("set.seq_cache_limit"), tr("set.seq_cache_limit.d")))
+
         self.mac_native_fs = QCheckBox(tr("set.mac_native_fs"))
         self.mac_native_fs.setChecked(win.mac_native_fs)
         self.mac_native_fs.setToolTip(T(tr("set.mac_native_fs"), tr("set.mac_native_fs.d")))
@@ -79,7 +96,9 @@ class SettingsDialog(QDialog):
         for text, desc, w in ((tr("set.language"), "set.language.d", self.lang),
                               (tr("set.folder_open"), "set.folder_open.d", self.folder_open),
                               (tr("set.policy"), "set.policy.d", self.policy),
-                              (tr("set.fps"), "set.fps.d", self.fps)):
+                              (tr("set.fps"), "set.fps.d", self.fps),
+                              (tr("set.seq_cache"), "set.seq_cache.d", self.cache_mode),
+                              (tr("set.seq_cache_limit"), "set.seq_cache_limit.d", self.cache_limit)):
             l = QLabel(text)
             l.setToolTip(T(text, tr(desc)))
             form.addRow(l, w)
@@ -103,6 +122,8 @@ class SettingsDialog(QDialog):
         self.autoplay.toggled.connect(win.set_open_autoplay)
         self.mac_native_fs.toggled.connect(win.set_mac_native_fs)
         self.fps.editingFinished.connect(self._fps)
+        self.cache_mode.activated.connect(lambda _i: win.seqcache.set_mode(self.cache_mode.currentData()))
+        self.cache_limit.valueChanged.connect(win.seqcache.set_limit_gb)
         self.labels.toggled.connect(win.toggle_labels)
         self.update_auto.toggled.connect(win.updater.set_auto)
         self.b_keys.clicked.connect(win.show_key_settings)

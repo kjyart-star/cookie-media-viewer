@@ -30,6 +30,7 @@ class SlotOverlay(QWidget):
         self._osd_timer.setSingleShot(True)
         self._osd_timer.timeout.connect(self._osd_hide)
         self.drop_slot: int | None = None
+        self.cache_badge = lambda slot: ""   # 슬롯 -> 「캐시 1/2」 같은 표시(없으면 빈 글). 메인 창이 연결
         self.pills: list[tuple[int, QRectF]] = []  # 마지막으로 그린 슬롯 라벨(풍선용)
         self._new: list[tuple[int, QRectF]] = []
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -214,9 +215,18 @@ class SlotOverlay(QWidget):
                 c.setAlpha(60)
                 p.fillRect(rect, c)
                 self._frame(p, rect, theme.ACCENT, 3)
+        self._paint_badges(p)
         self._paint_osd(p)
         p.end()
         self.pills = self._new
+
+    def _paint_badges(self, p: QPainter):
+        """캐시(줄였거나 EXR)를 보는 슬롯 칸 오른쪽 위에 「캐시 1/2」 — 화면이 원본과 같지 않다는 표시(전체 화면에서도)"""
+        for a, b, rect in self.canvas.cell_rects():
+            for k, slot in enumerate([a] if b < 0 else [a, b]):
+                t = self.cache_badge(slot)
+                if t:
+                    self._pill(p, rect.right() - 8, rect.top() + 8 + 28 * k, t, True, right=True, maxw=rect.width())
 
     def _paint_pair(self, p, a, b, rect, multi):
         cv = self.canvas
