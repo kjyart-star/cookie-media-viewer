@@ -36,3 +36,14 @@ def test_status_seq_summary():
     assert timefmt.seq_summary(1001, 1096, 96, 24, 4) == ("1001", "1096", 96, "24")
     assert timefmt.seq_summary(1, 120, 120, 23.976, 4) == ("0001", "0120", 120, "23.976")
     assert timefmt.seq_summary(5, 9, 5, 24, 0) == ("5", "9", 5, "24")
+
+
+def test_parse_frame():
+    p = timefmt.parse_frame
+    assert p("25", 120) == 24 and p("f25", 120) == 24 and p("#25", 120) == 24 and p("120", 120) == 119
+    assert p("0", 120) is None and p("121", 120) is None and p("abc", 120) is None and p("", 120) is None
+    assert p("1010", 96, 1001) == 9 and p("1096", 96, 1001) == 95          # 시퀀스 = 파일 번호
+    assert p("25", 96, 1001) == 24                                          # 파일 번호 범위 밖이면 몇 번째
+    assert p("i25", 96, 1001) == 24 and p("(25)", 96, 1001) == 24 and p("i97", 96, 1001) is None
+    assert p("5", 10, 1) == 4 and p("1001", 96, 1001) == 0
+    assert p("5", 0) is None

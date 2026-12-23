@@ -107,3 +107,27 @@ def parse_position(text: str, fps: float, first: int | None = None):
     except ValueError:
         return None
     return None
+
+
+def parse_frame(text: str, count: int, first: int | None = None) -> int | None:
+    """「프레임으로 가기」 입력 -> 0 기준 프레임 번호(범위 밖·읽을 수 없으면 None).
+    숫자 = 화면에 보이는 번호(영상은 1부터, 시퀀스는 파일 번호). 시퀀스에서 파일 번호 범위 밖이지만 1~장수 안이면 몇 번째(인덱스)로 본다.
+    `i25` · `(25)` 는 항상 몇 번째(1부터). 앞의 f·# 는 있어도 된다."""
+    import re
+
+    t = (text or "").strip().lower().replace(" ", "")
+    if not t or count <= 0:
+        return None
+    m = re.fullmatch(r"(?:i(\d+)|\((\d+)\))", t)
+    if m:
+        n = int(m.group(1) or m.group(2))
+        return n - 1 if 1 <= n <= count else None
+    m = re.fullmatch(r"(?:f|#)?(\d+)f?", t)
+    if not m:
+        return None
+    n = int(m.group(1))
+    if first is None:
+        return n - 1 if 1 <= n <= count else None
+    if first <= n < first + count:
+        return n - first
+    return n - 1 if 1 <= n <= count else None

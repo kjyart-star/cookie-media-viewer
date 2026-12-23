@@ -395,6 +395,7 @@ class MainWindow(QMainWindow):
         ct.timeFormatChanged.connect(self.set_time_format)
         ct.timeline.describe = self._hover_text
         ct.fpsChanged.connect(self.set_seq_fps)
+        ct.frameInputRequested.connect(self.goto_frame)
         ct.fullscreenRequested.connect(self.toggle_fullscreen)
         ct.panelToggled.connect(self.set_panel)
         ct.browserRequested.connect(self.toggle_browser)
@@ -1213,9 +1214,22 @@ class MainWindow(QMainWindow):
         self.st_seq.setToolTip(AC.plain_tip(tr("st.seq.name"), tr("st.seq.d")))
 
     # ================= 재생 조작 =================
+    SEQ_FRAMES = {5.0: 1, 60.0: 10, 30.0: 30}   # 시퀀스에서 5초/1분/30초 건너뛰기 동작이 가는 프레임 수(←→ 1, Shift 10, Ctrl 30)
+
     def seek_by(self, sec: float):
-        """상대 탐색(±초) + 화면 표시(OSD: 아이콘·위치 막대·±초)"""
+        """상대 탐색(±초) + 화면 표시(OSD: 아이콘·위치 막대·±초). 시퀀스는 같은 동작이 ±프레임(1·10·30)으로 바뀐다(재생 중이면 계속 재생)."""
         s = self.sync
+        ref = self._ref()
+        n = self.SEQ_FRAMES.get(abs(sec))
+        if n and ref is not None and isinstance(ref.source, Sequence):
+            d = n if sec > 0 else -n
+            tot = max(1, s.frame_count)
+            fr = max(0, min(tot - 1, s.frame + d))
+            s.seek_frame(fr)
+            first = self._first_number() or 1
+            self.overlay.show_osd("seek_f" if d > 0 else "seek_b", tr("osd.frames", v=f"{d:+d}"), fr / max(1, tot - 1),
+                                  f"{first + fr} / {first + tot - 1}")
+            return
         dur = s.duration
         s.seek_relative(sec)
         if dur > 0:
@@ -1272,6 +1286,26 @@ class MainWindow(QMainWindow):
             self.sync.seek_time(r[1])
         else:
             self.sync.seek_frame(r[1])
+        self.say(tr("say.goto", t=text.strip()))
+
+    def goto_frame(self, text: str | None = None):
+        """프레임 번호(시퀀스는 파일 번호, 영상은 1부터)를 입력받아 그 프레임으로(text 를 주면 입력창 없이)"""
+        ref = self._ref()
+        if ref is None:
+            self.say(tr("say.empty_slot"))
+            return
+        n, first = self.sync.frame_count, self._first_number()
+        if text is None:
+            cur = str((first if first is not None else 1) + min(self.sync.frame, max(0, n - 1)))
+            text, ok = QInputDialog.getText(self, tr("dlg.gotoframe.title"), tr("dlg.gotoframe.label", a=first if first is not None else 1,
+                                            b=(first if first is not None else 1) + n - 1), text=cur)
+            if not ok:
+                return
+        fr = timefmt.parse_frame(text, n, first)
+        if fr is None:
+            self.say(tr("say.goto_bad", t=text.strip()))
+            return
+        self.sync.seek_frame(fr)
         self.say(tr("say.goto", t=text.strip()))
 
     def open_screenshot_dir(self):

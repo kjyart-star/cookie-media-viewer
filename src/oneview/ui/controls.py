@@ -214,6 +214,7 @@ class ControlBar(QWidget):
     loopModeChanged = Signal(int)
     timeFormatChanged = Signal(str)  # timefmt.FORMATS 중 하나
     fpsChanged = Signal(float)
+    frameInputRequested = Signal()   # 현재 위치 글의 프레임 숫자를 눌렀다
     fullscreenRequested = Signal()
     panelToggled = Signal(bool)
     speedChanged = Signal(float)
@@ -241,7 +242,8 @@ class ControlBar(QWidget):
             l.setFont(mono)
             l.setAlignment(al | Qt.AlignVCenter)
             l.setCursor(Qt.PointingHandCursor)
-            l.clicked.connect(self.cycle_time_format)
+        self.lbl_tot.clicked.connect(self.cycle_time_format)
+        self.lbl_cur.clickedAt.connect(self._cur_pressed)   # 프레임 숫자를 누르면 번호 입력, 그 밖은 표시 형식 전환
         self.timeline = Timeline()
         top = QHBoxLayout()
         top.setContentsMargins(10, 4, 10, 0)
@@ -408,6 +410,24 @@ class ControlBar(QWidget):
         w = fm.horizontalAdvance(timefmt.sample(self.time_fmt, self.has_seq)) + 8
         for l in (self.lbl_cur, self.lbl_tot):
             l.setFixedWidth(w)
+
+    def frame_zone_x(self) -> float | None:
+        """현재 위치 글(오른쪽 맞춤)에서 프레임 숫자가 시작하는 x. 프레임이 안 보이는 형식(시간만)이면 None"""
+        text = self.lbl_cur.text()
+        if self.time_fmt == "time" or not text or text == timefmt.DASH:
+            return None
+        i = 0 if self.time_fmt == "frame" else text.find("  ") + 2
+        if i < 0 or (self.time_fmt != "frame" and text.find("  ") < 0):
+            return None
+        fm = self.lbl_cur.fontMetrics()
+        return self.lbl_cur.width() - fm.horizontalAdvance(text) + fm.horizontalAdvance(text[:i])
+
+    def _cur_pressed(self, x: float):
+        zx = self.frame_zone_x()
+        if zx is not None and x >= zx - 2:
+            self.frameInputRequested.emit()
+        else:
+            self.cycle_time_format()
 
     def _fps_edited(self):
         self.fpsChanged.emit(self.spin_fps.value())

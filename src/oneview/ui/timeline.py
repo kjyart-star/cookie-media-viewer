@@ -10,9 +10,11 @@ from . import theme
 
 class ClickLabel(QLabel):
     clicked = Signal()
+    clickedAt = Signal(float)   # 누른 곳의 x(라벨 안 좌표)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
+            self.clickedAt.emit(e.position().x())
             self.clicked.emit()
 
 
