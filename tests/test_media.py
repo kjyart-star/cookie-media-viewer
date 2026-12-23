@@ -138,3 +138,80 @@ def test_unpadded_not_mixed_with_padded(tmp_path):
     touch(tmp_path, names)
     seqs, rest = media.group_sequences(tmp_path, names)
     assert len(seqs) == 1 and seqs[0][0].padding == 0 and sorted(rest) == ["g01.png", "g02.png"]
+
+
+# ---- 묶음 인식 보강 ----
+def _seqs(tmp_path, names):
+    touch(tmp_path, names)
+    return media.group_sequences(tmp_path, names)
+
+
+def test_multiple_sequences_in_one_folder(tmp_path):
+    names = ([f"a.{i:04d}.exr" for i in range(1, 6)] + [f"b_{i:03d}.png" for i in range(10, 14)]
+             + [f"c-{i}.jpg" for i in (1, 2, 3)] + ["lone.png", "d1.png", "d2.png"])
+    seqs, rest = _seqs(tmp_path, names)
+    got = {(s.prefix, s.sep, s.count) for s, _m in seqs}
+    assert got == {("a", ".", 5), ("b", "_", 4), ("c", "-", 3)}
+    assert sorted(rest) == ["d1.png", "d2.png", "lone.png"]
+
+
+@pytest.mark.parametrize("sep", [".", "_", "-", ""])
+def test_separator_kept_per_sequence(tmp_path, sep):
+    seqs, _ = _seqs(tmp_path, [f"x{sep}{i:04d}.png" for i in range(1, 4)])
+    assert len(seqs) == 1 and seqs[0][0].sep == sep and seqs[0][0].prefix == "x"
+    assert seqs[0][0].path_for(2).name == f"x{sep}0002.png"
+
+
+def test_different_separators_are_different_sequences(tmp_path):
+    seqs, rest = _seqs(tmp_path, ["x_001.png", "x_002.png", "x.003.png", "x.004.png"])
+    assert not seqs and len(rest) == 4   # 둘 다 2장뿐이라 낱장
+
+
+def test_padding_8_9_10_unpadded_tail(tmp_path):
+    seqs, rest = _seqs(tmp_path, [f"f{n}.png" for n in (8, 9, 10)])
+    assert len(seqs) == 1 and seqs[0][0].padding == 0 and seqs[0][0].numbers == [8, 9, 10]
+
+
+def test_padding_08_09_10(tmp_path):
+    seqs, rest = _seqs(tmp_path, ["f08.png", "f09.png", "f10.png"])
+    assert len(seqs) == 1 and seqs[0][0].padding == 2 and not rest
+    assert seqs[0][0].path_for(10).name == "f10.png" and seqs[0][0].path_for(8).name == "f08.png"
+
+
+def test_padding_widths_not_mixed(tmp_path):
+    seqs, rest = _seqs(tmp_path, ["f001.png", "f002.png", "f003.png", "f0001.png", "f0002.png"])
+    assert len(seqs) == 1 and seqs[0][0].padding == 3 and sorted(rest) == ["f0001.png", "f0002.png"]
+
+
+def test_missing_numbers_stay_one_sequence(tmp_path):
+    seqs, _ = _seqs(tmp_path, [f"m_{i:04d}.png" for i in (1, 2, 3, 50, 51)])
+    s = seqs[0][0]
+    assert len(seqs) == 1 and s.count == 5 and s.length == 51 and len(s.missing) == 46
+    assert s.missing_count == 46
+
+
+def test_extension_case_insensitive(tmp_path):
+    seqs, rest = _seqs(tmp_path, ["s_001.PNG", "s_002.png", "s_003.Png"])
+    assert len(seqs) == 1 and seqs[0][0].count == 3 and not rest
+
+
+def test_two_or_fewer_are_singles(tmp_path):
+    seqs, rest = _seqs(tmp_path, ["z_001.png", "z_002.png", "other.png"])
+    assert not seqs and len(rest) == 3
+
+
+def test_duplicate_number_counts_once(tmp_path):
+    seqs, _ = _seqs(tmp_path, ["q_01.png", "q_02.png", "q_002.png"])
+    assert not seqs or all(s.count >= 3 for s, _m in seqs)
+
+
+def test_camera_photos_group(tmp_path):
+    seqs, _ = _seqs(tmp_path, [f"IMG_{i:04d}.jpg" for i in (1, 2, 3, 7)])
+    assert len(seqs) == 1 and seqs[0][0].prefix == "IMG"   # 「이 폴더는 묶지 않기」 로 대응
+
+
+def test_mixed_extension_case_opens_real_names(tmp_path):
+    seqs, _ = _seqs(tmp_path, ["s_001.PNG", "s_002.png", "s_003.Png"])
+    s = seqs[0][0]
+    assert [s.path_for(n).name for n in (1, 2, 3)] == ["s_001.PNG", "s_002.png", "s_003.Png"]
+    assert all(p.exists() for p in s.frame_files())

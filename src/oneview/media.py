@@ -49,6 +49,7 @@ class Sequence:
     ext: str  # 점 포함, 원본 대소문자
     padding: int  # 0 이면 자릿수 가변
     numbers: list[int] = field(default_factory=list)  # 실제 존재하는 번호(오름차순)
+    files: dict[int, str] = field(default_factory=dict)  # 번호 -> 실제 파일 이름(확장자 대소문자가 섞여도 그대로 연다)
 
     @property
     def first(self) -> int:
@@ -68,11 +69,17 @@ class Sequence:
         return self.last - self.first + 1
 
     @property
+    def missing_count(self) -> int:
+        return self.length - self.count
+
+    @property
     def missing(self) -> list[int]:
         have = set(self.numbers)
         return [n for n in range(self.first, self.last + 1) if n not in have]
 
     def path_for(self, number: int) -> Path:
+        if number in self.files:
+            return self.folder / self.files[number]
         num = f"{number:0{self.padding}d}" if self.padding else str(number)
         return self.folder / f"{self.prefix}{self.sep}{num}{self.ext}"
 
@@ -125,7 +132,8 @@ def group_sequences(folder, names) -> tuple[list[tuple[Sequence, list[str]]], li
         nums = sorted({t[0] for t in lst})
         if len(nums) < MIN_SEQUENCE:
             continue
-        seqs.append((Sequence(folder, pre, sep, lst[0][2], padding, nums), [t[1] for t in lst]))
+        seqs.append((Sequence(folder, pre, sep, lst[0][2], padding, nums, {t[0]: t[1] for t in lst}),
+                     [t[1] for t in lst]))
         used.update(t[1] for t in lst)
     return seqs, [n for n in names if n not in used]
 
