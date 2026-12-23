@@ -2186,6 +2186,26 @@ win.set_channel("rgb")
 use_os("win")
 shot("seq_final")
 
+# ---- 도구 줄: 글자가 「…」 로 잘리지 않는다 ----
+win.set_folder_open('thumbs'); br_ = win.browser
+# 도구 줄: 한국어·영어·일본어·중국어 × 창 너비 1100/1280/1600 에서 글자가 「…」 로 잘리거나 가려진 것이 없다
+from PySide6.QtWidgets import QCheckBox as _CB, QLabel as _LB, QToolButton as _TB  # noqa: E402
+win.show_browser(); br_.navigate(MEDIA); wait(lambda: br_.folder == MEDIA); pump(300)
+_clip = []
+for _lg in ("ko", "en", "ja", "zh"):
+    win.set_language(_lg); pump(200)
+    for _w in (1100, 1280, 1600):
+        win.resize(_w, 780); pump(350)
+        for _c in [x for k in (_TB, _LB, _CB) for x in br_.topw.findChildren(k)]:
+            if not _c.isVisible() or not _c.text() or _c.objectName() in ("brcount",):
+                continue
+            need = _c.fontMetrics().horizontalAdvance(_c.text().replace("&", "")) + (22 if isinstance(_c, _CB) else 0)
+            if _c.width() < need:
+                _clip.append((_lg, _w, _c.text(), _c.width(), need))
+check("도구 줄: 4개 언어 × 너비 1100/1280/1600 에서 잘린 글자 없음", not _clip, str(_clip[:5]))
+win.set_language("ko"); win.resize(int(os.environ.get("UI_W", 1280)), 780); pump(300)
+
+
 # 설정 저장
 win.set_policy("ask")
 win.close()

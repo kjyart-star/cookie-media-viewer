@@ -839,7 +839,7 @@ class Crumbs(QWidget):
         if not self.parts:
             return
         fm = self.fontMetrics()
-        widths = [fm.horizontalAdvance(self._label(p)) + 16 + 12 for p in self.parts]
+        widths = [fm.horizontalAdvance(self._label(p)) + 20 + 12 for p in self.parts]
         avail = self.width() - 8
         start = 0
         while start < len(self.parts) - 1 and sum(widths[start:]) + (30 if start else 0) > avail:
@@ -988,7 +988,9 @@ class Browser(QWidget):
         bar.addWidget(self.search)
         bar.addWidget(self.lbl_count)
         if not compact:
-            top.insertLayout(top.indexOf(self.b_compare), bar)
+            self.barw = QWidget()    # 폭이 모자라면 위 줄에서 아래 줄로 옮겨 가는 도구 묶음(_relayout_bar)
+            self.barw.setLayout(bar)
+            top.insertWidget(top.indexOf(self.b_compare), self.barw)
             top.insertSpacing(top.indexOf(self.b_compare), 8)
             top.setContentsMargins(10, 8, 10, 6)
             top.setSpacing(2)
@@ -1042,10 +1044,20 @@ class Browser(QWidget):
             rv.setContentsMargins(0, 0, 0, 0)
             rv.setSpacing(0)
             topw = QWidget()   # 좁아져도 창의 최소 폭을 키우지 않게(넘치면 오른쪽이 잘림) 최소 폭 0 으로 싼다
-            topw.setLayout(top)
+            self.topw = topw
+            self.top_row = top
+            self.top_outer = QVBoxLayout(topw)
+            self.top_outer.setContentsMargins(0, 0, 0, 0)
+            self.top_outer.setSpacing(0)
+            self.top_outer.addLayout(top)
+            self.row2 = QHBoxLayout()
+            self.row2.setContentsMargins(10, 0, 10, 6)
+            self.top_outer.addLayout(self.row2)
+            self._bar_two = False
             top.setSizeConstraint(QLayout.SetNoConstraint)
             topw.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            topw.setFixedHeight(top.sizeHint().height())
+            self._row_h = top.sizeHint().height()
+            topw.setFixedHeight(self._row_h)
             self.crumbs.setMinimumWidth(60)
             rv.addWidget(topw)
             rv.addWidget(self.view, 1)
@@ -1342,6 +1354,9 @@ class Browser(QWidget):
         self.combo_sort.setToolTip(T("browser_sort"))
         self.b_order.setToolTip(T("browser_order"))
         self._order_text()
+        if not self.compact:
+            self.b_order.setMinimumWidth(self.b_order.sizeHint().width() + 4)
+            self._relayout_bar()
         self.chk_names.setText(tr("br.names"))
         self.chk_names.setMinimumWidth(self.chk_names.sizeHint().width() + 8)   # 한 줄 도구에서 옆 검색칸에 글자가 가려지지 않게
         self.chk_seq.setText(tr("br.seq.group"))
@@ -1884,8 +1899,31 @@ class Browser(QWidget):
             self.b_compare.style().polish(self.b_compare)
         self.b_board.setEnabled(any(i.kind in ("video", "image", "seq") for i in self.selected_items()))
 
+    def _relayout_bar(self):
+        """썸네일 도구 줄: 한 줄에 다 들어가면 위 줄 오른쪽에, 모자라면 크기·정렬·검색 묶음을 아래 줄로 내린다(글자가 「…」 로 잘리지 않게)."""
+        if self.compact or not hasattr(self, "barw"):
+            return
+        top = self.top_row
+        fixed = sum(w.sizeHint().width() for w in (self.b_sidebar, self.b_back, self.b_fwd, self.b_up, self.b_compare, self.b_board, self.b_viewer))
+        need = fixed + 20 + 6 + 8 + 8 + 8 + 12 + 150 + self.barw.sizeHint().width()   # 여백·간격 + 경로 최소 150
+        two = self.topw.width() < need
+        if two == self._bar_two and self.row2.count() == (1 if two else 0):
+            return
+        self._bar_two = two
+        if two:
+            top.removeWidget(self.barw)
+            self.row2.addWidget(self.barw)
+            top.setContentsMargins(10, 8, 10, 4)
+        else:
+            self.row2.removeWidget(self.barw)
+            top.insertWidget(top.indexOf(self.b_compare) - 1, self.barw)
+            top.setContentsMargins(10, 8, 10, 6)
+        self.topw.setFixedHeight(self._row_h + (self.barw.sizeHint().height() + 6 if two else 0))
+        self.crumbs._build()
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._relayout_bar()
         self._place_empty()
         self._want_soon()
 
