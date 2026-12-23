@@ -46,6 +46,8 @@ QToolButton#textbtn:checked {{ color: {ACCENT}; }}
 QToolButton#modebtn {{ padding: 0 14px; color: {FG_DIM}; border: 1px solid transparent; }}
 QToolButton#modebtn:checked {{ background: {BG2}; color: {ACCENT}; border-color: {LINE}; }}
 QToolButton#textbtn:disabled {{ color: {FG_OFF}; }}
+QToolButton#textbtn[ready="true"]:enabled {{ background: {ACCENT}; color: #1a1a1a; font-weight: 600; }}
+QToolButton#textbtn[ready="true"]:enabled:hover {{ background: #f0b559; }}
 
 QPushButton {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; padding: 4px 12px; }}
 QPushButton:hover {{ background: {BG3}; }}

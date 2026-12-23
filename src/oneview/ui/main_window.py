@@ -402,6 +402,7 @@ class MainWindow(QMainWindow):
         b.sidebarToggled.connect(self._sidebar_toggled)
         b.folderPicked.connect(self.show_browser)       # 사이드바 폴더 → 썸네일 화면(뷰어 중이면 돌아간다)
         b.compareRequested.connect(self.send_compare)
+        b.notice.connect(self.say)
         b.viewerRequested.connect(self.show_viewer)
         b.slotDropped.connect(self.load_into_slot)
         b.folderChanged.connect(lambda _f: self._update_title())

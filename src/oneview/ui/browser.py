@@ -18,16 +18,16 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QAbstractListModel, QItemSelection, QItemSelectionModel as SM, QModelIndex, QMimeData, QObject, QPoint, QRect, QRectF, QRunnable, QSize, Qt, QThreadPool,
-    QTimer, QUrl, Signal,
+    QAbstractListModel, QEvent, QItemSelection, QItemSelectionModel as SM, QModelIndex, QMimeData, QObject, QPoint, QPointF, QRect, QRectF,
+    QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QSlider,
-    QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget,
+    QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from ..media import Sequence, classify, disp, group_sequences, natural_key
@@ -45,6 +45,7 @@ KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "audio": 4}
 PAD = 10
 THUMB_MIN, THUMB_MAX, THUMB_DEFAULT = 96, 256, 160
 BATCH = 300
+MAX_COMPARE = 4                          # 비교 슬롯 수
 LIST_ROW, LIST_COL = 26, 190             # 패널 목록 보기: 줄 높이, 한 열의 최소 폭(넓히면 여러 열)
 VIEW_MODES = ("list", "small", "large")
 VIEW_THUMB = {"small": 64, "large": 128}  # 패널 격자 보기의 썸네일 크기
@@ -329,6 +330,27 @@ class ThumbDelegate(QStyledItemDelegate):
         self.thumb = THUMB_DEFAULT
         self.cellw = 0   # 보기 폭에 맞춰 칸을 넓혀 남는 폭을 칸 사이로 나눈다(0 이면 기본)
         self.mode = "grid"   # grid(썸네일 격자) | list(이름만, 폭에 맞춰 여러 열)
+        self.checks = False  # 왼쪽 위 체크 동그라미(브라우저만 켠다. 패널은 한 번 클릭 = 열기 그대로)
+
+    def check_rect(self, r: QRect) -> QRect:
+        """칸 r 안에서 체크 동그라미를 누를 수 있는 범위(그림 상자의 왼쪽 위 모서리)"""
+        tw = min(self.thumb, r.width() - 2 * PAD)
+        return QRect(r.x() + (r.width() - tw) // 2 + 2, r.y() + PAD + 2, 28, 28)
+
+    def _paint_check(self, p: QPainter, r: QRect, sel: bool, hot_circle: bool):
+        c = QRectF(self.check_rect(r)).center()
+        cr = QRectF(c.x() - 10, c.y() - 10, 20, 20)
+        if sel:
+            p.setPen(QPen(QColor("#1a1a1a"), 1))
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawEllipse(cr)
+            p.setPen(QPen(QColor("#1a1a1a"), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(Qt.NoBrush)
+            p.drawPolyline([QPointF(c.x() - 4.5, c.y() + 0.5), QPointF(c.x() - 1.5, c.y() + 3.5), QPointF(c.x() + 4.5, c.y() - 3.5)])
+        else:
+            p.setPen(QPen(QColor(255, 255, 255, 240 if hot_circle else 190), 1.8))
+            p.setBrush(QColor(0, 0, 0, 160 if hot_circle else 110))
+            p.drawEllipse(cr)
 
     def cell(self) -> QSize:
         if self.mode == "list":
@@ -469,6 +491,8 @@ class ThumbDelegate(QStyledItemDelegate):
             nr = QRect(round(box.left()), round(box.bottom()) + 5, tw, 16)
             p.setPen(QColor(theme.ACCENT if (sel or it.is_open) else theme.FG))
             p.drawText(nr, Qt.AlignHCenter | Qt.AlignVCenter, fm.elidedText(it.name, Qt.ElideMiddle, tw))
+        if self.checks and it.kind != "folder" and (sel or hot or self.view._hover_row == index.row() or self.view.select_mode):
+            self._paint_check(p, r, sel, self.view._circle_hot == index.row())
         p.restore()
 
 
@@ -480,6 +504,7 @@ class GridView(QListView):
     backRequested = Signal()
     forwardRequested = Signal()
     dragState = Signal(bool)       # 끌기 시작 True / 끝 False (비교 슬롯 받침을 그동안만 보여 주려고)
+    enterPressed = Signal()        # Enter(수식 키 없이): 2개 이상 골라 놓았으면 비교, 아니면 열기는 브라우저가 정한다
 
     def startDrag(self, actions):
         self.dragState.emit(True)
@@ -507,21 +532,56 @@ class GridView(QListView):
         self._press_ix = QModelIndex()
         self._press_mods = Qt.NoModifier
         self._anchor = -1           # Shift+클릭 범위의 기준(마지막으로 일반·Cmd/Ctrl 클릭한 행)
+        self.circles = False        # 체크 동그라미(브라우저만 켠다)
+        self.circle_tip = ""
+        self.select_mode = False    # 사용자가 직접 고르는 중(동그라미·Cmd/Ctrl/Shift 클릭·사각형 끌기): 일반 클릭은 열지 않고 선택 토글
+        self._circle_hot = -1       # 마우스가 올라가 있는 체크 동그라미의 행
+        self._hover_row = -1        # 마우스가 올라가 있는 칸의 행(Qt 의 호버 상태가 안 오는 환경에서도 동그라미를 보이려고 직접 추적)
+        self._press_multi = False   # 이번 누름이 선택용(수식 키·빈 곳에서 시작한 사각형 끌기)이었나
+        self._sel_press = False     # 이번 누름이 선택 모드의 일반 클릭(= Cmd/Ctrl 누름으로 바꿔 처리)이었나
 
     def focusNextPrevChild(self, _next):
         return False                # Tab 은 포커스 이동이 아니라 창 단축키(사이드바 접기/펴기)로 쓴다
 
+    def _on_circle(self, ix, pos: QPoint) -> bool:
+        if not (self.circles and ix.isValid() and ix.row() < len(self.model().items) and self.model().items[ix.row()].kind != "folder"):
+            return False
+        return self.itemDelegate().check_rect(self.visualRect(ix)).contains(pos)
+
+    def toggle_row(self, ix):
+        """한 칸의 선택을 뒤집는다(열지 않음)"""
+        sm = self.selectionModel()
+        sm.select(ix, SM.Toggle)
+        sm.setCurrentIndex(ix, SM.NoUpdate)
+        self._anchor = ix.row()
+        self.select_mode = sm.hasSelection()
+        self.viewport().update()
+
+    def _ctrl(self, e: QMouseEvent) -> QMouseEvent:
+        """수식 키 없는 누름을 Cmd/Ctrl 누름으로 바꿔 Qt 의 토글·끌기 처리를 그대로 쓴다(선택 모드의 일반 클릭)"""
+        return QMouseEvent(e.type(), e.position(), e.scenePosition(), e.globalPosition(), e.button(), e.buttons(),
+                           e.modifiers() | Qt.ControlModifier)
+
     def mousePressEvent(self, e):
         mods = e.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier | Qt.AltModifier)
-        ix = self.indexAt(e.position().toPoint())
+        pos = e.position().toPoint()
+        ix = self.indexAt(pos)
         if e.button() == Qt.LeftButton:
             self._press_ix, self._press_mods = ix, mods
+            self._press_multi = bool(mods & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier)) or not ix.isValid()
             if not ix.isValid():
                 if not mods:
                     self.clearSelection()       # 빈 곳을 누르면 전체 해제
                     self.setCurrentIndex(QModelIndex())
+                    self.select_mode = False
                 self._anchor = -1
                 super().mousePressEvent(e)
+                return
+            if self._on_circle(ix, pos):        # 체크 동그라미: 열지 않고 선택/해제(수식 키 없이도 여러 개)
+                self._press_ix = QModelIndex()
+                self._press_multi = False
+                self.toggle_row(ix)
+                e.accept()
                 return
             if mods & Qt.ShiftModifier and not mods & (Qt.AltModifier | Qt.MetaModifier):
                 # 아이콘 보기의 기본 Shift 선택은 그림 위치의 사각형이라, 이름 순서대로 앵커~누른 곳 범위를 직접 고른다
@@ -531,13 +591,58 @@ class GridView(QListView):
                 sm = self.selectionModel()
                 sm.select(sel, SM.Select if mods & Qt.ControlModifier else SM.ClearAndSelect)
                 sm.setCurrentIndex(ix, SM.NoUpdate)
+                self.select_mode = sm.hasSelection()
                 e.accept()
+                return
+            if self.select_mode and not mods and self.circles:
+                self._press_ix = QModelIndex()          # 선택 모드: 일반 클릭도 열지 않고 토글
+                self._press_multi = False
+                self._sel_press = True
+                if self.model().items[ix.row()].kind == "folder":
+                    self._sel_press = False
+                    e.accept()
+                    return
+                self._anchor = ix.row()
+                super().mousePressEvent(self._ctrl(e))
                 return
             self._anchor = ix.row()
         super().mousePressEvent(e)
 
+    def mouseMoveEvent(self, e):
+        if self.circles:
+            ix = self.indexAt(e.position().toPoint())
+            row = ix.row() if self._on_circle(ix, e.position().toPoint()) else -1
+            if row != self._circle_hot or ix.row() != self._hover_row:
+                self._circle_hot, self._hover_row = row, ix.row()
+                self.viewport().setCursor(Qt.PointingHandCursor if row >= 0 else Qt.ArrowCursor)
+                self.viewport().update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        if self._circle_hot != -1 or self._hover_row != -1:
+            self._circle_hot = self._hover_row = -1
+            self.viewport().update()
+        super().leaveEvent(e)
+
+    def viewportEvent(self, e):
+        if e.type() == QEvent.ToolTip and self.circles and self.circle_tip:
+            pos = e.pos()
+            if self._on_circle(self.indexAt(pos), pos):
+                QToolTip.showText(e.globalPos(), self.circle_tip, self.viewport())
+                return True
+        return super().viewportEvent(e)
+
     def mouseReleaseEvent(self, e):
-        super().mouseReleaseEvent(e)
+        if self._sel_press and e.button() == Qt.LeftButton:
+            self._sel_press = False
+            super().mouseReleaseEvent(self._ctrl(e))    # 선택 모드 일반 클릭의 뗌(눌러 둔 선택 항목은 여기서 해제된다)
+        else:
+            super().mouseReleaseEvent(e)
+        if e.button() == Qt.LeftButton:
+            if self._press_multi and self.circles:      # 수식 키 클릭·사각형 끌기로 골랐으면 선택 모드
+                self.select_mode = self.selectionModel().hasSelection()
+                self.viewport().update()
+            self._press_multi = False
         if e.button() == Qt.LeftButton and not self._press_mods and self._press_ix.isValid() \
                 and self.indexAt(e.position().toPoint()) == self._press_ix:
             ix, self._press_ix = self._press_ix, QModelIndex()
@@ -546,9 +651,12 @@ class GridView(QListView):
     def keyPressEvent(self, e):
         k, m = e.key(), e.modifiers()
         if k in (Qt.Key_Return, Qt.Key_Enter) and not m & (Qt.ControlModifier | Qt.AltModifier):
-            ix = self.currentIndex()
-            if ix.isValid():
-                self.activatedItem.emit(ix)
+            if self.circles:
+                self.enterPressed.emit()
+            else:
+                ix = self.currentIndex()
+                if ix.isValid():
+                    self.activatedItem.emit(ix)
             e.accept()
             return
         if k == Qt.Key_Backspace or (k == Qt.Key_Up and m & Qt.ControlModifier):
@@ -576,7 +684,9 @@ class GridView(QListView):
 
     def mouseDoubleClickEvent(self, e):
         ix = self.indexAt(e.position().toPoint())
-        if ix.isValid() and e.button() == Qt.LeftButton:
+        if self.select_mode and self.circles and ix.isValid() and e.button() == Qt.LeftButton and self.model().items[ix.row()].kind != "folder":
+            self.mousePressEvent(e)     # 선택 모드에서는 빠른 두 번 클릭도 열지 않고 선택 토글
+        elif ix.isValid() and e.button() == Qt.LeftButton:
             self.activatedItem.emit(ix)
         else:
             super().mouseDoubleClickEvent(e)
@@ -711,6 +821,7 @@ class Browser(QWidget):
     folderChanged = Signal(object)
     sidebarToggled = Signal(bool)        # 사이드바를 접거나 폈다(메뉴 체크·단추 동기)
     folderPicked = Signal(object)        # 바깥에 놓인 사이드바에서 폴더를 골랐다(external_sidebar=True 일 때)
+    notice = Signal(str)                 # 상태 줄에 띄울 알림(예: 5개 이상 골라 앞의 4개만 비교로 보냄)
 
     def __init__(self, parent=None, compact: bool = False, external_sidebar: bool = False):
         """compact=True 는 뷰어 왼쪽 파일 패널용 축소판: 같은 모델·나열·썸네일·시퀀스 묶기를 쓰고,
@@ -734,6 +845,7 @@ class Browser(QWidget):
         self._back: list[Path] = []
         self._fwd: list[Path] = []
         self._select_src = None
+        self._kept: list[Path] = []      # 방금 비교로 보낸 항목들: 뷰어에서 돌아오면 이 선택을 되살린다
         self.sort_key, self.sort_desc = "name", False
         self.query = ""
         self.pool = QThreadPool(self)
@@ -821,15 +933,17 @@ class Browser(QWidget):
         self.view.setModel(self.model)
         self.delegate = ThumbDelegate(self.view)
         self.view.setItemDelegate(self.delegate)
+        self.view.circles = self.delegate.checks = not compact   # 체크 동그라미·선택 모드(패널은 한 번 클릭 = 열기 그대로)
         self.view.resized.connect(self._apply_cell)
         self.view.activatedItem.connect(self._activate)
+        self.view.enterPressed.connect(self._enter)
         if not compact:
             self.view.itemClicked.connect(self._open_clicked)   # 한 번 클릭 = 열기(폴더는 더블클릭·Enter)
         self.view.upRequested.connect(self.go_up)
         self.view.backRequested.connect(self.go_back)
         self.view.forwardRequested.connect(self.go_forward)
         self.view.customContextMenuRequested.connect(self._menu)
-        self.view.selectionModel().selectionChanged.connect(lambda *_: self._update_state())
+        self.view.selectionModel().selectionChanged.connect(self._sel_changed)
         self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._want_soon())
         self.empty = QLabel()
         self.empty.setObjectName("brempty")
@@ -908,7 +1022,7 @@ class Browser(QWidget):
         self.mgr.ready.connect(self._on_thumb)
         QShortcut(QKeySequence.Find, self, activated=self.focus_search, context=Qt.WidgetWithChildrenShortcut)
         QShortcut(QKeySequence("F5"), self, activated=self.reload, context=Qt.WidgetWithChildrenShortcut)
-        QShortcut(QKeySequence.SelectAll, self, activated=self.view.selectAll, context=Qt.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence.SelectAll, self, activated=self.select_all, context=Qt.WidgetWithChildrenShortcut)
         self.retranslate()
         if compact:
             self.set_view_mode(self.mode, save=False)
@@ -1143,8 +1257,8 @@ class Browser(QWidget):
         self.b_back.setToolTip(T("browser_back"))
         self.b_fwd.setToolTip(T("browser_forward"))
         self.b_up.setToolTip(T("browser_up"))
-        self.b_compare.setText(tr("br.compare"))
         self.b_compare.setToolTip(T("browser_compare"))
+        self.view.circle_tip = AC.plain_tip(tr("br.check"), tr("br.check.d"))
         self.b_board.setText(tr("br.to_board"))
         self.b_board.setToolTip(T("board_send"))
         self.b_viewer.setText(tr("br.to_viewer"))
@@ -1246,6 +1360,8 @@ class Browser(QWidget):
         self._start(folder, select)
 
     def _start(self, folder: Path, select):
+        if folder != self.folder:
+            self._kept = []
         self._gen += 1
         self.folder = folder
         self._note_dir(folder)
@@ -1349,6 +1465,7 @@ class Browser(QWidget):
     def _rebuild(self):
         sel = [i.path for i in self.selected_items()]
         cur = self.current_item()
+        mode = self.view.select_mode
         scroll = self.view.verticalScrollBar().value()
         q = self.query
         items = [i for i in self._all if not q or q in i.name.lower()]
@@ -1356,6 +1473,7 @@ class Browser(QWidget):
         fil = sorted([i for i in items if i.kind != "folder"], key=self._sort_key(), reverse=self.sort_desc)
         self.model.set_items(fol + fil)
         self._restore(sel, cur.path if cur else None, scroll)
+        self.view.select_mode = mode and bool(self.selected_items())
         if self._open_srcs:
             self._apply_open()
         self.empty.setVisible(not self.model.items and not self._loading)
@@ -1382,8 +1500,21 @@ class Browser(QWidget):
 
     # ---------- 선택 ----------
     def clear_selection(self):
-        """Esc·빈 곳 클릭: 선택을 모두 푼다"""
+        """Esc·빈 곳 클릭: 선택을 모두 푼다(선택 모드도 끝)"""
+        self._kept = []
         self.view.clearSelection()
+        self.view.select_mode = False
+        self._update_state()
+        self.view.viewport().update()
+
+    def select_all(self):
+        self.view.selectAll()
+        self.view.select_mode = bool(self.selected_items())
+        self.view.viewport().update()
+
+    def _sel_changed(self, *_):
+        if not self.view.selectionModel().hasSelection():
+            self.view.select_mode = False
         self._update_state()
 
     def _open_clicked(self, ix):
@@ -1420,9 +1551,18 @@ class Browser(QWidget):
         for n, it in enumerate(self.model.items):
             if self._match(it, src):
                 ix = self.model.index(n)
-                self.view.selectionModel().clearSelection()
+                sm = self.view.selectionModel()
+                sm.clearSelection()
                 self.view.setCurrentIndex(ix)
-                self.view.selectionModel().select(ix, SM.ClearAndSelect)
+                sm.select(ix, SM.ClearAndSelect)
+                kept = [m for m, x in enumerate(self.model.items) if x.path in self._kept]
+                if len(kept) >= 2 and n in kept:     # 비교에서 돌아왔다: 방금 비교한 항목들을 계속 선택해 둔다
+                    for m in kept:
+                        sm.select(self.model.index(m), SM.Select)
+                    self.view.select_mode = True
+                else:
+                    self._kept = []
+                    self.view.select_mode = False
                 self.view.scrollTo(ix, QAbstractItemView.PositionAtCenter)
                 self._select_src = None
                 return
@@ -1445,7 +1585,15 @@ class Browser(QWidget):
         if it.kind == "folder":
             self.navigate(it.path)
         else:
+            self._kept = []
             self.openRequested.emit(it.entry)
+
+    def _enter(self):
+        """Enter: 2개 이상 골라 놓았으면 비교로 보내고, 아니면 현재 항목을 연다(폴더는 들어간다)"""
+        if len(self.compare_entries()) >= 2:
+            self.send_compare()
+        else:
+            self.open_current()
 
     def open_current(self):
         ix = self.view.currentIndex()
@@ -1456,9 +1604,14 @@ class Browser(QWidget):
         return [i.entry for i in its]
 
     def send_compare(self):
-        es = self.compare_entries()
-        if 2 <= len(es) <= 4:
-            self.compareRequested.emit(es)
+        """2개 이상 골랐으면 비교로(2개 좌우, 3~4개 2x2). 5개 이상이면 앞의 4개만 올리고 알린다."""
+        its = [i for i in self.selected_items() if i.kind in ("video", "image", "seq")]
+        if len(its) < 2:
+            return
+        self._kept = [i.path for i in its]
+        if len(its) > MAX_COMPARE:
+            self.notice.emit(tr("br.compare_cap", n=len(its), m=MAX_COMPARE))
+        self.compareRequested.emit([i.entry for i in its[:MAX_COMPARE]])
 
     def send_board(self):
         its = [i for i in self.selected_items() if i.kind in ("video", "image", "seq")]
@@ -1483,7 +1636,7 @@ class Browser(QWidget):
         a.setEnabled(len(sel) == 1 and len(seqs) == 1)
         a.setToolTip(tr("menu.open_single.d"))
         a = m.addAction(tr("br.menu.compare"), self.send_compare)
-        a.setEnabled(2 <= len(self.compare_entries()) <= 4)
+        a.setEnabled(len(self.compare_entries()) >= 2)
         a.setToolTip(T("browser_compare"))
         a = m.addAction(tr("br.menu.to_board"), self.send_board)
         a.setToolTip(T("board_send"))
@@ -1582,7 +1735,12 @@ class Browser(QWidget):
         self.b_back.setEnabled(bool(self._back))
         self.b_fwd.setEnabled(bool(self._fwd))
         self.b_up.setEnabled(self.folder is not None and self.folder.parent != self.folder)
-        self.b_compare.setEnabled(2 <= len(self.compare_entries()) <= 4)
+        nc = len(self.compare_entries())
+        self.b_compare.setEnabled(nc >= 2)
+        self.b_compare.setText(tr("br.compare_n", n=nc) if nc >= 2 else tr("br.compare"))
+        if bool(self.b_compare.property("ready")) != (nc >= 2):   # 2개 이상 고르면 눈에 띄는 색(theme: [ready="true"])
+            self.b_compare.setProperty("ready", nc >= 2)
+            self.b_compare.style().polish(self.b_compare)
         self.b_board.setEnabled(any(i.kind in ("video", "image", "seq") for i in self.selected_items()))
 
     def resizeEvent(self, e):
