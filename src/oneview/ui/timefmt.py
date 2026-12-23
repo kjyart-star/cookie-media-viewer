@@ -56,6 +56,20 @@ def hover(fr: int, n: int, fps: float, first: int | None) -> tuple[str, str, str
     return fmt_time(fr / fps), theme.fmt_tc(fr, fps), frame_text(fr, first)
 
 
+def fps_text(target: float, measured: float | None = None, playing: bool = False) -> tuple[str, str, str]:
+    """상태줄 fps 칸의 재료: ("live", 목표, 실제) = 재생 중 측정값이 있을 때(「목표 24 / 실제 23.9fps」), 아니면 ("target", 목표, "")."""
+    t = f"{target:g}"
+    if playing and measured is not None and measured > 0:
+        return "live", t, f"{measured:.1f}"
+    return "target", t, ""
+
+
+def seq_summary(first: int, last: int, count: int, fps: float, padding: int = 0) -> tuple[str, str, int, str]:
+    """상태줄 시퀀스 요약의 재료: (시작 번호 글, 끝 번호 글, 장수, fps 글). 자릿수(padding)를 지킨다."""
+    w = padding or 0
+    return f"{first:0{w}d}", f"{last:0{w}d}", count, f"{fps:g}"
+
+
 def sample(fmt: str, seq: bool) -> str:
     """이 형식에서 가장 길 수 있는 글(라벨 폭 계산용)"""
     f = "0000000 (00000)" if seq else "0000000"

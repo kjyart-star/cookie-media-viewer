@@ -153,17 +153,19 @@ class MainWindow(QMainWindow):
         self.st_zoom = QLabel("")
         self.st_res = QLabel("")
         self.st_fps = QLabel("")
+        self.st_seq = QLabel("")
         self.st_frame = QLabel("")
         self.st_pix = QLabel("")
         self.st_pix.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.st_msg.setMinimumWidth(40)
-        for w, wd in ((self.st_zoom, 52), (self.st_res, 86), (self.st_fps, 64), (self.st_frame, 96)):
+        for w, wd in ((self.st_zoom, 52), (self.st_res, 86), (self.st_fps, 150), (self.st_seq, 230), (self.st_frame, 96)):
             w.setToolTip("")
             w.setMinimumWidth(wd)
         self.st_pix.setMinimumWidth(250)
         h.addWidget(self.st_zoom)
         h.addWidget(self.st_res)
         h.addWidget(self.st_fps)
+        h.addWidget(self.st_seq)
         h.addWidget(self.st_frame)
         h.addWidget(self.st_msg, 1)
         h.addWidget(self.st_pix)
@@ -1145,12 +1147,12 @@ class MainWindow(QMainWindow):
     def _status(self):
         if self.mode == "board":
             self.st_zoom.setText(f"{round(self.board.view.zoom * 100)}%")
-            for w in (self.st_res, self.st_fps, self.st_frame, self.st_pix):
+            for w in (self.st_res, self.st_fps, self.st_seq, self.st_frame, self.st_pix):
                 w.setText("")
             self.st_res.setToolTip(AC.plain_tip(tr("st.res"), tr("st.res.d")))
             return
         if self.mode == "browser":   # 썸네일 화면: 직전 영상 정보를 남기지 않는다(항목 수는 썸네일 위 줄에 있다)
-            for w in (self.st_zoom, self.st_res, self.st_fps, self.st_frame, self.st_pix):
+            for w in (self.st_zoom, self.st_res, self.st_fps, self.st_seq, self.st_frame, self.st_pix):
                 w.setText("")
             return
         c = self.canvas
@@ -1170,7 +1172,7 @@ class MainWindow(QMainWindow):
         self.st_res.setText(txt)
         self.st_res.setToolTip(tip)
         still = bool(p) and p.has_media and p.frame_count <= 1
-        self.st_fps.setText(f"{p.fps:g} fps" if p and p.source is not None and not still else "")
+        self._status_fps(p, still)
         self.st_frame.setText(getattr(self, "_frame_text", ""))
         if self._pix:
             r, g, b, a = (round(v * 255) for v in self._pix["rgba"])
@@ -1178,6 +1180,27 @@ class MainWindow(QMainWindow):
                                 f"RGBA {r} {g} {b} {a}")
         else:
             self.st_pix.setText("")
+
+    def _status_fps(self, p, still: bool):
+        """fps 칸·시퀀스 요약. 시퀀스: 「목표 24 / 실제 23.9fps」(재생 중), 정지는 목표만. 영상은 「24 fps」."""
+        src = p.source if p is not None else None
+        if p is None or src is None or still:
+            self.st_fps.setText("")
+            self.st_seq.setText("")
+            return
+        if not isinstance(src, Sequence):
+            self.st_fps.setText(f"{p.fps:g} fps")
+            self.st_seq.setText("")
+            return
+        s = self.sync
+        playing = s.playing and p is not None and not p.paused
+        speed = s.speed if s.direction > 0 else 1.0
+        kind, t, m = timefmt.fps_text(p.fps * speed, s.measured_fps if s.direction > 0 else None, playing)
+        self.st_fps.setText(tr("st.fps_live", t=t, m=m) if kind == "live" else tr("st.fps_target", t=t))
+        self.st_fps.setToolTip(AC.plain_tip(tr("st.fps"), tr("st.fps.d")))
+        a, b, n, f = timefmt.seq_summary(src.first, src.last, src.count, p.fps, src.padding)
+        self.st_seq.setText(tr("st.seq", a=a, b=b, n=n, fps=f))
+        self.st_seq.setToolTip(AC.plain_tip(tr("st.seq.name"), tr("st.seq.d")))
 
     # ================= 재생 조작 =================
     def seek_by(self, sec: float):

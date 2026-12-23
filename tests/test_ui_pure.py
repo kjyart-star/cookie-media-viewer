@@ -21,3 +21,18 @@ def test_pretty_keys():
     assert pretty("Alt+Left", mac=True) == "⌥←"
     assert pretty("Return", mac=False) == "Enter"
     assert pretty("Ctrl++", mac=False) == "Ctrl++"
+
+
+def test_status_fps_text():
+    f = timefmt.fps_text
+    assert f(24, None, False) == ("target", "24", "")
+    assert f(24, 23.94, False) == ("target", "24", "")          # 정지면 목표만
+    assert f(24, None, True) == ("target", "24", "")            # 표본 부족이면 목표만
+    assert f(23.976, 23.9, True) == ("live", "23.976", "23.9")
+    assert f(24, 0.0, True) == ("target", "24", "")
+
+
+def test_status_seq_summary():
+    assert timefmt.seq_summary(1001, 1096, 96, 24, 4) == ("1001", "1096", 96, "24")
+    assert timefmt.seq_summary(1, 120, 120, 23.976, 4) == ("0001", "0120", 120, "23.976")
+    assert timefmt.seq_summary(5, 9, 5, 24, 0) == ("5", "9", 5, "24")
