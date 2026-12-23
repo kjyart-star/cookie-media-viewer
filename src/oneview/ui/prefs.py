@@ -26,9 +26,10 @@ class SettingsDialog(QDialog):
         T = AC.plain_tip
 
         self.lang = QComboBox()
-        for code in ("auto", "ko", "en"):
-            self.lang.addItem(tr(f"lang.{code}"), code)
-        self.lang.setCurrentIndex(("auto", "ko", "en").index(i18n.setting()))
+        langs = ("auto", "ko", "en", "ja", "zh")
+        for code in langs:
+            self.lang.addItem(i18n.lang_name(code), code)
+        self.lang.setCurrentIndex(langs.index(i18n.setting()))
         self.lang.setToolTip(T(tr("set.language"), tr("set.language.d")))
 
         self.policy = QComboBox()

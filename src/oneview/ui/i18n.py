@@ -10,8 +10,12 @@ _setting = "auto"
 
 
 def lang_for_locale(name: str) -> str:
-    """시스템 언어가 한국어면 ko, 아니면 en"""
-    return "ko" if name.lower().startswith("ko") else "en"
+    """시스템 언어 -> ko / ja / zh(번체 포함) / en(그 밖)"""
+    n = name.lower()
+    for code in ("ko", "ja", "zh"):
+        if n.startswith(code):
+            return code
+    return "en"
 
 
 def system_lang() -> str:
@@ -19,9 +23,9 @@ def system_lang() -> str:
 
 
 def set_language(setting: str) -> str:
-    """setting: auto | ko | en. 실제로 쓰는 언어(ko/en)를 돌려준다."""
+    """setting: auto | ko | en | ja | zh. 실제로 쓰는 언어를 돌려준다."""
     global _lang, _setting
-    _setting = setting if setting in ("auto", "ko", "en") else "auto"
+    _setting = setting if setting in ("auto", "ko", "en", "ja", "zh") else "auto"
     _lang = system_lang() if _setting == "auto" else _setting
     return _lang
 
@@ -34,9 +38,25 @@ def setting() -> str:
     return _setting
 
 
+def _table(code: str) -> dict[str, str]:
+    """ja/zh 번역 표(처음 쓸 때 불러온다)"""
+    if code == "ja":
+        from .i18n_ja import STR as t
+    else:
+        from .i18n_zh import STR as t
+    return t
+
+
 def tr(key: str, /, **kw) -> str:
     v = STR.get(key)
-    s = key if v is None else (v[0] if _lang == "ko" else v[1])
+    if v is None:
+        s = key
+    elif _lang == "ko":
+        s = v[0]
+    elif _lang in ("ja", "zh"):
+        s = _table(_lang).get(key, v[1])
+    else:
+        s = v[1]
     return s.format(**kw) if kw else s
 
 
@@ -44,8 +64,12 @@ def has(key: str) -> bool:
     return key in STR
 
 
+_NATIVE = {"ko": "한국어", "en": "English", "ja": "日本語", "zh": "简体中文"}
+
+
 def lang_name(code: str) -> str:
-    return tr(f"lang.{code}")
+    """언어 이름은 어느 언어 화면에서든 자기 언어로"""
+    return _NATIVE.get(code) or tr(f"lang.{code}")
 
 
 STR: dict[str, tuple[str, str]] = {

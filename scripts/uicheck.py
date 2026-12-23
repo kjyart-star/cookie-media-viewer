@@ -755,8 +755,8 @@ for f in SRC.glob("ui/*.py"):
         if tok.type in (tokenize.STRING, tokenize.FSTRING_MIDDLE) and HANGUL.search(tok.string) and not tok.string.startswith(('"""', "'''")):
             left.append(f"{f.name}:{tok.start[0]}")
 check("코드에 화면용 한글 문구가 직접 남지 않음", not left, str(left[:6]))
-check("시스템 언어 규칙(ko → 한국어, 그 밖 → English)",
-      [i18n.lang_for_locale(n) for n in ("ko_KR", "ko", "en_US", "ja_JP", "fr_FR", "C")] == ["ko", "ko", "en", "en", "en", "en"])
+check("시스템 언어 규칙(ko → 한국어, ja → 일본어, zh → 중국어, 그 밖 → English)",
+      [i18n.lang_for_locale(n) for n in ("ko_KR", "ko", "en_US", "ja_JP", "zh_CN", "zh_TW", "fr_FR", "C")] == ["ko", "ko", "en", "ja", "zh", "zh", "en", "en"])
 
 
 def hangul_report(extra=()):
@@ -784,7 +784,8 @@ def hangul_report(extra=()):
                     pass
         if isinstance(w, QComboBox):
             for i in range(w.count()):
-                chk("콤보 " + n, w.itemText(i))
+                if w.itemData(i) not in ("ko", "ja", "zh"):  # 언어 콤보의 언어 이름은 자기 언어로 표시(설계)
+                    chk("콤보 " + n, w.itemText(i))
                 chk("콤보 풍선", w.itemData(i, 3) or "")
         if isinstance(w, QTableWidget):
             for r in range(w.rowCount()):
