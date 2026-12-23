@@ -81,3 +81,26 @@ def test_channel_and_seq_keys(os_name):
     pot = {"F", "D", "X", "C", "Z", "M", "J", "K", "L", "[", "]", "\\"}
     for a in ("ch_r", "ch_g", "ch_b", "ch_a"):
         assert not set(t(a)) & pot, a
+
+
+# 썸네일 화면 키가 다른 문맥의 키와 겹치는 곳: 그 화면에서는 썸네일 키가 먼저라 의도된 것만 허용한다.
+BROWSER_OVERRIDES = {("win", "F2"): {"open_folder", "browser_rename"}}   # 썸네일 화면의 F2 = 이름 바꾸기(폴더 열기는 이 화면에서 메뉴·버튼으로)
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+@pytest.mark.parametrize("preset", AC.PRESETS)
+def test_browser_keys_do_not_shadow_other_keys(os_name, preset):
+    by_key: dict[str, list[AC.Action]] = {}
+    for aid, a in AC.BY_ID.items():
+        if a.cb is None or a.fixed:
+            continue
+        for k in AC.table_keys(os_name, aid, preset):
+            by_key.setdefault(AC.canon(k), []).append(a)
+    seen = {}
+    for k, lst in by_key.items():
+        if any(a.ctx == AC.BROWSER for a in lst):
+            # 같은 키를 쓰는 보드 동작은 다른 화면이라 겹치지 않는다. 그 밖의 겹침은 허용 목록에 있어야 한다.
+            others = {a.id for a in lst if a.ctx not in (AC.BOARD,)}
+            if len(others) > 1:
+                seen[(os_name, k)] = others
+    assert all(BROWSER_OVERRIDES.get(key) == ids for key, ids in seen.items()), seen

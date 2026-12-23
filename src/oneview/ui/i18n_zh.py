@@ -915,6 +915,4 @@ STR: dict[str, str] = {
     "say.cache_off": "已关闭缓存,使用原文件播放",
     "say.cache_orig_on": "查看原文件",
     "say.cache_orig_off": "回到缓存",
-    "set.mac_native_fs": "使用 macOS 原生全屏(动画)",
-    "set.mac_native_fs.d": "关闭(默认)时,全屏会无动画地立即铺满屏幕。开启后使用 macOS 原生全屏(切换到独立桌面的效果,0.3~0.6 秒)。从下一次全屏起生效。",
 }

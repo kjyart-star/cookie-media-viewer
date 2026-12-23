@@ -47,3 +47,21 @@ def test_set_language_and_names():
             assert [i18n.lang_name(c) for c in ("ko", "en", "ja", "zh")] == ["한국어", "English", "日本語", "简体中文"]
     finally:
         i18n.set_language("ko")
+
+
+def _dup_keys(path):
+    """파이썬 dict 리터럴 안의 중복 키(뒤쪽이 앞쪽을 조용히 덮어씀)를 찾는다."""
+    import ast
+    import collections
+    from pathlib import Path
+    out = []
+    for n in ast.walk(ast.parse(Path(path).read_text(encoding="utf-8"))):
+        if isinstance(n, ast.Dict):
+            c = collections.Counter(ast.literal_eval(k) for k in n.keys if isinstance(k, ast.Constant))
+            out += [k for k, v in c.items() if v > 1]
+    return out
+
+
+@pytest.mark.parametrize("mod", [i18n, __import__("oneview.ui.i18n_ja", fromlist=["x"]), __import__("oneview.ui.i18n_zh", fromlist=["x"])])
+def test_no_duplicate_keys_in_literals(mod):
+    assert not _dup_keys(mod.__file__), _dup_keys(mod.__file__)
