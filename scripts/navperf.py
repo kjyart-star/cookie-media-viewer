@@ -417,8 +417,13 @@ def child(scenario: str, out: str, src: str):
         sync, delays, sent = [], [], 0
         PAINTS.clear(); RENDERS.clear(); LOADS.clear()
         start_src = cur_src()
-        names = [str(e.path) for e in es]
-        start_idx = next((i for i, n in enumerate(names) if Path(n).name == Path(str(start_src)).name), 0)
+        # 이동 순서는 앱이 쓰는 목록(win._neighbors)을 기준으로 한다(브라우저 모델 순서와 다를 수 있다).
+        if hasattr(win, "_neighbors"):
+            nb_es, start_idx = win._neighbors(start_src)
+        else:
+            nb_es = es
+            start_idx = next((i for i, e in enumerate(es) if Path(str(e.path)).name == Path(str(start_src)).name), 0)
+        n_files = len(nb_es)
         while sent < total:
             n = now()
             if n >= sched[sent]:
@@ -432,18 +437,27 @@ def child(scenario: str, out: str, src: str):
             app.processEvents()
             time.sleep(0.0005)
         t_sent = now()
+        exp_entry = nb_es[(start_idx + total) % n_files]   # 마지막 목적지 = 시작 위치 + 보낸 키 수(끝은 순환)
+        exp_path = str(exp_entry.path)
+        pend = getattr(win, "_step_pending", None)
+        # 마지막 키를 뗀다(키 뗌 시각이 「꾹 누르기 끝」). 이 시각부터 목적지가 그려지기까지를 잰다.
+        t_rel = now()
+        QApplication.sendEvent(target, QKeyEvent(QEvent.KeyRelease, Qt.Key_Down, Qt.NoModifier, "", False))
+        # 목적지가 실제로 그려질 때까지 기다린다(cur_src 는 로드 시작 시점에 이미 바뀌므로 완료 판정에 쓰지 않는다)
+        wait(lambda: drawn_after(sched[-1] - 0.005, exp_path) is not None, 20)
+        td = drawn_after(sched[-1] - 0.005, exp_path)
         fs = cur_src()
         final_name = Path(str(fs)).name if fs is not None else ""
-        final_path = next((n for n in names if Path(n).name == final_name), None)
-        end_idx = next((i for i, n in enumerate(names) if Path(n).name == final_name), -1)
-        wait(lambda: final_path is not None and drawn_after(sched[-1] - 5, final_path) is not None, 20)
-        td = drawn_after(sched[-1] - 5, final_path) if final_path else None
+        end_idx = next((i for i, e in enumerate(nb_es) if e.path.name == final_name), -1)
         row = dict(folder=label, keys=total, interval_ms=interval, hold_s=hold_sec,
                    wall_s=t_sent - t_start, handler_median_ms=statistics.median(sync), handler_max_ms=max(sync),
                    event_delay_median_ms=statistics.median(delays), event_delay_max_ms=max(delays),
                    loads=len(LOADS), drawn_files=len({r[2] for r in RENDERS}),
-                   moved=(end_idx - start_idx) % len(es), expect_moved=total % len(es),
-                   tail_ms=(td - sched[-1]) * 1000 if td else None, stall_max_ms=jit.max_since(t_start))
+                   moved=(end_idx - start_idx) % n_files, expect_moved=total % n_files,
+                   final_ok=(end_idx == (start_idx + total) % n_files),
+                   pending_at_release=pend is not None,
+                   tail_ms=max(0.0, (td - t_rel) * 1000) if td else None,
+                   stall_max_ms=jit.max_since(t_start))
         res.setdefault("hold", []).append(row)
         print("[hold]", row, flush=True)
 
@@ -526,8 +540,8 @@ def rows_from(data: dict) -> list[tuple[str, str, str]]:
         out.append(("④ 키 핸들러 중앙 / 최대 ms", f0(med([r['sync_ms'] for r in a['rows']])), f0(mx([r['sync_ms'] for r in a['rows']]))))
         out.append(("④ 루프 최대 정지 ms", "", f0(mx([r['stall_ms'] for r in a['rows']]))))
     for h in data.get("hold", []):
-        out.append((f"⑤ 꾹 누르기 {h['folder']} 33ms×{h['keys']}키 마지막 파일 뜨기까지 ms", f0(h["tail_ms"]),
-                    f"load {h['loads']}/{h['keys']}, 그려진 {h['drawn_files']}, 이동 {h['moved']}/{h['expect_moved']}"))
+        out.append((f"⑤ 꾹 누르기 {h['folder']} 33ms×{h['keys']}키 키 뗀 뒤 마지막 파일 뜨기까지 ms", f0(h["tail_ms"]),
+                    f"load {h['loads']}/{h['keys']}, 그려진 {h['drawn_files']}, 이동 {h['moved']}/{h['expect_moved']}, 목적지 {'일치' if h.get('final_ok') else '불일치'}"))
         out.append((f"⑤ 꾹 누르기 {h['folder']} 핸들러 중앙 / 최대 ms", f0(h["handler_median_ms"]), f0(h["handler_max_ms"])))
         out.append((f"⑤ 꾹 누르기 {h['folder']} 루프 최대 정지 ms", "", f0(h["stall_max_ms"])))
     return out
