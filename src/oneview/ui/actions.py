@@ -6,7 +6,7 @@
   2. ui/i18n.py 에 `"act.id"` (이름) 과 `"act.id.d"` (한 문장 설명) 의 ko/en
   3. 끝. 메뉴 항목·단축키·도움말·단축키 설정 창·풍선이 자동으로 따라온다.
 메뉴 경로: "file" "play" "view" "compare" "help" 또는 "play/loop" 처럼 하위 메뉴. None 이면 메뉴에 안 나옴(풍선·도움말 전용).
-키는 공백으로 구분(최대 2개, OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저) / browser(썸네일 화면일 때만, 같은 키의 다른 동작보다 먼저).
+키는 공백으로 구분(최대 2개, OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / video(소리 나는 영상·오디오일 때, 같은 키의 다른 동작보다 먼저) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저) / browser(썸네일 화면일 때만, 같은 키의 다른 동작보다 먼저).
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from PySide6.QtGui import QKeySequence
 from . import keytables
 from .i18n import has, tr
 
-ANY, STILL, MOTION, BOARD, BROWSER = "any", "still", "motion", "board", "browser"
+ANY, STILL, MOTION, BOARD, BROWSER, VIDEO = "any", "still", "motion", "board", "browser", "video"
 PRESETS = ("potplayer", "frame")
 DEFAULT_PRESET = "potplayer"
 MAX_KEYS = 2
@@ -158,8 +158,8 @@ ACTIONS: list = [
     A("ab_clear", "play", lambda w: w.sync.clear_ab(), ctx=MOTION),
     Sep("play"),
     A("mute", "play", lambda w: w.toggle_mute(), check="toggle"),
-    A("vol_up", "play", lambda w: w.vol_step(5), ctx=MOTION),
-    A("vol_down", "play", lambda w: w.vol_step(-5), ctx=MOTION),
+    A("vol_up", "play", lambda w: w.vol_step(5), ctx=VIDEO),
+    A("vol_down", "play", lambda w: w.vol_step(-5), ctx=VIDEO),
     Sub("play/audio", "_fill_audio"),
     Sub("play/sub", "_fill_sub"),
     A("load_sub", "play", lambda w: w.load_subtitle()),
@@ -492,6 +492,8 @@ def fixed_text(aid: str) -> str:
 def conflicts_ctx(a: str, b: str) -> bool:
     if BOARD in (a, b) or BROWSER in (a, b):   # 보드·썸네일 키는 그 화면에서만 쓰이고 그곳에서 다른 동작보다 앞서므로 같은 화면끼리만 겹친다
         return a == b
+    if VIDEO in (a, b):                        # 영상 키는 영상에서 같은 키의 (항상·영상·시퀀스) 동작보다 먼저 쓰인다
+        return STILL not in (a, b)
     return a == ANY or b == ANY or a == b
 
 
@@ -597,14 +599,17 @@ class KeyMap(QObject):
             self._idx = idx
         return self._idx
 
-    def lookup(self, strings: list[str], still: bool, board: bool = False, browser: bool = False) -> Action | None:
+    def lookup(self, strings: list[str], still: bool, board: bool = False, browser: bool = False,
+               sound: bool = False) -> Action | None:
         idx = self._index()
         want = BOARD if board else (BROWSER if browser else (STILL if still else MOTION))
+        wants = (VIDEO, want) if sound and want in (STILL, MOTION) else (want,)   # 활성 칸이 영상·오디오면 영상 키가 먼저
         for s in strings:
             cand = idx.get(s, [])
-            for a in cand:  # 문맥이 딱 맞는 것 먼저(보드 화면에서는 보드 동작이 먼저, 뷰어 화면에서는 보드 동작을 안 쓴다)
-                if a.ctx == want:
-                    return a
+            for w in wants:  # 문맥이 딱 맞는 것 먼저(보드 화면에서는 보드 동작이 먼저, 뷰어 화면에서는 보드 동작을 안 쓴다)
+                for a in cand:
+                    if a.ctx == w:
+                        return a
             for a in cand:
                 if a.ctx == ANY:
                     return a

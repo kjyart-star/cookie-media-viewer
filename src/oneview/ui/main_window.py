@@ -2075,9 +2075,16 @@ class MainWindow(QMainWindow):
         ps = [p for p in self.canvas.players() if p is not None and p.source is not None]
         return bool(ps) and all(p.has_media and p.frame_count <= 1 for p in ps)
 
+    def _active_has_sound(self) -> bool:
+        """활성 칸이 영상·오디오(소리 나는 것)인가. 이미지·시퀀스는 아니다. 휠 음량도 같은 기준."""
+        p = self.canvas.player(self.canvas.active_slot)
+        src = p.source if p is not None else None
+        return self.mode == "viewer" and src is not None and not isinstance(src, Sequence) and classify(src) in ("video", "audio")
+
     def keyPressEvent(self, e):
         k = AC.event_key(e)
-        a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still(), self.mode == "board", self.mode == "browser")
+        a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still(), self.mode == "board", self.mode == "browser",
+                      self._active_has_sound())
         if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
                 (self.mode == "board" and not self._board_key_ok(a)):
             return super().keyPressEvent(e)
@@ -2107,9 +2114,7 @@ class MainWindow(QMainWindow):
 
     def _wheel_volume(self, dy: int) -> bool:
         """휠 = 음량(영상·오디오를 볼 때). 이미지·시퀀스는 휠이 확대라서 False. Ctrl+휠은 캔버스가 확대로 처리한다."""
-        p = self.canvas.player(self.canvas.active_slot)
-        src = p.source if p is not None else None
-        if self.mode != "viewer" or src is None or isinstance(src, Sequence) or classify(src) not in ("video", "audio"):
+        if not self._active_has_sound():
             return False
         self._wheel_acc += dy
         n = int(self._wheel_acc / 120)
