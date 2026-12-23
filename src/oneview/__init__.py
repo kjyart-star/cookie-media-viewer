@@ -1,7 +1,7 @@
 """쿠키미디어 뷰어 (패키지 이름 oneview 는 내부용). 버전은 pyproject.toml 과 같아야 한다(테스트가 확인)."""
 import os
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 APP_ID = "CookieMediaViewer"   # ASCII 이름: 실행 파일·캐시 폴더·설정 조직/앱 이름
 
 
