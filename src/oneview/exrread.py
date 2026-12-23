@@ -179,6 +179,14 @@ def display_lut() -> np.ndarray:
     return np.clip(np.rint(np.power(v, 1.0 / DISPLAY_GAMMA) * 65535.0), 0, 65535).astype(np.uint16)
 
 
+def display_lut8() -> np.ndarray:
+    """half 비트(0..65535) -> 0..255 화면용 8bit 값(감마 2.2 적용, 0~1 밖은 잘림). 4K 전체 해상도로 60fps 를 내려는 8bit 캐시용"""
+    with np.errstate(invalid="ignore"):
+        v = np.arange(65536, dtype=np.uint16).view(np.float16).astype(np.float64)
+    v = np.clip(np.nan_to_num(v, nan=0.0, posinf=1.0, neginf=0.0), 0.0, 1.0)
+    return np.clip(np.rint(np.power(v, 1.0 / DISPLAY_GAMMA) * 255.0), 0, 255).astype(np.uint8)
+
+
 def exceeds_one(bits: np.ndarray) -> bool:
     """1.0 을 넘는 값(하이라이트)이 있는가 — 비트 0x3C00 보다 큰 양수. 음수·NaN 제외"""
     b = bits.reshape(-1)

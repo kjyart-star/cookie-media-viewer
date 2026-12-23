@@ -78,7 +78,7 @@ class Probe:
     ok: bool
     w: int = 0
     h: int = 0
-    deep: bool = False      # 16bit PPM 으로 만든다(EXR)
+    deep: bool = False      # 16bit PPM 으로 만든다(지금은 쓰지 않음 — EXR 도 8bit)
     exr: bool = False
     reason: str = ""        # ok 가 False 일 때 이유(상태줄용 짧은 글)
 
@@ -92,7 +92,7 @@ def probe(path) -> Probe:
             ex = exrread.probe(p)
             if not ex.ok:
                 return Probe(False, ex.w, ex.h, True, True, ex.reason)
-            return Probe(True, ex.w, ex.h, True, True)
+            return Probe(True, ex.w, ex.h, False, True)   # 8bit 비압축 PPM 으로 쓴다(전체 해상도 60fps 용)
         if ext not in _8BIT_EXT:
             return Probe(False, reason=f".{ext} 형식")
         from PIL import Image
@@ -144,7 +144,7 @@ def _lut():
     if _LUT is None:
         with _LUT_LOCK:
             if _LUT is None:
-                _LUT = exrread.display_lut()
+                _LUT = exrread.display_lut8()
     return _LUT
 
 
@@ -157,19 +157,19 @@ def _write_ppm(dst: Path, data: bytes | memoryview, w: int, h: int, maxval: int)
 
 
 def convert_frame(src: Path, dst: Path, level: int, exr: bool) -> bool:
-    """src 한 장을 level 해상도의 PPM(8bit, EXR 은 16bit 화면용 인코딩)으로 dst 에 쓴다. 반환: 1.0 을 넘는 값이 잘렸는가(EXR 만)"""
+    """src 한 장을 level 해상도의 PPM(8bit, EXR 은 감마 2.2 적용한 8bit)으로 dst 에 쓴다. 반환: 1.0 을 넘는 값이 잘렸는가(EXR 만)"""
     if exr:
         import numpy as np
 
         bits = exrread.read_bits(src)
         clipped = exrread.exceeds_one(bits)
-        out = _lut()[bits]                       # (h, w, 3) uint16
+        out = _lut()[bits]                       # (h, w, 3) uint8 — 감마 2.2 를 적용한 8bit 화면 값
         for _ in range({1: 0, 2: 1, 4: 2}[level]):
             h2, w2 = out.shape[0] // 2 * 2, out.shape[1] // 2 * 2
-            a = out[:h2, :w2].astype(np.uint32)
-            out = ((a[0::2, 0::2] + a[0::2, 1::2] + a[1::2, 0::2] + a[1::2, 1::2] + 2) >> 2).astype(np.uint16)
+            a = out[:h2, :w2].astype(np.uint16)
+            out = ((a[0::2, 0::2] + a[0::2, 1::2] + a[1::2, 0::2] + a[1::2, 1::2] + 2) >> 2).astype(np.uint8)
         h, w = out.shape[:2]
-        _write_ppm(dst, out.astype(">u2").tobytes(), w, h, 65535)
+        _write_ppm(dst, memoryview(np.ascontiguousarray(out)).cast("B"), w, h, 255)
         return clipped
     from PIL import Image
 
