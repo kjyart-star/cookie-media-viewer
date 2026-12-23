@@ -6,7 +6,7 @@
   2. ui/i18n.py 에 `"act.id"` (이름) 과 `"act.id.d"` (한 문장 설명) 의 ko/en
   3. 끝. 메뉴 항목·단축키·도움말·단축키 설정 창·풍선이 자동으로 따라온다.
 메뉴 경로: "file" "play" "view" "compare" "help" 또는 "play/loop" 처럼 하위 메뉴. None 이면 메뉴에 안 나옴(풍선·도움말 전용).
-키는 공백으로 구분(최대 2개, OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저).
+키는 공백으로 구분(최대 2개, OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저) / browser(썸네일 화면일 때만, 같은 키의 다른 동작보다 먼저).
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from PySide6.QtGui import QKeySequence
 from . import keytables
 from .i18n import has, tr
 
-ANY, STILL, MOTION, BOARD = "any", "still", "motion", "board"
+ANY, STILL, MOTION, BOARD, BROWSER = "any", "still", "motion", "board", "browser"
 PRESETS = ("potplayer", "frame")
 DEFAULT_PRESET = "potplayer"
 MAX_KEYS = 2
@@ -98,6 +98,7 @@ ACTIONS: list = [
     # ---------------- 파일 ----------------
     A("open", "file", lambda w: w.open_dialog()),
     A("open_folder", "file", lambda w: w.open_folder_dialog()),
+    A("open_sequence", "file", lambda w: w.open_sequence_dialog()),
     Sub("file/recent", "_fill_recent"),
     Sep("file"),
     A("policy_always", "file/policy", lambda w: w.set_policy("always"), check="policy"),
@@ -358,6 +359,8 @@ ACTIONS: list = [
     A("browser_open", None, grp="view", fixed=True),
     A("browser_reveal", None, grp="view"),
     A("browser_copy", None, grp="view"),
+    A("browser_rename", None, lambda w: w.browser_rename(), ctx=BROWSER, grp="view"),
+    A("browser_trash", None, lambda w: w.browser_trash(), ctx=BROWSER, grp="view"),
     A("mouse_dblclick", None, grp="view", fixed=True),
     A("mouse_open", None, grp="view", fixed=True),
     A("mouse_multi", None, grp="view", fixed=True),
@@ -485,7 +488,7 @@ def fixed_text(aid: str) -> str:
 
 
 def conflicts_ctx(a: str, b: str) -> bool:
-    if BOARD in (a, b):          # 보드 키는 보드 화면에서만 쓰이고 그곳에서 다른 동작보다 앞서므로 보드끼리만 겹친다
+    if BOARD in (a, b) or BROWSER in (a, b):   # 보드·썸네일 키는 그 화면에서만 쓰이고 그곳에서 다른 동작보다 앞서므로 같은 화면끼리만 겹친다
         return a == b
     return a == ANY or b == ANY or a == b
 
@@ -592,9 +595,9 @@ class KeyMap(QObject):
             self._idx = idx
         return self._idx
 
-    def lookup(self, strings: list[str], still: bool, board: bool = False) -> Action | None:
+    def lookup(self, strings: list[str], still: bool, board: bool = False, browser: bool = False) -> Action | None:
         idx = self._index()
-        want = BOARD if board else (STILL if still else MOTION)
+        want = BOARD if board else (BROWSER if browser else (STILL if still else MOTION))
         for s in strings:
             cand = idx.get(s, [])
             for a in cand:  # 문맥이 딱 맞는 것 먼저(보드 화면에서는 보드 동작이 먼저, 뷰어 화면에서는 보드 동작을 안 쓴다)

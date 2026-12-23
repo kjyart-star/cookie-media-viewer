@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QAbstractItemView, QMenu, QStyle, QStyledItemDeleg
 
 from ..media import disp
 from . import actions as AC
-from . import places
+from . import fileops, places
 from .i18n import language, tr
 from .icons import icon
 from .theme import ACCENT, BG1, BG2, BG3, FG, FG_DIM, FG_OFF
@@ -179,6 +179,7 @@ class _View(QTreeView):
 
 class Sidebar(QWidget):
     navigateRequested = Signal(object)       # Path — 항목을 눌렀다
+    fsChanged = Signal(str, object, object)  # (rename|trash|mkdir, 경로, 새 경로|None) — 우클릭 메뉴로 폴더를 바꿨다
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -626,7 +627,77 @@ class Sidebar(QWidget):
             a.setEnabled(_key(path) not in std and places.is_dir(path))
         for text, fn in extra:
             m.addAction(text, fn).setToolTip(T("sidebar_list"))
+        m.addSeparator()
+        mac = sys.platform == "darwin"
+        m.addAction(tr("br.menu.reveal_mac" if mac else "br.menu.reveal_win"), lambda: self.reveal_folder(path)).setToolTip(T("browser_reveal"))
+        m.addAction(tr("br.menu.copy"), lambda: self.copy_path(path)).setToolTip(T("browser_copy"))
+        m.addSeparator()
+        ok = places.is_dir(path)
+        a = m.addAction(tr("sb.new_folder"), lambda: self.make_folder(path))
+        a.setEnabled(ok and os.access(path, os.W_OK))
+        a.setToolTip(T("sidebar_list"))
+        prot = not ok or self.is_protected(path)
+        a = m.addAction(tr("br.menu.rename"), lambda: self.rename_folder(path))
+        a.setEnabled(not prot)
+        a.setToolTip(T("browser_rename"))
+        a = m.addAction(tr("br.menu.trash"), lambda: self.trash_folder(path))
+        a.setEnabled(not prot)
+        a.setToolTip(T("browser_trash"))
         return m
+
+    # ---------- 파일 작업(우클릭) ----------
+    def is_protected(self, path) -> bool:
+        """이름 바꾸기·휴지통을 막는 폴더: 기본 폴더·홈·볼륨 뿌리·파일시스템 뿌리"""
+        k = _key(path)
+        keep = {_key(p) for _k, _n, p in places.standard_places()} | {_key(p) for _k, _n, p in places.locations()}
+        keep.add(_key(Path.home()))
+        return k in keep or Path(path).parent == Path(path)
+
+    def reveal_folder(self, path):
+        from .browser import reveal
+        reveal(Path(path))
+
+    def copy_path(self, path):
+        fileops.copy_paths([path])
+
+    def make_folder(self, path):
+        new = fileops.new_folder(self, Path(path))
+        if new is not None:
+            self.rescan(path)
+            self.fsChanged.emit("mkdir", Path(path), new)
+
+    def rename_folder(self, path):
+        old = Path(path)
+        new = fileops.rename_path(self, old)
+        if new is not None:
+            fileops.places_follow(self.cfg, old, new)
+            self.rescan(old.parent)
+            self.fsChanged.emit("rename", old, new)
+
+    def trash_folder(self, path):
+        old = Path(path)
+        ok, bad = fileops.trash_paths(self, [old], fileops.trash_text([(disp(old.name or str(old)), 0, True)]))
+        if ok:
+            fileops.places_follow(self.cfg, old, None)
+            self.rescan(old.parent)
+            self.fsChanged.emit("trash", old, None)
+        elif bad:
+            fileops.warn(self, tr("fo.trash.fail", name=disp(old.name)))
+
+    def rescan(self, path):
+        """이미 펼쳐 읽은 같은 경로의 항목들(여러 구역에 있을 수 있다)의 하위 폴더를 다시 읽는다"""
+        k = _key(path)
+
+        def walk(parent):
+            for r in range(parent.rowCount()):
+                c = parent.child(r)
+                if c is None:
+                    continue
+                if c.data(R_PATH) and _key(c.data(R_PATH)) == k and c.data(R_STATE) == ST_DONE:
+                    self._load(c)
+                walk(c)
+        for h in self.heads.values():
+            walk(h)
 
     def _menu_at(self, pos: QPoint):
         it = self._item(self.tree.indexAt(pos))

@@ -2186,8 +2186,240 @@ win.set_channel("rgb")
 use_os("win")
 shot("seq_final")
 
-# ---- 도구 줄: 글자가 「…」 로 잘리지 않는다 ----
-win.set_folder_open('thumbs'); br_ = win.browser
+# ---- 파인더식 파일 작업: 우클릭 메뉴·이름 바꾸기·휴지통·새 폴더·경로 복사·키·시퀀스 열기·최근 폴더 정리·도구 줄 잘림 ----
+import shutil as _sh  # noqa: E402
+from PIL import Image as _Img  # noqa: E402
+from PySide6.QtWidgets import QFileDialog as _QFD, QMenu as _QMenu  # noqa: E402
+from oneview.media import Sequence as _Seq  # noqa: E402
+from oneview.ui import fileops as FO_, places as PL_  # noqa: E402
+
+_SCR = Path("/private/tmp/claude-501/s/628270801748/scratchpad")
+FOD = _SCR / f"fo_{int(time.time())}"      # 이 구역의 이름 바꾸기·휴지통·새 폴더는 전부 이 임시 폴더 안에서만
+FOT = _SCR / f"fo_{int(time.time())}_trash"  # 가짜 휴지통(실제 휴지통에 넣지 않는다)
+CTXD = _SCR / "ctx"
+for _d in (FOD, FOT, CTXD, FOD / "sub"):
+    _d.mkdir(parents=True, exist_ok=True)
+for _n in ("x1.png", "x2.png", "y.png", "keep.png"):
+    _Img.new("RGB", (32, 18), (90, 30, 30)).save(FOD / _n)
+for _i in range(1, 49):
+    _Img.new("RGB", (32, 18), (30, 90, 30)).save(FOD / f"seq_{_i:04d}.png")
+_rec = {"ask": [], "conf": [], "trash": [], "clip": [], "warn": []}
+_o = dict(ask=FO_.ask_text, conf=FO_.confirm, trash=FO_.trash, clip=FO_.clip_set, warn=FO_.warn)
+_ans: list = []
+_conf_ret = [True]
+
+
+def _fake_ask(parent, title, label, text=""):
+    _rec["ask"].append((title, label, text))
+    return _ans.pop(0) if _ans else None
+
+
+def _fake_conf(parent, title, text, ok_text):
+    _rec["conf"].append(text)
+    return _conf_ret[0]
+
+
+def _fake_trash(p):
+    _rec["trash"].append(str(p))
+    _sh.move(str(p), str(FOT / (str(len(_rec["trash"])) + "_" + Path(p).name)))   # 가짜 휴지통으로
+    return True
+
+
+FO_.ask_text, FO_.confirm, FO_.trash = _fake_ask, _fake_conf, _fake_trash
+FO_.clip_set = lambda t: _rec["clip"].append(t)
+FO_.warn = lambda parent, t: _rec["warn"].append(t)
+
+win.set_folder_open("thumbs"); win.show_browser(); win.browser.navigate(FOD); br_ = win.browser
+wait(lambda: br_.folder == FOD and len(br_.model.items) >= 7); pump(300)
+_names = lambda: [i.name for i in br_.model.items]  # noqa: E731
+check("파일 작업 준비: 폴더·낱장·시퀀스 묶음이 나열", any("seq_" in n for n in _names()) and "sub" in _names() and "y.png" in _names(), str(_names()))
+
+
+def settle():
+    wait(lambda: br_._scan is not None and not br_._loading); pump(150)
+
+
+def _sel(*ns):
+    settle()
+    sm = br_.view.selectionModel()
+    sm.clearSelection()
+    for k, n in enumerate(ns):
+        ix = br_.model.index(index_of_(n))
+        sm.select(ix, QItemSelectionModel.Select)
+        if k == 0:
+            br_.view.setCurrentIndex(ix)
+            sm.select(ix, QItemSelectionModel.Select)
+
+
+def index_of_(n):
+    return next(k for k, i in enumerate(br_.model.items) if i.name == n or n in i.name)
+
+
+# 우클릭 메뉴 항목·활성(메뉴가 뜨면 타이머가 잡아서 캡처하고 닫는다)
+from PySide6.QtCore import QTimer as _QT  # noqa: E402
+_menus = []
+
+
+def ctx_menu(*ns, grab=None):
+    _sel(*ns)
+
+    def cb():
+        mm = br_._menu_obj
+        _menus.append(mm)
+        if grab:
+            mm.adjustSize()
+            mm.grab().save(str(CTXD / grab))
+        mm.close()
+    _QT.singleShot(300, cb)
+    br_._menu(br_.view.visualRect(br_.model.index(index_of_(ns[0]))).center())
+    return _menus[-1]
+
+
+def acts(m):
+    return {a.text(): a for a in m.actions() if a.text()}
+
+
+m_ = ctx_menu("y.png", grab="ctx_thumb_file.png")
+_a = acts(m_)
+check("썸네일 우클릭: Finder 에서 보기·경로 복사·이름 바꾸기·휴지통으로 이동", all(tr_ in _a for tr_ in (tr("br.menu.reveal_mac"), tr("br.menu.copy"), tr("br.menu.rename"), tr("br.menu.trash"))), str(list(_a)))
+check("우클릭 파일: 이름 바꾸기·휴지통 활성", _a[tr("br.menu.rename")].isEnabled() and _a[tr("br.menu.trash")].isEnabled())
+m_ = ctx_menu("seq_")
+_a = acts(m_)
+check("시퀀스 묶음 우클릭: 이름 바꾸기 비활성·휴지통 활성", not _a[tr("br.menu.rename")].isEnabled() and _a[tr("br.menu.trash")].isEnabled())
+check("시퀀스 묶음 이름 바꾸기 호출해도 아무 일 없음", not br_.rename_selected() and (FOD / "seq_0001.png").exists())
+
+# 경로 복사(가짜 클립보드)
+_rec["clip"].clear(); _sel("y.png"); br_.copy_selected_paths()
+check("경로 복사: 클립보드 쓰기 함수에 전체 경로", _rec["clip"] == [str(FOD / "y.png")], str(_rec["clip"]))
+
+# 이름 바꾸기
+_ans[:] = ["x1.png", None]
+_sel("y.png"); r_ = br_.rename_selected()
+check("이름 바꾸기: 같은 이름이 있으면 거절(경고·파일 그대로)", not r_ and (FOD / "y.png").exists() and len(_rec["warn"]) == 1 and "x1.png" in _rec["warn"][0], str(_rec["warn"]))
+check("이름 바꾸기 입력창에 확장자 유지 안내(.png)", ".png" in _rec["ask"][0][1], _rec["ask"][0][1])
+_ans[:] = ["z.png"]
+_sel("y.png"); r_ = br_.rename_selected()
+check("이름 바꾸기: 파일이 바뀌고 목록이 바로 갱신", r_ and (FOD / "z.png").exists() and not (FOD / "y.png").exists() and wait(lambda: "z.png" in _names() and "y.png" not in _names()), str(_names()))
+check("이름 바꾼 파일이 선택됨", wait(lambda: [i.name for i in br_.selected_items()] == ["z.png"]), str([i.name for i in br_.selected_items()]))
+_ans[:] = ["a/b.png", "  "]
+_sel("z.png"); br_.rename_selected()
+check("이름 바꾸기: / 가 든 이름·빈 이름 거절", (FOD / "z.png").exists() and len(_rec["warn"]) >= 3)
+_ans[:] = ["Z.png"]
+_sel("z.png"); br_.rename_selected()
+check("이름 바꾸기: 대소문자만 바꾸기 허용", wait(lambda: "Z.png" in os.listdir(FOD)), str(os.listdir(FOD)))
+
+# 열려 있던 파일이 이름이 바뀌면 뷰어 슬롯이 닫힌다
+win.open_paths([str(FOD / "x2.png")]); _rd = ready([0]); win.show_browser(); br_.navigate(FOD); settle(); pump(200)
+_ans[:] = ["x2b.png"]; _sel("x2.png"); br_.rename_selected(); pump(200)
+check("열려 있던 파일 이름 바꾸면 슬롯이 안전하게 비워짐", _rd and (FOD / "x2b.png").exists() and (cv.player(0) is None or cv.player(0).source is None))
+
+# 휴지통
+_rec["conf"].clear(); _rec["trash"].clear()
+_conf_ret[0] = False
+_sel("keep.png"); br_.trash_selected()
+check("휴지통: 확인에서 취소하면 아무것도 안 옮김", (FOD / "keep.png").exists() and not _rec["trash"] and len(_rec["conf"]) == 1)
+_conf_ret[0] = True
+_sel("keep.png"); br_.trash_selected()
+check("휴지통: 확인 뒤 moveToTrash 호출(가짜)·목록 갱신", _rec["trash"] == [str(FOD / "keep.png")] and wait(lambda: "keep.png" not in _names()), str(_rec["trash"]))
+_rec["conf"].clear(); _rec["trash"].clear()
+_sel("x1.png", "x2b.png"); br_.trash_selected()
+check("휴지통: 여러 개 선택이면 확인 문구에 개수(2)", "2" in _rec["conf"][0] and len(_rec["trash"]) == 2, _rec["conf"][0])
+_rec["conf"].clear(); _rec["trash"].clear()
+
+# 시퀀스 열기(파일 메뉴): 하나 골라도 전체를 시퀀스로 열고 재생
+_orig_gof = _QFD.getOpenFileName
+_QFD.getOpenFileName = staticmethod(lambda *a, **k: (str(FOD / "seq_0003.png"), ""))
+win.set_open_autoplay(False)
+win.qact["open_sequence"].trigger(); ready([0]); pump(500)
+_ps = cv.player(0)
+check("파일 메뉴 「시퀀스 열기…」: 묶음 전체가 시퀀스로 열림", _ps is not None and isinstance(_ps.source, _Seq) and _ps.source.count == 48, str(_ps and type(_ps.source)))
+check("시퀀스 열기 뒤 재생 중", wait(lambda: sync.playing, 3))
+sync.pause()
+check("시퀀스가 아닌 파일을 고르면 열지 않음", not win.open_sequence(FOD / "nothere.png"))
+_QFD.getOpenFileName = _orig_gof
+win.set_open_autoplay(False)
+win.show_browser(); br_.navigate(FOD); settle()
+
+# 시퀀스 묶음 휴지통 = N장 모두, 열려 있던 시퀀스는 슬롯이 비워짐
+win.open_sequence(FOD / "seq_0002.png"); ready([0]); sync.pause()
+win.show_browser(); br_.navigate(FOD); settle()
+_sel("seq_"); br_.trash_selected(); pump(300)
+check("휴지통: 시퀀스 묶음은 「N장 모두」(48) 문구·프레임 48개 모두", "48" in _rec["conf"][-1] and len(_rec["trash"]) == 48, _rec["conf"][-1])
+check("휴지통: 열려 있던 시퀀스는 슬롯이 비워짐", cv.player(0) is None or cv.player(0).source is None)
+check("휴지통: 시퀀스 프레임이 목록에서 사라짐", wait(lambda: not any("seq_" in n for n in _names())), str(_names()))
+
+# 사이드바 폴더 메뉴·새 폴더·이름 바꾸기·휴지통·즐겨찾기
+sb_ = br_.sidebar
+_fav_cfg = win.cfg
+_sub = FOD / "sub"
+sm_ = sb_._fav_menu(str(_sub)); _a = acts(sm_)
+check("사이드바 폴더 우클릭: 즐겨찾기에 추가·Finder·경로 복사·새 폴더·이름 바꾸기·휴지통",
+      all(k in _a for k in (tr("fav.add_item"), tr("br.menu.reveal_mac"), tr("br.menu.copy"), tr("sb.new_folder"), tr("br.menu.rename"), tr("br.menu.trash"))), str(list(_a)))
+sm_.adjustSize(); sm_.grab().save(str(CTXD / "ctx_sidebar_folder.png"))
+check("사이드바: 즐겨찾기 폴더는 「제거」로 바뀜", (places_ := PL_.add_favorite(_fav_cfg, _sub)) and tr("sb.remove") in acts(sb_._fav_menu(str(_sub))))
+PL_.remove_favorite(_fav_cfg, _sub)
+_home_m = acts(sb_._fav_menu(str(Path.home())))
+check("사이드바: 홈 폴더는 이름 바꾸기·휴지통 비활성", not _home_m[tr("br.menu.rename")].isEnabled() and not _home_m[tr("br.menu.trash")].isEnabled())
+_ans[:] = ["새로 만든"]
+sb_.make_folder(str(FOD)); pump(300)
+check("사이드바 새 폴더: 폴더가 생기고 열려 있던 목록이 바로 갱신", (FOD / "새로 만든").is_dir() and wait(lambda: "새로 만든" in _names()), str(_names()))
+_ans[:] = ["새로 만든"]
+sb_.make_folder(str(FOD)); pump(100)
+check("새 폴더: 같은 이름이면 거절", len([w for w in _rec["warn"] if "새로 만든" in w]) >= 1)
+_rec["warn"].clear()
+_ans[:] = ["sub2"]
+PL_.add_favorite(_fav_cfg, _sub)
+sb_.rename_folder(str(_sub)); pump(300)
+check("사이드바 폴더 이름 바꾸기: 폴더·즐겨찾기 경로·목록 갱신", (FOD / "sub2").is_dir() and not _sub.exists() and str(FOD / "sub2") in PL_.favorites(_fav_cfg)
+      and wait(lambda: "sub2" in _names() and "sub" not in _names()), str(PL_.favorites(_fav_cfg)))
+_rec["conf"].clear(); _rec["trash"].clear()
+sb_.trash_folder(str(FOD / "sub2")); pump(300)
+check("사이드바 폴더 휴지통: 확인 문구에 폴더 이름·가짜 휴지통 호출·즐겨찾기에서 빠짐·목록 갱신",
+      "sub2" in _rec["conf"][0] and _rec["trash"] == [str(FOD / "sub2")] and str(FOD / "sub2") not in PL_.favorites(_fav_cfg)
+      and wait(lambda: "sub2" not in _names()), _rec["conf"][0])
+# 보고 있던 폴더 자체를 사이드바에서 이름 바꾸면 따라간다
+_cd = FOD / "child"; _cd.mkdir(); br_.navigate(_cd); wait(lambda: br_.folder == _cd)
+_ans[:] = ["child2"]; sb_.rename_folder(str(_cd)); pump(400)
+check("보고 있던 폴더를 이름 바꾸면 새 이름의 같은 폴더로 따라감", br_.folder == FOD / "child2", str(br_.folder))
+_conf_ret[0] = True; sb_.trash_folder(str(FOD / "child2")); pump(400)
+check("보고 있던 폴더를 휴지통으로 보내면 위 폴더로 이동", br_.folder == FOD, str(br_.folder))
+
+# 키: 윈도우 F2·Delete (썸네일에서만), 뷰어에서는 동작 안 함
+_rec["conf"].clear(); _rec["ask"].clear()
+_cfd = []
+_oofd = win.open_folder_dialog
+win.open_folder_dialog = lambda: _cfd.append(1)
+win.show_browser(); br_.navigate(FOD); settle()
+_sel("Z.png"); br_.view.setFocus()
+_ans[:] = [None]
+QTest.keyClick(br_.view, Qt.Key_F2); pump(150)
+check("윈도우 F2(썸네일): 이름 바꾸기 입력창(폴더 열기 아님)", len(_rec["ask"]) == 1 and not _cfd, str(_rec["ask"]))
+_conf_ret[0] = False
+QTest.keyClick(br_.view, Qt.Key_Delete); pump(150)
+check("윈도우 Delete(썸네일): 휴지통 확인 대화상자", len(_rec["conf"]) == 1 and (FOD / "Z.png").exists())
+win.show_viewer(); _rec["conf"].clear(); _rec["ask"].clear()
+QTest.keyClick(cv, Qt.Key_Delete); pump(100)
+check("뷰어 화면에서는 Delete 가 휴지통을 부르지 않음", not _rec["conf"])
+win.open_folder_dialog = _oofd
+use_os("mac")
+win.show_browser(); br_.navigate(FOD); settle(); _sel("Z.png"); br_.view.setFocus()
+_f0 = br_.folder
+QTest.keyClick(br_.view, Qt.Key_Backspace, Qt.ControlModifier); pump(150)
+check("맥 ⌘⌫(썸네일): 휴지통 확인 대화상자, 위 폴더로 올라가지 않음", len(_rec["conf"]) == 1 and br_.folder == _f0 and (FOD / "Z.png").exists())
+QTest.keyClick(br_.view, Qt.Key_Backspace); pump(300)
+check("맥 Backspace 는 여전히 위 폴더로", wait(lambda: br_.folder == FOD.parent))
+use_os("win")
+check("단축키 표: 이름 바꾸기 윈도우 F2·맥 없음, 휴지통 윈도우 Delete·맥 ⌘⌫",
+      AC.table_keys("win", "browser_rename") == ("F2",) and AC.table_keys("mac", "browser_rename") == () and
+      AC.table_keys("win", "browser_trash") == ("Delete",) and AC.table_keys("mac", "browser_trash") == ("Ctrl+Backspace",))
+
+# 최근 폴더: 없는 폴더는 사이드바에 안 보이고 저장 목록에서도 빠진다
+win.cfg.setValue(PL_.RECENT_KEY, [str(FOD), "/nonexistent/zzz_gone", "/nonexistent/yyy"])
+_rows = sb_._rows()["recent"]
+check("최근: 존재하지 않는 폴더는 사이드바 행에서 제외", [str(r[2]) for r in _rows] == [str(FOD)], str([str(r[2]) for r in _rows]))
+sb_.load(win.cfg)
+check("최근: 불러올 때 저장된 목록에서도 없는 폴더 삭제", PL_.recent_dirs(win.cfg) == [str(FOD)], str(PL_.recent_dirs(win.cfg)))
+
 # 도구 줄: 한국어·영어·일본어·중국어 × 창 너비 1100/1280/1600 에서 글자가 「…」 로 잘리거나 가려진 것이 없다
 from PySide6.QtWidgets import QCheckBox as _CB, QLabel as _LB, QToolButton as _TB  # noqa: E402
 win.show_browser(); br_.navigate(MEDIA); wait(lambda: br_.folder == MEDIA); pump(300)
@@ -2204,7 +2436,9 @@ for _lg in ("ko", "en", "ja", "zh"):
                 _clip.append((_lg, _w, _c.text(), _c.width(), need))
 check("도구 줄: 4개 언어 × 너비 1100/1280/1600 에서 잘린 글자 없음", not _clip, str(_clip[:5]))
 win.set_language("ko"); win.resize(int(os.environ.get("UI_W", 1280)), 780); pump(300)
+win.grab().save(str(CTXD / "toolbar_1280_ko.png"))
 
+FO_.ask_text, FO_.confirm, FO_.trash, FO_.clip_set, FO_.warn = _o["ask"], _o["conf"], _o["trash"], _o["clip"], _o["warn"]
 
 # 설정 저장
 win.set_policy("ask")

@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from ..media import Sequence, classify, disp, natural_key
 from . import actions as AC
-from . import places, theme, thumbs
+from . import fileops, places, theme, thumbs
 from .icons import icon
 from .entries import Entry, FolderPrefs, folder_prefs, seq_id, seq_label, split_sequences
 from .i18n import tr
@@ -717,7 +717,7 @@ class GridView(QListView):
                     self.activatedItem.emit(ix)
             e.accept()
             return
-        if k == Qt.Key_Backspace or (k == Qt.Key_Up and m & Qt.ControlModifier):
+        if (k == Qt.Key_Backspace and not m & Qt.ControlModifier) or (k == Qt.Key_Up and m & Qt.ControlModifier):   # ⌘⌫ 는 휴지통 키
             self.upRequested.emit()
             e.accept()
             return
@@ -879,6 +879,7 @@ class Browser(QWidget):
     folderChanged = Signal(object)
     sidebarToggled = Signal(bool)        # 사이드바를 접거나 폈다(메뉴 체크·단추 동기)
     folderPicked = Signal(object)        # 바깥에 놓인 사이드바에서 폴더를 골랐다(external_sidebar=True 일 때)
+    pathsGone = Signal(list)             # [경로 문자열] — 이름이 바뀌었거나 휴지통으로 간 파일·폴더(열려 있던 것은 창이 닫는다)
     notice = Signal(str)                 # 상태 줄에 띄울 알림(예: 5개 이상 골라 앞의 4개만 비교로 보냄)
     seqPrefsChanged = Signal(object)     # 폴더(Path) — 그 폴더의 시퀀스 묶기·펼치기 설정이 바뀌었다(패널 등 다른 목록이 refresh_seq_prefs 로 따라간다)
 
@@ -1066,6 +1067,7 @@ class Browser(QWidget):
             self.view.dragState.connect(self.tray.setVisible)
             self.sidebar = Sidebar()
             self.sidebar.navigateRequested.connect(self._sidebar_go)
+            self.sidebar.fsChanged.connect(self._sidebar_fs)
             self.b_sidebar.setChecked(True)
             self.b_sidebar.clicked.connect(lambda _c=False: self.set_sidebar(self.b_sidebar.isChecked()))
             if self.external_sidebar:
@@ -1759,10 +1761,94 @@ class Browser(QWidget):
         m.addSeparator()
         a = m.addAction(tr("br.menu.reveal_mac" if sys.platform == "darwin" else "br.menu.reveal_win"), lambda: reveal(sel[0].path))
         a.setToolTip(T("browser_reveal"))
-        a = m.addAction(tr("br.menu.copy"), lambda: QGuiApplication.clipboard().setText("\n".join(str(i.path) for i in sel)))
+        a = m.addAction(tr("br.menu.copy"), lambda: self.copy_selected_paths(sel))
         a.setToolTip(T("browser_copy"))
+        m.addSeparator()
+        a = m.addAction(tr("br.menu.rename"), self.rename_selected)
+        a.setEnabled(len(sel) == 1 and sel[0].kind != "seq")     # 시퀀스 묶음은 파일 여러 개라 이름 바꾸기 없음(낱장으로 펼치면 가능)
+        a.setToolTip(T("browser_rename"))
+        a = m.addAction(tr("br.menu.trash"), self.trash_selected)
+        a.setToolTip(T("browser_trash"))
         self._menu_obj = m
         m.exec(self.view.viewport().mapToGlobal(pos))
+
+    # ---------- 파일 작업(우클릭·키): 이름 바꾸기·휴지통·경로 복사 ----------
+    def copy_selected_paths(self, sel=None):
+        sel = self.selected_items() if sel is None else sel
+        if sel:
+            fileops.copy_paths([i.path for i in sel])
+            self.notice.emit(tr("fo.copied"))
+
+    def rename_selected(self) -> bool:
+        sel = self.selected_items()
+        if len(sel) != 1 or sel[0].kind == "seq" or self.folder is None:
+            return False
+        old = sel[0].path
+        new = fileops.rename_path(self, old)
+        if new is None:
+            return False
+        if sel[0].kind == "folder":
+            fileops.places_follow(self.cfg, old, new)
+        self.pathsGone.emit([str(old)])
+        self.notice.emit(tr("fo.rename.done", name=disp(new.name)))
+        self._start(self.folder, new)
+        if not self.compact:
+            self.sidebar.rescan(self.folder)
+        return True
+
+    def trash_selected(self) -> bool:
+        sel = self.selected_items()
+        if not sel or self.folder is None:
+            return False
+        paths: list[Path] = []
+        info: list[tuple[str, int, bool]] = []
+        for it in sel:
+            if it.kind == "seq" and it.seq is not None:
+                fr = [it.seq.path_for(n) for n in it.seq.numbers]
+                paths += fr
+                info.append((it.name, len(fr), False))
+            else:
+                paths.append(it.path)
+                info.append((it.name, 0, it.kind == "folder"))
+        ok, bad = fileops.trash_paths(self, paths, fileops.trash_text(info))
+        if bad:
+            self.notice.emit(tr("fo.trash.fail", name=disp(bad[0].name)))
+        if not ok:
+            return False
+        for it in sel:
+            if it.kind == "folder" and it.path in ok:
+                fileops.places_follow(self.cfg, it.path, None)
+        self.pathsGone.emit([str(p) for p in ok])
+        if not bad:
+            self.notice.emit(tr("fo.trash.done", n=len(sel)))
+        self._start(self.folder, None)
+        if not self.compact:
+            self.sidebar.rescan(self.folder)
+        return True
+
+    def _sidebar_fs(self, kind: str, path, new):
+        """사이드바 우클릭으로 폴더를 만들거나 이름을 바꾸거나 휴지통으로 보냈다: 보고 있던 폴더가 영향받으면 따라간다."""
+        path = Path(path)
+        here = self.folder
+        if kind == "mkdir":
+            self.notice.emit(tr("fo.newfolder.done", name=disp(Path(new).name)))
+            if here == path:
+                self.reload()
+            return
+        self.pathsGone.emit([str(path)])
+        inside = here is not None and (here == path or path in here.parents)
+        if kind == "rename":
+            self.notice.emit(tr("fo.rename.done", name=disp(Path(new).name)))
+            if inside:
+                self._start(Path(new) / here.relative_to(path), None)
+            elif here == path.parent:
+                self.reload()
+        else:
+            self.notice.emit(tr("fo.trash.done", n=1))
+            if inside:
+                self.navigate(path.parent, push=False)
+            elif here == path.parent:
+                self.reload()
 
     # ---------- 크기·이름 ----------
     def set_thumb_size(self, v: int):

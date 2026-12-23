@@ -424,6 +424,9 @@ class MainWindow(QMainWindow):
         b.folderPicked.connect(self.show_browser)       # 사이드바 폴더 → 썸네일 화면(뷰어 중이면 돌아간다)
         b.compareRequested.connect(self.send_compare)
         b.notice.connect(self.say)
+        b.pathsGone.connect(self._paths_gone)
+        self.panel.br.pathsGone.connect(self._paths_gone)
+        self.panel.br.notice.connect(self.say)
         b.viewerRequested.connect(self.show_viewer)
         b.slotDropped.connect(self.load_into_slot)
         b.folderChanged.connect(lambda _f: self._update_title())
@@ -584,6 +587,57 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, tr("dlg.open_folder"), self._start_dir())
         if d:
             self.open_paths([d])
+
+    def open_sequence_dialog(self):
+        """파일 메뉴 「시퀀스 열기…」: 시퀀스의 파일 하나를 고르면 그 묶음 전체를 시퀀스로 열고 재생한다."""
+        exts = " ".join(f"*.{e}" for e in sorted(media.IMAGE_EXT))
+        f, _ = QFileDialog.getOpenFileName(self, tr("dlg.open_seq"), self._start_dir(), f"{tr('filter.image')} ({exts});;{tr('filter.all')} (*)")
+        if f:
+            self.open_sequence(Path(f))
+
+    def open_sequence(self, p: Path) -> bool:
+        seq = detect_sequence(p) if Path(p).exists() else None
+        if seq is None:
+            self.say(tr("say.not_seq_file", name=disp(Path(p).name)))
+            return False
+        e = Entry(seq.path_for(seq.first), "seq", seq, 0)
+        self.cfg.setValue("last_dir", str(seq.folder))
+        self.panel.set_folder(seq.folder)
+        self.show_viewer()
+        self._load_entries([e], self.canvas.active_slot)
+        if not self.open_autoplay:
+            self.sync.start()          # 「열고 재생」: 열기 자동 재생이 꺼져 있어도 이 메뉴는 재생한다
+        self._add_recent(e.path)
+        return True
+
+    # ---- 썸네일 화면의 파일 작업(이름 바꾸기·휴지통) ----
+    def browser_rename(self):
+        if self.mode == "browser":
+            self.browser.rename_selected()
+
+    def browser_trash(self):
+        if self.mode == "browser":
+            self.browser.trash_selected()
+
+    def _paths_gone(self, paths: list):
+        """이름이 바뀌었거나 휴지통으로 간 경로들: 그 파일(시퀀스는 그 프레임·폴더 안의 것)을 열어 둔 슬롯은 비워 안전하게 닫는다."""
+        gone = [Path(x) for x in paths]
+
+        def hit(src) -> bool:
+            if isinstance(src, Sequence):
+                fs = [src.folder] + [src.path_for(n) for n in src.numbers[:1] + src.numbers[-1:]]
+                return any(q == g or g in q.parents for q in fs for g in gone)
+            q = Path(src)
+            return any(q == g or g in q.parents for g in gone)
+
+        for i in range(MAX_SLOTS):
+            p = self.canvas.player(i)
+            if p is not None and p.source is not None and hit(p.source):
+                self.clear_slot(i)
+        if self.panel.folder is not None and any(self.panel.folder == g or g in self.panel.folder.parents for g in gone):
+            self.panel.clear_list()
+        elif self.panel.folder is not None:
+            self.panel.br.reload()
 
     def _resolve_file(self, p: Path) -> Entry | None:
         """파일 하나 -> 항목. 낱장이 시퀀스의 일부면 설정에 따라 시퀀스로."""
@@ -1981,7 +2035,7 @@ class MainWindow(QMainWindow):
 
     def keyPressEvent(self, e):
         k = AC.event_key(e)
-        a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still(), self.mode == "board")
+        a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still(), self.mode == "board", self.mode == "browser")
         if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
                 (self.mode == "board" and not self._board_key_ok(a)):
             return super().keyPressEvent(e)
@@ -2003,7 +2057,7 @@ class MainWindow(QMainWindow):
 
     def _browser_key_ok(self, a: Action) -> bool:
         """썸네일 브라우저에서 창 단축키로 허용하는 동작(재생·비교 키는 막는다)"""
-        return a.group in ("file", "help") or a.id in self.BROWSER_KEYS
+        return a.group in ("file", "help") or a.ctx == AC.BROWSER or a.id in self.BROWSER_KEYS
 
     def next_channel(self) -> str:
         keys = list(CHANNEL_NAMES)
