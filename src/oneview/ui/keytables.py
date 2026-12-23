@@ -59,6 +59,10 @@ WIN = {
     "flip_v": "Ctrl+P",
     "deinterlace": "Ctrl+Shift+D",
     "ch_cycle": "Ctrl+Shift+C",
+    "ch_r": "R",
+    "ch_g": "G",
+    "ch_b": "Shift+B",   # B 는 이미 「썸네일/뷰어 전환」
+    "ch_a": "A",
     "panel_toggle": "F6 Ctrl+B",
     "sidebar_toggle": "Tab F7",
     "fullscreen": "Return Enter F11",
@@ -175,6 +179,10 @@ MAC = {
     "flip_v": "Ctrl+Shift+V",
     "deinterlace": "Ctrl+Shift+D",
     "ch_cycle": "Ctrl+Shift+C",
+    "ch_r": "R",
+    "ch_g": "G",
+    "ch_b": "Shift+B",   # B 는 이미 「썸네일/뷰어 전환」
+    "ch_a": "A",
     "panel_toggle": "Ctrl+B",
     "sidebar_toggle": "Tab Ctrl+Alt+S",
     "fullscreen": "Return Enter Ctrl+Meta+F",

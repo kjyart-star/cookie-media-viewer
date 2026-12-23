@@ -69,3 +69,15 @@ def test_pretty_mac_symbols():
     assert AC.pretty("Meta+Ctrl+F", mac=True) == "⌃⌘F"
     assert AC.pretty("Ctrl+Alt+S", mac=True) == "⌥⌘S"
     assert AC.pretty("Ctrl+Shift+S", mac=False) == "Ctrl+Shift+S"
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_channel_and_seq_keys(os_name):
+    """채널 한 글자 키(R G A, 파랑은 B 가 썸네일 전환이라 Shift+B)와 시퀀스 fps 키가 두 OS 표에 있고, 팟플레이어 키와 안 겹친다"""
+    t = lambda a: [AC.canon(k) for k in AC.table_keys(os_name, a)]  # noqa: E731
+    assert t("ch_r") == ["R"] and t("ch_g") == ["G"] and t("ch_a") == ["A"] and t("ch_b") == ["Shift+B"]
+    assert t("browser_toggle") == ["B"]
+    assert t("seq_fps_up") == ["Alt+Up"] and t("seq_fps_down") == ["Alt+Down"]
+    pot = {"F", "D", "X", "C", "Z", "M", "J", "K", "L", "[", "]", "\\"}
+    for a in ("ch_r", "ch_g", "ch_b", "ch_a"):
+        assert not set(t(a)) & pot, a
