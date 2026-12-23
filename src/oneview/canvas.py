@@ -13,6 +13,7 @@ from OpenGL import GL  # noqa: E402
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal  # noqa: E402
 from PySide6.QtGui import QOpenGLContext  # noqa: E402
 from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from .media import classify  # noqa: E402
 from .player import DEFAULT_FPS, Player  # noqa: E402
@@ -183,7 +184,7 @@ class Canvas(QOpenGLWidget):
         self._bg = BG   # 영상 바깥 색(전체 화면에서는 0 = 완전한 검정)
         self._wipe = 0.5
         self._wipe_vertical = True
-        self._drag = None  # ("pan", slot, rect) | ("wipe",)
+        self._drag = None  # ("pan", slot, rect) | ("wipe",) | ("move", 누른 위치)
         self._last = QPointF()
         self._ready = False
         self.gl_limit = 16384  # min(GL_MAX_TEXTURE_SIZE, GL_MAX_RENDERBUFFER_SIZE) — initializeGL 에서 읽는다
@@ -908,11 +909,32 @@ class Canvas(QOpenGLWidget):
         d = self._dpr()
         hit = self._hit(QPointF(e.position().x() * d, e.position().y() * d))
         if hit:
-            self._drag = ("pan", hit[0], hit[1])
+            if self._can_pan(hit[0]) or self._window_fixed():
+                self._drag = ("pan", hit[0], hit[1])
+            else:
+                self._drag = ("move", e.position())  # 맞춤 상태 끌기 = 창 이동(문턱을 넘으면)
+
+    def _can_pan(self, a: int) -> bool:
+        """확대되어 그림이 칸보다 커서 끌어 옮길 여유가 있는가"""
+        c = self._clamp(View(self._views[a].zoom, 1e9, 1e9), a)
+        return c.cx > 0.5 or c.cy > 0.5
+
+    def _window_fixed(self) -> bool:
+        return bool(self.window().windowState() & (Qt.WindowFullScreen | Qt.WindowMaximized))
+
+    def _start_window_move(self):
+        h = self.window().windowHandle()
+        if h is not None:
+            h.startSystemMove()
 
     def mouseMoveEvent(self, e):
         pos = e.position()
         if self._drag and (e.buttons() & Qt.LeftButton):
+            if self._drag[0] == "move":
+                if (pos - self._drag[1]).manhattanLength() >= QApplication.startDragDistance():
+                    self._drag = None
+                    self._start_window_move()
+                return
             if self._drag[0] == "wipe":
                 tot = self.width() if self._wipe_vertical else self.height()
                 self.set_wipe((pos.x() if self._wipe_vertical else pos.y()) / tot)
