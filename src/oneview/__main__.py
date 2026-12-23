@@ -1,9 +1,10 @@
 """진입점: uv run python -m oneview [파일...]"""
 import locale
 import sys
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QTimer, Signal
-from PySide6.QtGui import QSurfaceFormat
+from PySide6.QtGui import QIcon, QSurfaceFormat
 from PySide6.QtWidgets import QApplication
 
 from . import APP_ID, __version__, app_version
@@ -32,6 +33,9 @@ def make_app(argv=None) -> CookieApp:
     app.setApplicationName(APP_ID)
     app.setOrganizationName(APP_ID)
     app.setApplicationVersion(__version__)
+    icon = Path(__file__).parent / "assets" / "app_icon.png"   # 창·작업 표시줄 아이콘(번들에서는 spec datas 로 같은 위치에 들어간다)
+    if icon.exists():
+        app.setWindowIcon(QIcon(str(icon)))
     locale.setlocale(locale.LC_NUMERIC, "C")
     return app
 

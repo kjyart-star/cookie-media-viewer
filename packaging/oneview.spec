@@ -33,7 +33,7 @@ a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT / "src")],
     binaries=BINARIES,
-    datas=[(certifi.where(), "certifi")],
+    datas=[(certifi.where(), "certifi"), (str(ROOT / "src" / "oneview" / "assets"), "oneview/assets")],
     hiddenimports=["PySide6.QtSvg", "PySide6.QtOpenGLWidgets", "OpenGL.platform.darwin", "OpenGL.platform.win32",
                    "oneview.qa", "oneview.updater", "oneview.migrate"],
     runtime_hooks=[str(ROOT / "packaging" / "rthook_libmpv.py")],
