@@ -785,6 +785,7 @@ STR: dict[str, str] = {
     "board.memo.empty": "双击输入文字",
     "board.popup.still": "静帧 — 请在查看器中播放",
     "board.popup.hint": "滚轮缩放 · 拖动平移 · ←/→ 上一张·下一张 · 按 Esc 或点击外部关闭",
+    "board.popup.hint_video": "空格 播放·暂停 · 滚轮缩放 · 拖动平移 · ←/→ 上一张·下一张 · 按 Esc 或点击外部关闭",
     "board.stats": "图片 {n} · 已选 {m} · {z}%",
     "board.hint": "拖放或粘贴图像到此处 ({key})",
     "board.missing": "文件丢失 — 右键 > 重新链接文件",

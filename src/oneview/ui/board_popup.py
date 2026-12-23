@@ -2,7 +2,8 @@
 
 - 원본 해상도(한 변 최대 4096)를 화면에 맞춰 보여 주고, 휠로 커서 기준 확대·축소, 끌어서 이동한다.
 - Esc · 그림 바깥 클릭 · 다시 더블클릭으로 닫고, ←/→ 로 보드의 이전/다음 항목(읽는 순서, 끝에서 처음으로)으로 넘어간다.
-- 영상·시퀀스는 대표 스틸 한 장을 보여 주고 「뷰어로 열기」 단추를 둔다(재생은 뷰어에서).
+- 영상은 열자마자 팝업 안에서 재생한다(뷰어와 같은 Canvas·Player. Space 재생/정지, 닫거나 다른 항목으로 넘기면 정지·자원 해제).
+- 시퀀스는 대표 스틸 한 장을 보여 주고, 영상·시퀀스 모두 「뷰어로 열기」 단추를 둔다.
 """
 from __future__ import annotations
 
@@ -10,10 +11,12 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QToolButton, QWidget
 
+from ..canvas import Canvas
 from . import theme
 from .i18n import tr
 
 ZREL_MIN, ZREL_MAX = 0.2, 40.0       # 화면 맞춤 대비 배율 범위
+ZREL_MAX_VIDEO = 3.0                 # 재생 중인 영상은 캔버스가 그림 크기만큼 커지므로 확대 상한을 낮게
 CLICK_SLOP = 4                       # 이만큼 안 움직이고 뗐으면 클릭
 
 
@@ -30,6 +33,8 @@ class BoardPopup(QWidget):
         self.zrel = 1.0                  # 화면 맞춤 대비 배율
         self.pan = QPointF(0, 0)         # 맞춤 위치에서 옮긴 만큼(화면 px)
         self._press = None               # (누른 위치, 그때의 pan, 움직였나)
+        self.vid: Canvas | None = None   # 영상 항목을 재생 중인 캔버스(그림 자리에 겹침, 마우스는 팝업이 받음)
+        self._vid_started = False
         self.b_viewer = QToolButton(self)
         self.b_viewer.setObjectName("textbtn")
         self.b_viewer.setFocusPolicy(Qt.NoFocus)
@@ -52,6 +57,7 @@ class BoardPopup(QWidget):
         self.item = item
         self.zrel, self.pan = 1.0, QPointF(0, 0)
         self.b_viewer.setVisible(item.kind in ("video", "seq"))
+        self._start_video(item)
         b = self.board
         b.scene.clearSelection()
         item.setSelected(True)
@@ -63,7 +69,48 @@ class BoardPopup(QWidget):
         i = self.order.index(self.item) if self.item in self.order else 0
         self.show_item(self.order[(i + d) % len(self.order)])
 
+    # ---- 영상 재생(뷰어의 Canvas·Player 를 그대로 쓴다) ----
+    def _start_video(self, item):
+        self._stop_video()
+        path = item.src.path
+        if item.kind != "video" or item.missing or path is None or not path.exists():
+            return
+        c = Canvas(self)
+        c.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        c.setFocusPolicy(Qt.NoFocus)
+        c.slotsChanged.connect(self._vid_loaded)
+        self.vid, self._vid_started = c, False
+        self._place_video()
+        c.show()
+        c.load(0, path)
+
+    def _vid_loaded(self):
+        p = self.vid.player(0) if self.vid is not None else None
+        if p is not None and not self._vid_started:
+            self._vid_started = True
+            p.set_loop(True)
+            p.play()                     # 열자마자 자동 재생
+            self.update()
+
+    def _place_video(self):
+        if self.vid is not None and self.item is not None:
+            self.vid.setGeometry(self.image_rect().toRect())
+
+    def _stop_video(self):
+        c, self.vid = self.vid, None
+        if c is not None:
+            c.hide()
+            c.shutdown()                 # mpv·GL 자원 해제(정지 포함)
+            c.setParent(None)
+            c.deleteLater()
+
+    def toggle_play(self):
+        p = self.vid.player(0) if self.vid is not None else None
+        if p is not None:
+            p.pause() if not p.paused else p.play()
+
     def close_popup(self):
+        self._stop_video()
         if self.board.popup is self:
             self.board.popup = None
         try:
@@ -98,7 +145,7 @@ class BoardPopup(QWidget):
         return QRectF(c.x() - w / 2, c.y() - h / 2, w, h)
 
     def set_zrel(self, z: float, anchor: QPointF | None = None):
-        z = max(ZREL_MIN, min(ZREL_MAX, z))
+        z = max(ZREL_MIN, min(ZREL_MAX_VIDEO if self.vid is not None else ZREL_MAX, z))
         if self.item is None or abs(z - self.zrel) < 1e-9:
             return
         a = anchor if anchor is not None else QPointF(self.width() / 2, self.height() / 2)
@@ -107,6 +154,7 @@ class BoardPopup(QWidget):
         # 커서 아래의 그림 점이 그대로 있게 pan 을 보정
         self.pan = self.pan + (a - r.center()) * (1 - k)
         self.zrel = z
+        self._place_video()
         self.update()
 
     # ---- 그리기 ----
@@ -143,16 +191,17 @@ class BoardPopup(QWidget):
         idx = (self.order.index(it) + 1) if it in self.order else 1
         nw, nh = it.nat
         info = f"{it.name}  ·  {nw}×{nh}  ·  {round(self.fit_scale() * self.zrel * 100)}%  ·  {idx}/{len(self.order)}"
-        if it.kind in ("video", "seq"):
+        if it.kind in ("video", "seq") and self.vid is None:
             info += "  ·  " + tr("board.popup.still")
         p.drawText(QRectF(0, self.height() - 52, self.width(), 20), Qt.AlignCenter, info)
         p.setPen(QColor(255, 255, 255, 110))
-        p.drawText(QRectF(0, self.height() - 30, self.width(), 20), Qt.AlignCenter, tr("board.popup.hint"))
+        p.drawText(QRectF(0, self.height() - 30, self.width(), 20), Qt.AlignCenter, tr("board.popup.hint_video" if self.vid is not None else "board.popup.hint"))
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.b_viewer.adjustSize()
         self.b_viewer.move(self.width() - self.b_viewer.width() - 14, 12)
+        self._place_video()
 
     # ---- 입력 ----
     def wheelEvent(self, e):
@@ -175,6 +224,7 @@ class BoardPopup(QWidget):
                 self._press = (p0, pan0, True)
                 self.pan = pan0 + d
                 self.setCursor(Qt.ClosedHandCursor)
+                self._place_video()
                 self.update()
         e.accept()
 
@@ -205,7 +255,10 @@ class BoardPopup(QWidget):
             self.set_zrel(self.zrel / 1.25)
         elif k == Qt.Key_0:
             self.zrel, self.pan = 1.0, QPointF(0, 0)
+            self._place_video()
             self.update()
+        elif k == Qt.Key_Space:
+            self.toggle_play()
         else:
             e.ignore()
             return
