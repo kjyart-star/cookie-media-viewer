@@ -435,6 +435,8 @@ class Player:
                 while self._seeking and time.monotonic() - self._seeking < 1.5 and time.monotonic() - t0 < 1.5:
                     time.sleep(0.004)
                 time.sleep(max(0.0, self._seek_done + 0.05 - time.monotonic()))  # 탐색이 막 끝났으면 코어가 가라앉길 잠깐
+                if d < 0 and self._back_by_seek():
+                    continue
                 for _try in range(2):
                     before = self._mpv.estimated_frame_number  # 동기 읽기: 이 스레드는 코어를 기다려도 된다
                     self._mpv.command("frame-step" if d > 0 else "frame-back-step")  # 이 스레드에서만 동기 호출
@@ -447,6 +449,18 @@ class Player:
                         break  # 안 움직였는데 처음/끝이 아니면 mpv 가 스텝을 삼킨 것 -> 한 번 더
             except Exception:
                 pass
+
+    def _back_by_seek(self) -> bool:
+        """뒤로 한 프레임: mpv frame-back-step 은 매번 약 250ms 의 고정 지연 + 키프레임부터 다시 디코드한다(실측 1080p 250~490ms).
+        직전 프레임 시각으로의 정확 탐색(hr-seek)은 같은 프레임에 닿으면서 디코드만 든다(1080p 올인트라 17ms, GOP30 26ms).
+        영상(시퀀스·이미지 아님)일 때만. 처리했으면 True."""
+        if isinstance(self.source, Sequence) or self.duration <= 0:
+            return False
+        n = self.frame - 1
+        if n < 0:
+            return True      # 첫 프레임 — 더 갈 곳 없음
+        self.seek_frame(n)
+        return True
 
     def set_loop(self, on: bool):
         self.m.loop_file = "inf" if on else "no"
