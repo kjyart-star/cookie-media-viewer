@@ -26,8 +26,8 @@ from .dialogs import ShortcutsDialog
 from . import i18n, timefmt
 from .i18n import tr
 from .board import Board
-from .browser import ITEMS_MIME, Browser, entries_from_mime
-from .entries import Entry, list_entries, seq_label
+from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal
+from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label
 from . import thumbs
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
@@ -56,6 +56,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.setStyleSheet(theme.QSS)
         self.cfg = make_settings()
+        self.prefs = folder_prefs(self.cfg)   # 폴더별 시퀀스 설정(묶지 않는 폴더·펼친 시퀀스) — 브라우저·패널과 같은 settings
         i18n.set_language(str(self.cfg.value("lang", "auto")))
         self.resize(1280, 800)
         self.setMinimumSize(760, 480)
@@ -415,6 +416,8 @@ class MainWindow(QMainWindow):
         b.slotDropped.connect(self.load_into_slot)
         b.folderChanged.connect(lambda _f: self._update_title())
         b.boardRequested.connect(self.send_to_board)
+        b.seqPrefsChanged.connect(self.panel.br.refresh_seq_prefs)   # 시퀀스 묶기·펼치기: 브라우저 <-> 패널이 같은 폴더를 같이 다시 나열
+        self.panel.br.seqPrefsChanged.connect(b.refresh_seq_prefs)
         bd = self.board
         bd.openRequested.connect(self.board_open_entry)
         bd.compareRequested.connect(self.board_compare)
@@ -561,6 +564,8 @@ class MainWindow(QMainWindow):
     def _resolve_file(self, p: Path) -> Entry | None:
         """파일 하나 -> 항목. 낱장이 시퀀스의 일부면 설정에 따라 시퀀스로."""
         seq = detect_sequence(p) if classify(p) == "image" else None
+        if seq and (not self.prefs.group(p.parent) or seq_id(seq) in self.prefs.expand(p.parent)):
+            seq = None   # 이 폴더는 묶지 않기 / 이 시퀀스는 낱장으로 펼침
         if seq and self._seq_policy != "never":
             use = True
             if self._seq_policy == "ask":
@@ -587,7 +592,7 @@ class MainWindow(QMainWindow):
         for raw in paths:
             p = Path(raw)
             if p.is_dir():
-                es = list_entries(p)
+                es = list_entries(p, **self.prefs.kwargs(p))
                 entries += es
                 folder = folder or p
                 if len(paths) == 1:
@@ -855,7 +860,7 @@ class MainWindow(QMainWindow):
             i = self.panel.index_of(src)
             if i >= 0:
                 return es, i
-        es = list_entries(parent)
+        es = list_entries(parent, **self.prefs.kwargs(parent))
         return es, next((k for k, e in enumerate(es) if e.matches(src)), -1)
 
     def step_entry(self, delta: int):
@@ -917,21 +922,42 @@ class MainWindow(QMainWindow):
         has = self.canvas.player(slot) is not None
         self._act(m, tr("slot.replace", n=slot + 1), lambda: self.replace_slot(slot), tip=AC.tip("replace_slot"))
         pl = self.canvas.player(slot)
-        a = self._act(m, tr("menu.open_single"), lambda: self._open_single(slot), tip=tr("menu.open_single.d"))
-        a.setEnabled(pl is not None and isinstance(pl.source, Sequence))
+        is_seq = pl is not None and isinstance(pl.source, Sequence)
+        a = self._act(m, AC.BY_ID["seq_open_single"].name, lambda: self.open_frame_single(slot), tip=AC.tip("seq_open_single"))
+        a.setEnabled(is_seq)
+        a = self._act(m, AC.BY_ID["seq_reveal"].name, lambda: self.reveal_frame(slot), tip=AC.tip("seq_reveal"))
+        a.setEnabled(is_seq)
         a = self._act(m, tr("slot.clear", n=slot + 1), lambda: self.clear_slot(slot), tip=AC.tip("clear_slot"))
         a.setEnabled(has)
         a = self._act(m, AC.BY_ID["offset_reset"].name, lambda: self.sync.set_offset(slot, 0), tip=AC.tip("offset_reset"))
         a.setEnabled(has and self.sync.offsets[slot] != 0)
         m.exec(self.canvas.mapToGlobal(pos))
 
-    def _open_single(self, slot: int):
-        """슬롯의 시퀀스를 지금 프레임 한 장으로(정책과 무관)"""
+    def _frame_file(self, slot: int | None = None) -> Path | None:
+        """슬롯(기본 선택 슬롯)에 열린 시퀀스의 지금 프레임 파일. 시퀀스가 아니면 None"""
+        slot = self.canvas.active_slot if slot is None else slot
         pl = self.canvas.player(slot)
         if pl is None or not isinstance(pl.source, Sequence):
-            return
+            return None
         files = pl.source.frame_files()
-        self._load_entries([Entry(files[max(0, min(len(files) - 1, int(pl.frame)))], "image")], slot)
+        return files[max(0, min(len(files) - 1, int(pl.frame)))]
+
+    def open_frame_single(self, slot: int | None = None):
+        """재생 중에도: 슬롯의 시퀀스 지금 프레임 파일 하나를 새 낱장으로 연다(정책·폴더 설정과 무관)"""
+        slot = self.canvas.active_slot if slot is None else slot
+        f = self._frame_file(slot)
+        if f is None:
+            self.say(tr("say.not_seq"))
+            return
+        self._load_entries([Entry(f, "image")], slot)
+
+    def reveal_frame(self, slot: int | None = None):
+        """Finder/탐색기에서 지금 프레임 파일을 선택해 보여 준다"""
+        f = self._frame_file(slot)
+        if f is None:
+            self.say(tr("say.not_seq"))
+            return
+        reveal(f)
 
     # ---- 최근 파일 ----
     def _recent(self) -> list[str]:

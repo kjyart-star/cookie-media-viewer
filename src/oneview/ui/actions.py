@@ -267,6 +267,8 @@ ACTIONS: list = [
     A("nudge_fwd", "compare", lambda w: w.nudge(1)),
     A("offset_reset", "compare", lambda w: w.sync.set_offset(w.canvas.active_slot, 0)),
     Sep("compare"),
+    A("seq_open_single", "compare", lambda w: w.open_frame_single()),
+    A("seq_reveal", "compare", lambda w: w.reveal_frame()),
     A("replace_slot", "compare", lambda w: w.replace_slot(w.canvas.active_slot)),
     A("clear_slot", "compare", lambda w: w.clear_slot(w.canvas.active_slot)),
 

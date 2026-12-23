@@ -1849,7 +1849,7 @@ check("그 폴더 첫 항목은 시퀀스", isinstance(cv.player(0).source, Sequ
 win.set_folder_open("thumbs")
 win.open_paths([str(AP_SEQ / "seq_0002.png")]); advancing("낱장 하나를 열면 시퀀스로(정책 always)", short=True)
 check("시퀀스 정책 기본값 always", win._seq_policy == "always")
-win._open_single(0); pump(600)
+win.open_frame_single(0); pump(600)
 check("낱장으로 열기: 이미지 한 장(시퀀스 아님)이고 재생 안 함",
       not isinstance(cv.player(0).source, Sequence) and not sync.playing)
 win.open_paths([str(A)]); pump(300)
