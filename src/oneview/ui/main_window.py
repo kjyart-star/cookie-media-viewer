@@ -1821,6 +1821,8 @@ class MainWindow(QMainWindow):
         self.overlay.fullscreen = True              # 슬롯 라벨·테두리 숨김(OSD 만 남음)
         self.overlay.update()
         self.canvas.set_letterbox_black(True)       # 영상 바깥은 완전한 검정
+        # 노치 화면: Qt 가 창 위쪽에 안전 영역(약 38px) 여백을 두어 창 배경색이 비친다 -> 창 배경도 검정
+        self.setStyleSheet(theme.QSS + "QMainWindow { background: #000; }")
         box = self.centralWidget()
         box.setAutoFillBackground(True)
         pal = box.palette()
@@ -1844,6 +1846,7 @@ class MainWindow(QMainWindow):
         self._fs_hidden = []
         self.overlay.fullscreen = False
         self.canvas.set_letterbox_black(False)
+        self.setStyleSheet(theme.QSS)
         box = self.centralWidget()
         box.setAutoFillBackground(False)
         box.setPalette(QPalette())
