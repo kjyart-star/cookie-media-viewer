@@ -53,6 +53,8 @@
 | `set_speed(v)` / `speed` | 배속 0.1~8 |
 | `set_offset(slot, frames)` / `nudge_offset(slot, d)` / `offsets` | 슬롯별 프레임 오프셋 |
 | `set_loop(on)` / `loop` | 반복(모든 슬롯이 끝나면 처음/A 로) |
+| `set_pingpong(on)` / `pingpong` | 핑퐁 반복(끝에서 거꾸로·처음에서 다시 앞으로, A-B 구간이면 그 안에서). `pingpong_turn(t, 방향, lo, hi, eps)` 가 방향 결정 순수 함수 |
+| `fps_changed()` | 시퀀스 fps 를 바꾼 뒤(Player.reload_fps) 역재생 시계를 다시 맞춘다 |
 | `set_ab(a, b)` / `clear_ab()` / `ab` | A-B 구간 반복(초) |
 | `set_audio_slot(slot)` | 소리를 낼 슬롯(나머지 음소거) |
 | `play_reverse()` / `jkl(±1)` / `direction` | 역재생(영상은 mpv play-direction, 시퀀스는 공통 시계로 직접 탐색) / J·L 동작(반복하면 1→2→4→8배) / 현재 방향 |
@@ -65,7 +67,7 @@ GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 
 
 `canvas.player(i)` 로 얻는다. 속성: `size`(표시 해상도) `fps` `duration` `time_pos` `frame`(mpv estimated-frame-number) `frame_count` `eof` `paused` `title` `source` `has_media`.
 `native_size`(GL 한계 때문에 줄여 읽는 중이어도 원본 해상도) `high_depth`(8bit 초과 소스인가 — 아니면 FBO 를 RGBA8 로 잡는다).
-메서드: `seek_fast(sec)`(키프레임 탐색) `set_volume(v)` `set_direction(±1)` `tracks('audio'|'sub')` `select_track(kind, id|None)` `add_subtitle(path)` `load(source, fps)` `play()` `pause()` `seek(sec)` `seek_frame(n)` `step(delta)` `speed`(setter) `set_loop(on)` `set_mute(on)`. 직접 `player.m` 으로 mpv 속성(오디오·자막 트랙 등)에 접근 가능.
+메서드: `seek_fast(sec)`(키프레임 탐색) `set_volume(v)` `set_direction(±1)` `tracks('audio'|'sub')` `select_track(kind, id|None)` `add_subtitle(path)` `load(source, fps)` `play()` `pause()` `seek(sec)` `seek_frame(n)` `step(delta)` `speed`(setter) `set_loop(on)` `set_mute(on)` `reload_fps(fps)`(시퀀스 fps 만 바꿔 같은 프레임에서 재생 상태 그대로 다시 열기) `set_all_frames(on)`(모든 프레임 framedrop=no / 실시간 vo, 모듈 `player.FRAME_ALL` 이 종류별 기본). 직접 `player.m` 으로 mpv 속성(오디오·자막 트랙 등)에 접근 가능.
 
 ## media (`oneview.media`, Qt·mpv 무관)
 
