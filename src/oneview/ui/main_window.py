@@ -1205,13 +1205,11 @@ class MainWindow(QMainWindow):
     def _status_fps(self, p, still: bool):
         """fps 칸·시퀀스 요약. 시퀀스: 「목표 24 / 실제 23.9fps」(재생 중), 정지는 목표만. 영상은 「24 fps」."""
         src = p.source if p is not None else None
-        if p is None or src is None or still:
-            self.st_fps.setText("")
+        if p is None or src is None or still or not isinstance(src, Sequence):
+            self.st_fps.setText(f"{p.fps:g} fps" if p is not None and src is not None and not still else "")
             self.st_seq.setText("")
-            return
-        if not isinstance(src, Sequence):
-            self.st_fps.setText(f"{p.fps:g} fps")
-            self.st_seq.setText("")
+            self.st_fps.setToolTip("")     # 시퀀스일 때만 설명을 붙인다(언어를 바꿔도 옛 언어 풍선이 남지 않게)
+            self.st_seq.setToolTip("")
             return
         s = self.sync
         playing = s.playing and p is not None and not p.paused

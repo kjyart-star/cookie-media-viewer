@@ -1994,6 +1994,179 @@ use_os("win")
 check("윈도우 키표 복귀: 열기 F3/Ctrl+O, 전체화면 F11", KM.keys("open") == ["F3", "Ctrl+O"] and "F11" in KM.keys("fullscreen"))
 win.vol_step(0)
 
+# ---- 시퀀스: 묶음·낱장·fps·프레임 키·핑퐁·모든 프레임·채널 키·상태줄 ----
+import re as _re  # noqa: E402
+import shutil as _sh  # noqa: E402
+from oneview.ui import seqfps as _sf  # noqa: E402
+import oneview.ui.main_window as _MW  # noqa: E402
+
+use_os("win")
+win.set_open_autoplay(True)
+win.set_policy("always")
+win.show_viewer()
+for _i in range(4):
+    win.clear_slot(_i)
+cv.set_layout("single"); cv.set_active_slot(0)
+SQ = Path(tempfile.mkdtemp(prefix="sq-")) / "seqfolder"
+SQ.mkdir()
+for _f in (MEDIA / "seq").glob("seq_*.png"):
+    _sh.copy(_f, SQ / _f.name)
+_sh.copy(MEDIA / "seq" / "seq_0001.png", SQ / "solo.png")
+SQ2 = Path(tempfile.mkdtemp(prefix="sq2-")) / "other"
+SQ2.mkdir()
+for _i in range(1, 7):
+    _sh.copy(MEDIA / "seq" / "seq_0001.png", SQ2 / f"clip.{_i:03d}.png")
+
+def _items(br=None):
+    return [i for i in (br or b).model.items if i.kind != "folder"]
+
+win.show_browser(SQ); wait(lambda: b.folder == SQ and not b._loading); pump(300)
+check("시퀀스 묶음 표시: 시퀀스 1개 + 낱장 1개", [i.kind for i in _items()].count("seq") == 1 and len(_items()) == 2, str([i.kind for i in _items()]))
+win.panel.set_folder(SQ); wait(lambda: win.panel.folder == SQ and win.panel.ready); pump(200)
+b.set_seq_group(False); wait(lambda: not b._loading and len(_items()) == 31); pump(300)
+check("묶기 끄면 낱장 31개(전부 이미지)", len(_items()) == 31 and all(i.kind == "image" for i in _items()), str(len(_items())))
+check("패널이 같은 폴더 설정을 따라 다시 나열", wait(lambda: len(_items(win.panel.br)) == 31, 5), str(len(_items(win.panel.br))))
+win.open_paths([str(SQ / "seq_0002.png")]); pump(500)
+check("묶지 않는 폴더: 낱장 파일은 시퀀스가 아니라 이미지로 열림", not isinstance(cv.player(0).source, Sequence), str(type(cv.player(0).source)))
+win.show_browser(SQ); wait(lambda: b.folder == SQ and not b._loading); pump(200)
+b.set_seq_group(True); wait(lambda: not b._loading and any(i.kind == "seq" for i in _items())); pump(300)
+_sq_item = next(i for i in _items() if i.kind == "seq")
+b.expand_seqs([_sq_item]); wait(lambda: not b._loading and len(_items()) == 31); pump(300)
+check("낱장으로 펼치기: 31개", len(_items()) == 31, str(len(_items())))
+_n = [i for i in _items() if i.name.startswith("seq_")]
+check("펼친 낱장은 이미지 항목", bool(_n) and all(i.kind == "image" for i in _n))
+win.open_paths([str(SQ / "seq_0003.png")]); pump(400)
+check("펼친 시퀀스의 낱장 파일은 낱장으로 열림", not isinstance(cv.player(0).source, Sequence))
+_nb, _ix = win._neighbors(SQ / "seq_0003.png")
+check("이전/다음 파일 목록도 펼침 설정을 따름(31개)", len(_nb) == 31 and _ix >= 0, f"{len(_nb)} {_ix}")
+win.show_browser(SQ); wait(lambda: b.folder == SQ and not b._loading); pump(200)
+b.regroup_seqs([i for i in _items() if i.grp is not None]); wait(lambda: not b._loading and any(i.kind == "seq" for i in _items())); pump(300)
+check("다시 묶기: 시퀀스 1개 + 낱장 1개", len(_items()) == 2, str(len(_items())))
+for _i in range(4):
+    win.clear_slot(_i)
+
+# 열기 즉시 재생 + 상태줄 + fps 목록
+win.show_viewer()
+win.set_loop_mode(1)   # 30장(1.25초)짜리라 끝나지 않게 한 개 반복
+_t0 = time.time()
+win.open_paths([str(SQ / "seq_0001.png")])
+_ok = wait(lambda: sync.playing and cv.player(0) is not None and cv.player(0).has_media and sync.time > 0.1, 6)
+check("시퀀스 열기 후 바로 재생이 진행(0.1초 넘게)", _ok, f"{time.time() - _t0:.2f}s")
+pump(1200)
+_st = win.st_seq.text()
+check("상태줄: 시퀀스 범위·장수·fps", bool(_re.search(r"\[0001-0030\].*30.*24fps", _st)), _st)
+_ft = win.st_fps.text()
+check("상태줄: 재생 중 목표/실제 fps", ("실제" in _ft or "actual" in _ft) and ("24" in _ft), _ft)
+check("fps 칸 활성(시퀀스)", ct.spin_fps.isEnabled() and ct.spin_fps.value() == 24)
+_m = ct.spin_fps.show_menu(popup=False)
+_acts = [a.text() for a in _m.actions() if a.text()]
+check("fps 목록: 12·15·23.976·24·25·29.97·30·48·50·60 + 직접 입력", [a for a in _acts[:10]] == [f"{_sf.fps_text(v)} fps" for v in _sf.PRESETS] and len(_acts) == 11, str(_acts))
+_fr0 = sync.frame
+_act12 = next(a for a in _m.actions() if a.text() == "12 fps")
+_act12.trigger(); pump(300)
+check("fps 목록에서 12 고르기: 재생 중에 바뀜", sync.fps == 12 and sync.playing and not cv.player(0).paused, f"{sync.fps} {sync.playing}")
+check("fps 변경 중 프레임 유지(앞으로 계속 진행)", abs(sync.frame - _fr0) <= 8, f"{_fr0} -> {sync.frame}")
+sync.pause(); pump(200)
+sync.seek_frame(14); pump(400)
+_fr1 = sync.frame
+win.set_seq_fps(30); pump(600)
+check("정지 중 fps 변경: 같은 프레임 유지·정지 유지", sync.fps == 30 and sync.frame == _fr1 and not sync.playing, f"{_fr1}->{sync.frame} fps={sync.fps}")
+win.set_seq_fps(500); pump(300)
+check("fps 직접 입력 상한 120", sync.fps == 120, str(sync.fps))
+win.set_seq_fps(12); pump(300)
+check("시퀀스별 기억(저장)", win.seq_mem.get(cv.player(0).source) == 12)
+win.seq_fps_step(1); pump(300)
+check("Alt+↑ 동작: 12 -> 15", sync.fps == 15, str(sync.fps))
+key(Qt.Key_Down, Qt.AltModifier); pump(300)
+check("Alt+↓ 키: 15 -> 12", sync.fps == 12, str(sync.fps))
+for _i in range(4):
+    win.clear_slot(_i)
+win.open_paths([str(SQ / "seq_0001.png")]); ready([0]); pump(500)
+check("같은 시퀀스를 다시 열면 기억한 fps(12)", sync.fps == 12 and ct.spin_fps.value() == 12, str(sync.fps))
+win.open_paths([str(SQ2 / "clip.001.png")]); ready([0]); pump(500)
+check("처음 여는 다른 시퀀스는 기본 24(마지막 값이 아님)", sync.fps == 24, str(sync.fps))
+win.open_paths([str(SQ / "seq_0001.png")], 1); ready([0, 1]); pump(500)
+check("비교 중 새로 여는 시퀀스는 남은 칸과 같은 fps", cv.player(1).fps == cv.player(0).fps == 24, f"{cv.player(0).fps} {cv.player(1).fps}")
+win.clear_slot(1); cv.set_active_slot(0); cv.set_layout("single"); win.set_loop_mode(0)
+
+# 프레임 키
+win.open_paths([str(SQ / "seq_0001.png")]); ready([0]); sync.pause(); pump(400)
+sync.seek_frame(5); pump(400)
+key(Qt.Key_Right); pump(300)
+check("시퀀스 → = 1프레임", sync.frame == 6, str(sync.frame))
+key(Qt.Key_Right, Qt.ShiftModifier); pump(300)
+check("시퀀스 Shift+→ = 10프레임", sync.frame == 16, str(sync.frame))
+key(Qt.Key_Left, Qt.ShiftModifier); key(Qt.Key_Left); pump(300)
+check("시퀀스 Shift+← 10, ← 1", sync.frame == 5, str(sync.frame))
+key(Qt.Key_Right, Qt.ControlModifier); pump(300)
+check("시퀀스 Ctrl+→ = 30프레임(끝에서 멈춤)", sync.frame == 29, str(sync.frame))
+key(Qt.Key_Home); pump(300)
+check("시퀀스 Home = 처음", sync.frame == 0)
+key(Qt.Key_End); pump(300)
+check("시퀀스 End = 끝", sync.frame == 29, str(sync.frame))
+win.goto_frame("12"); pump(300)
+check("프레임 번호 입력 이동(파일 번호 12)", sync.frame == 11, str(sync.frame))
+win.goto_frame("(3)"); pump(300)
+check("프레임 번호 입력: (3) = 3번째", sync.frame == 2, str(sync.frame))
+_req = []
+ct.frameInputRequested.disconnect(win.goto_frame); ct.frameInputRequested.connect(lambda: _req.append(1))
+ct.set_time_format("time_frame"); win._tick(); pump(100)
+QTest.mouseClick(ct.lbl_cur, Qt.LeftButton, Qt.NoModifier, QPoint(ct.lbl_cur.width() - 5, 6)); pump(100)
+check("시간 표시의 프레임 숫자를 누르면 입력 창 요청", _req == [1], str(_req))
+_f0 = ct.time_fmt
+QTest.mouseClick(ct.lbl_cur, Qt.LeftButton, Qt.NoModifier, QPoint(3, 6)); pump(100)
+check("프레임 숫자 밖을 누르면 표시 형식 순환", ct.time_fmt != _f0 and _req == [1])
+ct.frameInputRequested.disconnect(); ct.frameInputRequested.connect(win.goto_frame)
+ct.set_time_format("time_frame")
+
+# 낱장으로 열기 / 파인더에서 보기
+_got = []
+_real_reveal = _MW.reveal
+_MW.reveal = lambda p: _got.append(Path(p))
+sync.seek_frame(7); pump(300)
+win.reveal_frame(0)
+check("Finder/탐색기에서 이 프레임 보기: 지금 프레임 파일", _got == [SQ / "seq_0008.png"], str(_got))
+_MW.reveal = _real_reveal
+win.open_frame_single(0); pump(500)
+check("이 프레임을 낱장으로 열기: seq_0008.png 한 장", not isinstance(cv.player(0).source, Sequence) and Path(str(cv.player(0).source)).name == "seq_0008.png", str(cv.player(0).source))
+
+# 핑퐁 반복(시퀀스·영상)
+win.open_paths([str(SQ / "seq_0001.png")]); ready([0]); pump(400)
+win.set_loop_mode(3); sync.pause(); sync.seek_frame(24); pump(300)
+sync.play()
+check("핑퐁(시퀀스): 끝에서 거꾸로", wait(lambda: sync.direction == -1 and sync.playing, 6), f"dir={sync.direction} fr={sync.frame}")
+check("핑퐁(시퀀스): 처음에서 다시 정방향", wait(lambda: sync.direction == 1 and sync.playing, 8), f"dir={sync.direction} fr={sync.frame}")
+sync.pause()
+win.open_paths([str(A)]); ready([0]); pump(400)
+win.set_loop_mode(3); sync.pause(); sync.seek_time(max(0.0, sync.duration - 1.0)); pump(300)
+sync.play()
+check("핑퐁(영상): 끝에서 거꾸로", wait(lambda: sync.direction == -1 and sync.playing, 6), f"dir={sync.direction} t={sync.time:.2f}")
+check("핑퐁(영상): 처음에서 다시 정방향", wait(lambda: sync.direction == 1 and sync.playing, 10), f"dir={sync.direction} t={sync.time:.2f}")
+sync.pause(); win.set_loop_mode(0)
+
+# 모든 프레임 / 실시간
+win.open_paths([str(SQ / "seq_0001.png")]); ready([0]); pump(500)
+_p0 = cv.player(0)
+check("시퀀스 기본 = 모든 프레임(메뉴 체크·mpv framedrop=no)", win.qact["frame_all"].isChecked() and str(_p0._mpv.framedrop) in ("no", "False"), str(_p0._mpv.framedrop))
+win.qact["frame_all"].trigger(); pump(300)
+check("실시간으로 바꾸면 framedrop=vo·체크 해제", not win.qact["frame_all"].isChecked() and str(_p0._mpv.framedrop) == "vo", str(_p0._mpv.framedrop))
+win.qact["frame_all"].trigger(); pump(300)
+check("다시 모든 프레임", win.qact["frame_all"].isChecked() and str(_p0._mpv.framedrop) in ("no", "False"))
+
+# 채널 한 글자 키
+win.open_paths([str(SQ / "seq_0001.png")]); ready([0]); sync.pause(); pump(300)
+for _k, _mod, _ch in ((Qt.Key_R, Qt.NoModifier, "r"), (Qt.Key_G, Qt.NoModifier, "g"), (Qt.Key_B, Qt.ShiftModifier, "b"), (Qt.Key_A, Qt.NoModifier, "a")):
+    key(_k, _mod); pump(100)
+    check(f"채널 키 {_ch.upper()}", cv.channel == _ch, cv.channel)
+win.set_channel("rgb")
+use_os("mac")
+for _k, _mod, _ch in ((Qt.Key_R, Qt.NoModifier, "r"), (Qt.Key_G, Qt.NoModifier, "g"), (Qt.Key_B, Qt.ShiftModifier, "b"), (Qt.Key_A, Qt.NoModifier, "a")):
+    key(_k, _mod); pump(100)
+    check(f"채널 키 {_ch.upper()} (맥 표)", cv.channel == _ch, cv.channel)
+win.set_channel("rgb")
+use_os("win")
+shot("seq_final")
+
 # 설정 저장
 win.set_policy("ask")
 win.close()
