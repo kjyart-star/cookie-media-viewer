@@ -255,7 +255,7 @@ from PySide6.QtCore import QEvent  # noqa: E402
 from PySide6.QtGui import QMouseEvent, QColor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-BATCH2 = Path(os.environ.get("CMV_BATCH2", "/private/tmp/claude-501/s/628270801748/scratchpad/batch2"))
+BATCH2 = Path(os.environ.get("CMV_BATCH2") or Path(tempfile.gettempdir()) / "cmv-check" / "batch2")
 BATCH2.mkdir(parents=True, exist_ok=True)
 FSW = [("메뉴 막대", win.menuBar), ("전환 줄", lambda: win.modebar), ("사이드바", lambda: win.browser.sidebar), ("상태 줄", lambda: win.statusbar)]
 
@@ -963,7 +963,7 @@ win.clear_slot(1); cv.set_layout("single"); cv.set_active_slot(0); pump(300)
 check("슬롯 하나뿐이면 라벨에 프레임 안 붙임", "#" not in win.overlay.slot_text(0))
 # 화면 표시(OSD): 기본 켜짐, 음량·탐색·배속·재생/정지 때 아이콘 + 막대 + 숫자(1.5초), 스크린샷에는 안 들어감
 OV = win.overlay
-BATCH2 = Path(os.environ.get("CMV_BATCH2", "/private/tmp/claude-501/s/628270801748/scratchpad/batch2"))
+BATCH2 = Path(os.environ.get("CMV_BATCH2") or Path(tempfile.gettempdir()) / "cmv-check" / "batch2")
 BATCH2.mkdir(parents=True, exist_ok=True)
 check("OSD 기본 켜짐(옛 시간·프레임 OSD 는 하나로 합침)", OV.osd and not hasattr(OV, "osd_text") and win.qact["osd"].isChecked())
 sync.pause(); sync.seek_frame(33); pump(500)
@@ -1416,8 +1416,9 @@ check("브라우저 단추·입력칸 풍선", all(len(plain(w.toolTip())) > 3 f
 check("ko 브라우저 문구", b.chk_names.text() == "파일명 표시" and b.search.placeholderText() == "이름 검색" and b.b_viewer.text() == "뷰어로")
 
 # 실제 테스트 폴더: 24개(이미지·영상·오디오 파일) 썸네일 시간
-REAL = Path("/Users/jin/Documents/worke/ai작업/테스트")
-if REAL.is_dir():
+_REAL_ENV = os.environ.get("CMV_REAL_DIR", "")
+REAL = Path(_REAL_ENV) if _REAL_ENV else None   # 환경변수가 없으면 실제 폴더 구간은 건너뜀
+if REAL is not None and REAL.is_dir():
     os.environ["ONEVIEW_THUMB_DIR"] = tempfile.mkdtemp(prefix="oneview-thumbs-")
     b.mgr.mem.clear(); b.mgr._failed.clear(); b.mgr._done.clear(); b.mgr.stats.update(made=0, cached=0, failed=0, mpv=0)
     t0 = time.time()
@@ -2195,7 +2196,7 @@ from PySide6.QtWidgets import QFileDialog as _QFD, QMenu as _QMenu  # noqa: E402
 from oneview.media import Sequence as _Seq  # noqa: E402
 from oneview.ui import fileops as FO_, places as PL_  # noqa: E402
 
-_SCR = Path("/private/tmp/claude-501/s/628270801748/scratchpad")
+_SCR = Path(tempfile.gettempdir()) / "cmv-check"
 FOD = _SCR / f"fo_{int(time.time())}"      # 이 구역의 이름 바꾸기·휴지통·새 폴더는 전부 이 임시 폴더 안에서만
 FOT = _SCR / f"fo_{int(time.time())}_trash"  # 가짜 휴지통(실제 휴지통에 넣지 않는다)
 CTXD = _SCR / "ctx"

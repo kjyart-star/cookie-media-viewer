@@ -14,12 +14,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from oneview.__main__ import make_app  # noqa: E402
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--dir", default="/Users/jin/Documents/worke/ai작업/단편/괴수")
+ap.add_argument("--dir", default=os.environ.get("CMV_BIG_DIR", ""))
 ap.add_argument("--files", nargs="*")
 ap.add_argument("--only", choices=["single", "multi"])
 ap.add_argument("--json")
 ap.add_argument("--play", type=float, default=3.0)
 args = ap.parse_args()
+if not args.dir and not args.files:
+    print("안내: --dir, --files 또는 환경변수 CMV_BIG_DIR 로 큰 영상 폴더를 지정하세요. 건너뜀.")
+    sys.exit(0)
 
 if os.environ.get("CMV_TEST_HIDE") not in ("screen", "0"):  # 점검은 화면에 창을 띄우지 않는다(숨김 모드)
     os.environ["CMV_TEST_HIDE"] = "1"

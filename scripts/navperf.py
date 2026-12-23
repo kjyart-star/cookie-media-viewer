@@ -16,10 +16,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-SCRATCH = Path(os.environ.get("NAVPERF_SCRATCH", "/private/tmp/claude-501/s/628270801748/scratchpad"))
-DREAM = "/Users/jin/Documents/worke/ai작업/단편/DREAM LINK/output"
+SCRATCH = Path(os.environ.get("NAVPERF_SCRATCH") or Path(tempfile.gettempdir()) / "cmv-check")
+DREAM = os.environ.get("CMV_DREAM_DIR", "")   # 환경변수가 없으면 이 항목은 건너뜀
 DOWNLOADS = str(Path.home() / "Downloads")
-TESTDIR = "/Users/jin/Documents/worke/ai작업/테스트"   # 읽기만
+TESTDIR = os.environ.get("CMV_REAL_DIR", "")   # 읽기만. 환경변수가 없으면 건너뜀
 MANY500 = str(SCRATCH / "navperf/data/many500")
 BIG30 = str(SCRATCH / "navperf/data/big30")
 SCENARIOS = ["folder", "click", "play", "arrows", "hold"]
@@ -249,7 +249,7 @@ def child(scenario: str, out: str, src: str):
         show_folder(warm_dir)  # 첫 화면·스레드 풀 초기화 비용을 측정에서 뺀다
         pump(800)
         for label, folder in [("DREAM", DREAM), ("테스트", TESTDIR), ("Downloads", DOWNLOADS), ("many500", MANY500)]:
-            if not Path(folder).is_dir():
+            if not folder or not Path(folder).is_dir():
                 continue
             other = tempfile.mkdtemp(prefix="np-empty-")
             for phase in ("cold", "warm"):
@@ -300,7 +300,7 @@ def child(scenario: str, out: str, src: str):
     # ---------------- ② 파일 열기 → 첫 프레임 ----------------
     def sc_click():
         for label, folder in [("DREAM", DREAM), ("many500", MANY500)]:
-            if not Path(folder).is_dir():
+            if not folder or not Path(folder).is_dir():
                 continue
             prep_folder(folder)
             es = folder_entries()
@@ -317,6 +317,9 @@ def child(scenario: str, out: str, src: str):
 
     # ---------------- ③ 자동 재생·fps·드롭 ----------------
     def sc_play():
+        if not DREAM:
+            print("건너뜀: CMV_DREAM_DIR 없음", flush=True)
+            return
         prep_folder(DREAM)
         vids = [e for e in folder_entries() if e.kind == "video"]
         for e in vids:
@@ -370,6 +373,9 @@ def child(scenario: str, out: str, src: str):
         return k
 
     def sc_arrows(key_name):
+        if not DREAM:
+            print("건너뜀: CMV_DREAM_DIR 없음", flush=True)
+            return
         prep_folder(DREAM)
         es = folder_entries()
         timed_open(es[0], 20)

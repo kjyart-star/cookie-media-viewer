@@ -362,8 +362,9 @@ for folder, first, label in loads:
 unload()
 sq = seq_of(S / "p1080", "fr_0001.png")
 VID = None
-for cand in ("/Users/jin/Documents/worke/ai작업/단편/괴수/스케일업.mov", "/Users/jin/Documents/worke/ai작업/단편/괴수/EP01-69-0080.mp4"):
-    if Path(cand).exists():
+_big = Path(os.environ.get("CMV_BIG_DIR") or "")   # 큰 영상 파일 또는 폴더. 없으면 이 구간 건너뜀
+for cand in ([_big] if _big.is_file() else sorted(p for p in _big.iterdir() if p.suffix.lower() in (".mov", ".mp4"))[:2] if os.environ.get("CMV_BIG_DIR") and _big.is_dir() else []):
+    if Path(cand).is_file():
         VID = Path(cand)
         break
 cv.set_layout("side")

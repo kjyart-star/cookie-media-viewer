@@ -730,8 +730,8 @@ def run(ctx: dict):
     pump(200)
 
     # ================= 실사용 파일(읽기만) =================
-    rd = Path(ctx.get("real_dir") or "/Users/jin/Documents/worke/ai작업/테스트")
-    if rd.is_dir():
+    rd = Path(ctx.get("real_dir") or os.environ.get("CMV_REAL_DIR") or "")
+    if rd != Path("") and rd.is_dir():
         b.new_board()
         pics = [p for p in sorted(rd.iterdir()) if p.suffix.lower() in (".png", ".jpg", ".jpeg")][:10]
         vids = [p for p in sorted(rd.iterdir()) if p.suffix.lower() == ".mp4"][:3]
