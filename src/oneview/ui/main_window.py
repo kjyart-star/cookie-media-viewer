@@ -1118,6 +1118,10 @@ class MainWindow(QMainWindow):
                 w.setText("")
             self.st_res.setToolTip(AC.plain_tip(tr("st.res"), tr("st.res.d")))
             return
+        if self.mode == "browser":   # 썸네일 화면: 직전 영상 정보를 남기지 않는다(항목 수는 썸네일 위 줄에 있다)
+            for w in (self.st_zoom, self.st_res, self.st_fps, self.st_frame, self.st_pix):
+                w.setText("")
+            return
         c = self.canvas
         self.st_zoom.setText(f"{c.zoom_percent:.0f}%")
         p = c.player(c.active_slot) or self._ref()
