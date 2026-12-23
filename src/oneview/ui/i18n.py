@@ -879,6 +879,7 @@ STR: dict[str, tuple[str, str]] = {
     "board.memo.empty": ("더블클릭해서 글 쓰기", "Double-click to write"),
     "board.popup.still": ("스틸 — 재생은 뷰어에서", "still frame — play it in the viewer"),
     "board.popup.hint": ("휠 확대 · 끌어서 이동 · ←/→ 이전·다음 · Esc 또는 바깥 클릭으로 닫기", "Wheel to zoom · drag to pan · ←/→ previous/next · Esc or click outside to close"),
+    "board.popup.hint_video": ("Space 재생·정지 · 휠 확대 · 끌어서 이동 · ←/→ 이전·다음 · Esc 또는 바깥 클릭으로 닫기", "Space play/pause · Wheel to zoom · drag to pan · ←/→ previous/next · Esc or click outside to close"),
     "board.stats": ("그림 {n} · 선택 {m} · {z}%", "{n} pictures · {m} selected · {z}%"),
     "board.hint": ("이미지를 끌어다 놓거나 붙여 넣으세요 ({key})", "Drop images here or paste them ({key})"),
     "board.missing": ("파일 없음 — 우클릭 > 파일 다시 연결", "File missing — right-click > Relink File"),

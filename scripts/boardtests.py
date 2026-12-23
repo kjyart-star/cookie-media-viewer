@@ -804,7 +804,39 @@ def run(ctx: dict):
     vid = [i for i in b.items() if i.kind == "video"][0]
     pp.show_item(vid)
     pump(100)
-    check("팝업: 영상 항목은 스틸 + 「뷰어로 열기」 단추", pp.b_viewer.isVisible() and not pp.b_viewer.isHidden(), str(pp.b_viewer.isVisible()))
+    check("팝업: 영상 항목은 「뷰어로 열기」 단추", pp.b_viewer.isVisible() and not pp.b_viewer.isHidden(), str(pp.b_viewer.isVisible()))
+    vc = pp.vid
+    check("팝업: 영상 항목은 열자마자 자동 재생", vc is not None and wait(lambda: vc.player(0) is not None and vc.player(0).has_media and not vc.player(0).paused, 15))
+    t0 = vc.player(0).time_pos
+    check("팝업: 재생 위치가 앞으로 감", wait(lambda: vc.player(0).time_pos > t0 + 0.2, 10), f"{t0} -> {vc.player(0).time_pos}")
+    pump(300)
+    win.grab().save(str(OUT / "board_popup_video.png"))
+    check("팝업: 영상이 그림 자리(맞춤 사각형)에 겹침", vc.geometry() == pp.image_rect().toRect() and vc.testAttribute(Qt.WA_TransparentForMouseEvents), f"{vc.geometry()} {pp.image_rect()}")
+    QTest.keyClick(pp, Qt.Key_Space)
+    pump(200)
+    check("팝업: Space 로 정지", vc.player(0).paused)
+    QTest.keyClick(pp, Qt.Key_Space)
+    pump(200)
+    check("팝업: Space 로 다시 재생", not vc.player(0).paused)
+    pp.set_zrel(2.0)
+    check("팝업: 확대하면 영상도 그림 자리를 따라감", vc.geometry() == pp.image_rect().toRect(), f"{vc.geometry()} {pp.image_rect()}")
+    pp.set_zrel(30.0)
+    check("팝업: 재생 중 영상의 확대 상한", pp.zrel <= BD_POPUP.ZREL_MAX_VIDEO + 1e-9, str(pp.zrel))
+    QTest.keyClick(pp, Qt.Key_Right)
+    pump(100)
+    check("팝업: 다른 항목으로 넘기면 영상 정지·자원 해제", pp.vid is not vc and all(x is None for x in vc.players()))
+    pp.show_item(vid)
+    pump(100)
+    vc = pp.vid
+    wait(lambda: vc.player(0) is not None and vc.player(0).has_media, 15)
+    pp_ref = pp
+    pp.close_popup()
+    pump(100)
+    check("팝업: 닫으면 영상 정지·자원 해제", b.popup is None and pp_ref.vid is None and all(x is None for x in vc.players()))
+    b.open_popup(vid)
+    pp = b.popup
+    pump(100)
+    wait(lambda: pp.vid is not None and pp.vid.player(0) is not None and pp.vid.player(0).has_media, 15)
     QTest.mouseClick(pp.b_viewer, Qt.LeftButton)
     pump(300)
     check("팝업: 「뷰어로 열기」 단추 → 팝업 닫고 뷰어로", b.popup is None and win.mode == "viewer"

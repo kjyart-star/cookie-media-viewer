@@ -785,6 +785,7 @@ STR: dict[str, str] = {
     "board.memo.empty": "ダブルクリックして入力",
     "board.popup.still": "静止画 — 再生はビューアで",
     "board.popup.hint": "ホイールで拡大 · ドラッグで移動 · ←/→ 前へ・次へ · Esc または外側クリックで閉じる",
+    "board.popup.hint_video": "Space で再生・停止 · ホイールで拡大 · ドラッグで移動 · ←/→ 前へ・次へ · Esc または外側クリックで閉じる",
     "board.stats": "画像 {n} · 選択 {m} · {z}%",
     "board.hint": "画像をドラッグ&ドロップするか貼り付けてください ({key})",
     "board.missing": "ファイルなし — 右クリック > ファイルを再リンク",
