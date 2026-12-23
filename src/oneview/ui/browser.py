@@ -22,7 +22,7 @@ from PySide6.QtCore import (
     QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QImageReader, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -30,11 +30,11 @@ from PySide6.QtWidgets import (
     QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
-from ..media import Sequence, classify, disp, group_sequences, natural_key
+from ..media import Sequence, classify, disp, natural_key
 from . import actions as AC
 from . import places, theme, thumbs
 from .icons import icon
-from .entries import Entry, seq_label
+from .entries import Entry, FolderPrefs, folder_prefs, seq_id, seq_label, split_sequences
 from .i18n import tr
 from .sidebar import Sidebar
 
@@ -63,6 +63,8 @@ class Item:
     tm: int = 0                     # 썸네일 원본(첫 프레임) 수정시각 ns
     ts: int = 0                     # 썸네일 원본 크기
     is_open: bool = False           # 지금 슬롯에 열려 있는 항목(패널에서 강조)
+    grp: tuple | None = None        # 낱장으로 펼쳐 둔 시퀀스에서 나온 낱장이면 그 시퀀스의 seq_id
+    res: tuple | None = None        # 시퀀스 첫 프레임의 (가로, 세로) — 읽을 수 있을 때만
     _req: thumbs.Req | None = field(default=None, repr=False)
     _entry: Entry | None = field(default=None, repr=False)
 
@@ -101,6 +103,19 @@ def _clock(sec: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def _image_size(path) -> tuple | None:
+    """이미지 파일 머리만 읽어 (가로, 세로). 읽을 수 없는 형식(EXR 등)이면 None"""
+    try:
+        sz = QImageReader(str(path)).size()
+        if sz.isValid():
+            return sz.width(), sz.height()
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return None
+
+
 # ================= 폴더 나열(스레드) =================
 class _ScanSignals(QObject):
     progress = Signal(int, int)    # 세대, 지금까지 찾은 수
@@ -109,9 +124,10 @@ class _ScanSignals(QObject):
 
 
 class _Scan(QRunnable):
-    def __init__(self, gen: int, folder: Path, holder):
+    def __init__(self, gen: int, folder: Path, holder, group: bool = True, expand=()):
         super().__init__()
         self.gen, self.folder, self.holder = gen, folder, holder
+        self.group, self.expand = group, frozenset(expand)
         self.sig = _ScanSignals()
         self.setAutoDelete(False)
 
@@ -152,15 +168,17 @@ class _Scan(QRunnable):
                     continue
                 if n % BATCH == 0:
                     sig.progress.emit(gen, n)
-        # 시퀀스 묶기: media.group_sequences 와 같은 규칙(detect_sequence 와 단일 구현)
+        # 시퀀스 묶기: media.group_sequences 와 같은 규칙(detect_sequence 와 단일 구현) + 폴더별 설정(묶지 않기·펼치기)
         info = {f[0]: f for f in files}
-        seqs, rest = group_sequences(self.folder, [f[0] for f in files if f[1] == "image"])
-        out: list[Item] = folders + [Item(f[1], self.folder / f[0], disp(f[0]), f[3], f[2], tm=f[4], ts=f[2])
+        seqs, rest, opened = split_sequences(self.folder, [f[0] for f in files if f[1] == "image"], self.group, self.expand)
+        out: list[Item] = folders + [Item(f[1], self.folder / f[0], disp(f[0]), f[3], f[2], tm=f[4], ts=f[2],
+                                          grp=opened.get(f[0]))
                                      for f in files if f[1] != "image" or f[0] in rest]
         for seq, members in seqs:
             first = info[members[0]]
             out.append(Item("seq", seq.path_for(seq.first), seq_label(seq), max(info[m][3] for m in members),
-                            sum(info[m][2] for m in members), seq, tm=first[4], ts=first[2]))
+                            sum(info[m][2] for m in members), seq, tm=first[4], ts=first[2],
+                            res=_image_size(seq.path_for(seq.first))))
         out.sort(key=lambda i: (i.kind != "folder", natural_key(i.name)))
         for i in range(0, len(out), BATCH):
             if not self.alive():
@@ -202,7 +220,9 @@ class GridModel(QAbstractListModel):
             kind = tr(f"badge.{it.kind}")
             size = _human(it.size) if it.size else ""
             extra = f"{it.seq.first}-{it.seq.last}  ({it.seq.count})" if it.seq else ""
-            line2 = "  ·  ".join(x for x in (kind, extra, size, when) if x)
+            res = f"{it.res[0]}×{it.res[1]}" if it.res else ""
+            miss = tr("br.seq.missing", n=it.seq.missing_count) if it.seq and it.seq.missing_count else ""
+            line2 = "  ·  ".join(x for x in (kind, extra, res, miss, size, when) if x)
             return f"<b>{_esc(it.name)}</b><br>{_esc(line2)}<br><span style='color:{theme.FG_DIM}'>{_esc(disp(it.path))}</span>"
         return None
 
@@ -330,6 +350,7 @@ class ThumbDelegate(QStyledItemDelegate):
         self.thumb = THUMB_DEFAULT
         self.cellw = 0   # 보기 폭에 맞춰 칸을 넓혀 남는 폭을 칸 사이로 나눈다(0 이면 기본)
         self.mode = "grid"   # grid(썸네일 격자) | list(이름만, 폭에 맞춰 여러 열)
+        self.seq_line = False  # 이 폴더에 시퀀스가 있어 이름 아래 정보 줄(장수·해상도·빠짐)을 한 줄 더 둔다
         self.checks = False  # 왼쪽 위 체크 동그라미(브라우저만 켠다. 패널은 한 번 클릭 = 열기 그대로)
 
     def check_rect(self, r: QRect) -> QRect:
@@ -356,7 +377,7 @@ class ThumbDelegate(QStyledItemDelegate):
         if self.mode == "list":
             return QSize(max(self.cellw, 120), LIST_ROW)
         w = max(self.thumb + 2 * PAD, self.cellw)
-        h = round(self.thumb * 0.75) + 2 * PAD + (22 if self.show_names else 0)
+        h = round(self.thumb * 0.75) + 2 * PAD + (22 + (14 if self.seq_line else 0) if self.show_names else 0)
         return QSize(w, h)
 
     def sizeHint(self, option, index):
@@ -414,25 +435,30 @@ class ThumbDelegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(theme.BG2))
             p.drawRoundedRect(QRectF(r).adjusted(3, 3, -3, -3), 8, 8)
+        pm = None if it.kind in ("folder", "audio") else self.mgr.pixmap(it.req.key)
+        if pm is not None and pm.isNull():
+            pm = None
+        fit = box   # 그림이 차지하는 사각형(상자 안에서 비율 맞춤)
+        if pm is not None:
+            s = min(box.width() / pm.width(), box.height() / pm.height())
+            fit = QRectF(box.center().x() - pm.width() * s / 2, box.center().y() - pm.height() * s / 2, pm.width() * s, pm.height() * s)
+        if it.kind == "seq":  # 겹친 장: 뒤에 한두 장이 어긋나 있는 사각 윤곽
+            p.setPen(QPen(QColor(theme.FG_OFF), 1))
+            p.setBrush(QColor("#141417"))
+            for d in (8, 4):
+                p.drawRoundedRect(fit.translated(d, -d * 0.75), 5, 5)
         # 바탕
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#1b1b1f"))
         p.drawRoundedRect(box, 6, 6)
-        if it.kind == "seq":  # 겹친 카드 느낌
-            p.setPen(QPen(QColor(theme.LINE), 1))
-            p.setBrush(Qt.NoBrush)
-            p.drawLine(QPoint(round(box.left() + 5), round(box.top() - 3)), QPoint(round(box.right() - 5), round(box.top() - 3)))
         img_rect = box
         if it.kind == "folder":
             draw_folder(p, box)
         elif it.kind == "audio":
             draw_audio(p, box)
         else:
-            pm = self.mgr.pixmap(it.req.key)
-            if pm is not None and not pm.isNull():
-                s = min(box.width() / pm.width(), box.height() / pm.height())
-                iw, ih = pm.width() * s, pm.height() * s
-                img_rect = QRectF(box.center().x() - iw / 2, box.center().y() - ih / 2, iw, ih)
+            if pm is not None:
+                img_rect = fit
                 clip = QPainterPath()
                 clip.addRoundedRect(img_rect, 4, 4)
                 p.save()
@@ -482,6 +508,20 @@ class ThumbDelegate(QStyledItemDelegate):
             p.drawRoundedRect(cr, 3, 3)
             p.setPen(QColor("#e6e6ea"))
             p.drawText(cr, Qt.AlignCenter, fm.elidedText(text, Qt.ElideRight, int(cw - 4)))
+        if it.kind == "seq" and img_rect.width() >= 64:   # 「시퀀스」 배지(오른쪽 위)
+            f = QFont(p.font())
+            f.setPixelSize(9)
+            f.setBold(True)
+            p.setFont(f)
+            fm = QFontMetrics(f)
+            txt = tr("badge.seq")
+            bw = fm.horizontalAdvance(txt) + 10
+            br_ = QRectF(img_rect.right() - bw - 4, img_rect.top() + 4, bw, 14)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawRoundedRect(br_, 3, 3)
+            p.setPen(QColor("#1a1a1a"))
+            p.drawText(br_, Qt.AlignCenter, txt)
         # 이름
         if self.show_names:
             f = QFont(p.font())
@@ -491,6 +531,24 @@ class ThumbDelegate(QStyledItemDelegate):
             nr = QRect(round(box.left()), round(box.bottom()) + 5, tw, 16)
             p.setPen(QColor(theme.ACCENT if (sel or it.is_open) else theme.FG))
             p.drawText(nr, Qt.AlignHCenter | Qt.AlignVCenter, fm.elidedText(it.name, Qt.ElideMiddle, tw))
+            if it.kind == "seq" and it.seq:   # 장수 · 해상도(첫 프레임) · 빠진 장수(있을 때만)
+                f2 = QFont(p.font())
+                f2.setPixelSize(10)
+                p.setFont(f2)
+                fm2 = QFontMetrics(f2)
+                miss = tr("br.seq.missing", n=it.seq.missing_count) if it.seq.missing_count else ""
+                base = "  ·  ".join(x for x in (tr("br.seq.frames", n=it.seq.count),
+                                                 f"{it.res[0]}×{it.res[1]}" if it.res else "") if x)
+                mw = fm2.horizontalAdvance("  ·  " + miss) if miss else 0
+                base = fm2.elidedText(base, Qt.ElideRight, max(20, tw - mw))
+                total = fm2.horizontalAdvance(base) + mw
+                x0 = nr.left() + max(0, (tw - total) // 2)
+                ir_ = QRect(x0, nr.bottom() + 1, total + 4, 13)
+                p.setPen(QColor(theme.FG_DIM))
+                p.drawText(ir_, Qt.AlignLeft | Qt.AlignVCenter, base)
+                if miss:
+                    p.setPen(QColor("#e0675a"))
+                    p.drawText(ir_.adjusted(fm2.horizontalAdvance(base), 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, "  ·  " + miss)
         if self.checks and it.kind != "folder" and (sel or hot or self.view._hover_row == index.row() or self.view.select_mode):
             self._paint_check(p, r, sel, self.view._circle_hot == index.row())
         p.restore()
@@ -822,6 +880,7 @@ class Browser(QWidget):
     sidebarToggled = Signal(bool)        # 사이드바를 접거나 폈다(메뉴 체크·단추 동기)
     folderPicked = Signal(object)        # 바깥에 놓인 사이드바에서 폴더를 골랐다(external_sidebar=True 일 때)
     notice = Signal(str)                 # 상태 줄에 띄울 알림(예: 5개 이상 골라 앞의 4개만 비교로 보냄)
+    seqPrefsChanged = Signal(object)     # 폴더(Path) — 그 폴더의 시퀀스 묶기·펼치기 설정이 바뀌었다(패널 등 다른 목록이 refresh_seq_prefs 로 따라간다)
 
     def __init__(self, parent=None, compact: bool = False, external_sidebar: bool = False):
         """compact=True 는 뷰어 왼쪽 파일 패널용 축소판: 같은 모델·나열·썸네일·시퀀스 묶기를 쓰고,
@@ -833,6 +892,7 @@ class Browser(QWidget):
         self.external_sidebar = bool(external_sidebar) and not compact   # True 면 사이드바는 메인 창 스플리터가 맡는다
         self._sb_want = True
         self.cfg = None
+        self.prefs: FolderPrefs = folder_prefs(None)   # 폴더별 시퀀스 설정(load 에서 cfg 에 연결)
         self.mode = "list" if compact else "grid"
         self._open_srcs: list = []
         self.mgr = thumbs.shared()
@@ -898,6 +958,10 @@ class Browser(QWidget):
         self.chk_names = QCheckBox()
         self.chk_names.setChecked(True)
         self.chk_names.setFocusPolicy(Qt.NoFocus)
+        self.chk_seq = QCheckBox()   # 시퀀스 묶기(폴더별 기억) — 썸네일 화면 도구 줄
+        self.chk_seq.setChecked(True)
+        self.chk_seq.setFocusPolicy(Qt.NoFocus)
+        self.chk_seq.toggled.connect(self.set_seq_group)
         self.search = _Search()
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(120)
@@ -919,6 +983,8 @@ class Browser(QWidget):
         bar.addWidget(self.combo_sort)
         bar.addWidget(self.b_order)
         bar.addWidget(self.chk_names)
+        if not compact:
+            bar.addWidget(self.chk_seq)
         bar.addWidget(self.search)
         bar.addWidget(self.lbl_count)
         if not compact:
@@ -1278,6 +1344,9 @@ class Browser(QWidget):
         self._order_text()
         self.chk_names.setText(tr("br.names"))
         self.chk_names.setMinimumWidth(self.chk_names.sizeHint().width() + 8)   # 한 줄 도구에서 옆 검색칸에 글자가 가려지지 않게
+        self.chk_seq.setText(tr("br.seq.group"))
+        self.chk_seq.setMinimumWidth(self.chk_seq.sizeHint().width() + 8)
+        self.chk_seq.setToolTip(AC.plain_tip(tr("br.seq.group"), tr("br.seq.group.d")))
         self.chk_names.setToolTip(T("browser_names"))
         self.search.setPlaceholderText(tr("br.search"))
         self.search.setToolTip(T("browser_search"))
@@ -1311,6 +1380,8 @@ class Browser(QWidget):
         from .settings import as_bool, as_int
 
         self.cfg = cfg
+        self.prefs = folder_prefs(cfg)
+        self._sync_seq_check()
         if self.compact:
             self.sort_key = str(cfg.value("pn_sort", "name"))
             if self.sort_key not in SORTS:
@@ -1374,7 +1445,8 @@ class Browser(QWidget):
         self.search.clear()
         self.query = ""
         self.search.blockSignals(False)
-        sc = _Scan(self._gen, folder, self)
+        self._sync_seq_check()
+        sc = _Scan(self._gen, folder, self, self.prefs.group(folder), self.prefs.expand(folder))
         sc.sig.progress.connect(self._on_progress)
         sc.sig.batch.connect(self._on_batch)
         sc.sig.done.connect(self._on_done)
@@ -1468,6 +1540,10 @@ class Browser(QWidget):
         mode = self.view.select_mode
         scroll = self.view.verticalScrollBar().value()
         q = self.query
+        had = self.delegate.seq_line
+        self.delegate.seq_line = any(i.kind == "seq" for i in self._all)
+        if had != self.delegate.seq_line:
+            self._apply_cell()
         items = [i for i in self._all if not q or q in i.name.lower()]
         fol = sorted([i for i in items if i.kind == "folder"], key=self._sort_key(), reverse=self.sort_desc)
         fil = sorted([i for i in items if i.kind != "folder"], key=self._sort_key(), reverse=self.sort_desc)
@@ -1635,6 +1711,19 @@ class Browser(QWidget):
         a = m.addAction(tr("menu.open_single"), lambda: self.openRequested.emit(Entry(seqs[0].entry.seq.path_for(seqs[0].entry.seq.first), "image")))
         a.setEnabled(len(sel) == 1 and len(seqs) == 1)
         a.setToolTip(tr("menu.open_single.d"))
+        its_seq = [i for i in sel if i.kind == "seq"]
+        its_open = [i for i in sel if i.grp is not None]
+        if its_seq:
+            a = m.addAction(tr("br.menu.seq_expand"), lambda: self.expand_seqs(its_seq))
+            a.setToolTip(tr("br.menu.seq_expand.d"))
+        if its_open:
+            a = m.addAction(tr("br.menu.seq_regroup"), lambda: self.regroup_seqs(its_open))
+            a.setToolTip(tr("br.menu.seq_regroup.d"))
+        targets = [i.path for i in sel if i.kind == "folder"] or ([self.folder] if self.folder is not None else [])
+        if targets:
+            a = m.addAction(tr("br.menu.seq_off" if self.prefs.group(targets[0]) else "br.menu.seq_on"),
+                            lambda: self.toggle_folder_group(targets))
+            a.setToolTip(tr("br.menu.seq_off.d"))
         a = m.addAction(tr("br.menu.compare"), self.send_compare)
         a.setEnabled(len(self.compare_entries()) >= 2)
         a.setToolTip(T("browser_compare"))
@@ -1666,6 +1755,58 @@ class Browser(QWidget):
         if self.slider.value() != self.delegate.thumb:
             self.slider.setValue(self.delegate.thumb)
         self._apply_cell()
+
+    # ---------- 시퀀스 묶기·펼치기(폴더별 기억) ----------
+    def _sync_seq_check(self):
+        on = self.prefs.group(self.folder) if self.folder is not None else True
+        self.chk_seq.blockSignals(True)
+        self.chk_seq.setChecked(on)
+        self.chk_seq.blockSignals(False)
+
+    def _seq_prefs_changed(self, folder):
+        self.seqPrefsChanged.emit(Path(folder))
+        if Path(folder) == self.folder:
+            self.reload()
+
+    def refresh_seq_prefs(self, folder=None):
+        """다른 목록(브라우저↔패널)이 같은 폴더의 시퀀스 설정을 바꿨을 때: 같은 폴더를 보고 있으면 다시 나열한다."""
+        if self.folder is not None and (folder is None or Path(folder) == self.folder):
+            self.reload()
+
+    def set_seq_group(self, on: bool):
+        """이 폴더의 시퀀스 묶기 켜기/끄기(끄면 전부 낱장)"""
+        if self.folder is None:
+            return
+        self.prefs.set_group(self.folder, bool(on))
+        self._sync_seq_check()
+        self._seq_prefs_changed(self.folder)
+
+    def toggle_folder_group(self, folders):
+        """우클릭 「이 폴더는 묶지 않기」: 첫 폴더의 현재 상태 반대로 모두 맞춘다"""
+        folders = [Path(f) for f in folders]
+        if not folders:
+            return
+        on = not self.prefs.group(folders[0])
+        for f in folders:
+            self.prefs.set_group(f, on)
+            self._seq_prefs_changed(f)
+        self._sync_seq_check()
+
+    def expand_seqs(self, items):
+        """우클릭 「낱장으로 펼치기」: 고른 시퀀스만 낱장으로"""
+        its = [i for i in items if i.kind == "seq" and i.seq is not None]
+        for i in its:
+            self.prefs.set_expanded(self.folder, seq_id(i.seq), True)
+        if its:
+            self._seq_prefs_changed(self.folder)
+
+    def regroup_seqs(self, items):
+        """우클릭 「시퀀스로 묶기」: 펼쳐 둔 시퀀스를 다시 하나로"""
+        ids = {i.grp for i in items if i.grp is not None}
+        for sid in ids:
+            self.prefs.set_expanded(self.folder, sid, False)
+        if ids:
+            self._seq_prefs_changed(self.folder)
 
     def set_show_names(self, on: bool):
         self.delegate.show_names = bool(on)
