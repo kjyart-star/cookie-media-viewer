@@ -88,13 +88,13 @@ class BoardPopup(QWidget):
     # ---- 배치 ----
     def fit_scale(self) -> float:
         nw, nh = self.item.nat
-        return min(self.width() * 0.92 / nw, (self.height() - 70) / nh)
+        return min(self.width() * 0.92 / nw, (self.height() - 100) / nh)
 
     def image_rect(self) -> QRectF:
         nw, nh = self.item.nat
         s = self.fit_scale() * self.zrel
         w, h = nw * s, nh * s
-        c = QPointF(self.width() / 2, (self.height() - 30) / 2 + 15) + self.pan
+        c = QPointF(self.width() / 2, (self.height() - 60) / 2 + 10) + self.pan
         return QRectF(c.x() - w / 2, c.y() - h / 2, w, h)
 
     def set_zrel(self, z: float, anchor: QPointF | None = None):

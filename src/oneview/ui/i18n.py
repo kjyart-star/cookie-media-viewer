@@ -764,7 +764,7 @@ STR: dict[str, tuple[str, str]] = {
     "br.menu.to_board": ("보드로 보내기", "Send to Board"),
     "board.open": ("열기…", "Open…"),
     "board.save": ("저장", "Save"),
-    "board.arrange": ("정렬 ▾", "Arrange ▾"),
+    "board.arrange": ("정렬", "Arrange"),
     "board.fit": ("전체 맞춤", "Fit All"),
     "board.fit_sel": ("선택 맞춤", "Fit Selection"),
     "board.to_viewer": ("뷰어로 열기", "Open in Viewer"),
