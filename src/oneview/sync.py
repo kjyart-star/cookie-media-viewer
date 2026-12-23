@@ -129,6 +129,18 @@ class SyncController(QObject):
         return r[1].frame if r else 0
 
     @property
+    def measured_fps(self) -> float | None:
+        """기준 슬롯이 실제로 따라가는 재생 속도(프레임/초, 최근 1초). 정지 0.0, 표본 부족 None."""
+        r = self._ref_pair()
+        return r[1].measured_fps if r else None
+
+    @property
+    def dropped_frames(self) -> int:
+        """기준 슬롯의 드롭 프레임 수(이번 파일)"""
+        r = self._ref_pair()
+        return r[1].dropped_frames if r else 0
+
+    @property
     def frame_count(self) -> int:
         ps = self._ctl()
         return max((p.frame_count for _, p in ps), default=0)

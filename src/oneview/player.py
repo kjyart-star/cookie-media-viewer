@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import queue
+from collections import deque
 from pathlib import Path
 
 from . import decoders
@@ -20,13 +21,19 @@ import mpv  # noqa: E402
 DEFAULT_FPS = 24.0
 BACKWARD_BUDGET = 40 * 1024 * 1024  # 역재생 한 구간이 메모리에 올릴 최대 바이트(demuxer-max-bytes 150MiB 안쪽)
 CACHE_DIR = Path(tempfile.gettempdir()) / "cookiemediaviewer-cache"
+# 시퀀스를 열 때만 바꾸는 mpv 옵션(영상은 기본값으로 되돌린다). 근거: scripts/seqbench.py 실측, docs/seq-cache-design.md
+#  framedrop: 기본 vo 는 늦으면 「이미 디코드한 프레임을 버려」 4K JPEG·EXR 60fps 가 오히려 10fps 로 무너졌다(디코드가 한계인데 버리는 일까지 함).
+#  no 는 모든 프레임을 보여 주고 느리면 천천히 간다 -> 진행 속도는 Player.measured_fps 로 알 수 있다.
+SEQ_OPTS = {"framedrop": "no"}
+VIDEO_OPTS = {"framedrop": "vo"}
 
 
 # GUI 스레드가 mpv 코어를 기다리지 않게 하는 속성 창구.
 # 읽기 = observe_property 캐시, 쓰기 = command_async("set"). 코어는 VO 의 render 를 200ms 씩 기다리는 일이 있어
 # 동기 속성 읽기/쓰기를 GUI 스레드에서 하면 서로 기다리며 넘길 때마다 수백 ms 가 샌다.
 _OBSERVED = ("dwidth", "dheight", "duration", "container-fps", "estimated-vf-fps", "time-pos",
-             "eof-reached", "pause", "speed", "video-params", "chapter-list", "track-list", "file-size", "volume", "mute")
+             "eof-reached", "pause", "speed", "video-params", "chapter-list", "track-list", "file-size", "volume", "mute",
+             "frame-drop-count", "decoder-frame-drop-count", "vo-delayed-frame-count")
 _FILE_PROPS = frozenset(("dwidth", "dheight", "duration", "container-fps", "estimated-vf-fps",
                          "time-pos", "eof-reached", "video-params", "chapter-list", "track-list", "file-size"))
 _WRITTEN = frozenset(("pause", "speed", "volume", "mute"))  # 쓴 값을 바로 캐시에 반영하는 속성(늦게 온 옛 이벤트는 무시)
@@ -40,6 +47,7 @@ class _Props:
         object.__setattr__(self, "_closed", False)
         object.__setattr__(self, "_th", None)
         object.__setattr__(self, "_rq", queue.Queue())
+        object.__setattr__(self, "_tp", deque(maxlen=512))  # (단조 시각, time-pos) 최근 표본 — Player.measured_fps 용
         object.__setattr__(self, "_hold", 0.0)    # 이 시각까지(또는 start/end-file 까지) 파일 속성 이벤트 무시
         for n in _OBSERVED:
             m.observe_property(n, self._on_prop)
@@ -88,6 +96,11 @@ class _Props:
             self._th.join(1.0)
 
     def _on_prop(self, name, v):
+        if name == "time-pos":
+            if v is not None:
+                self._tp.append((time.monotonic(), float(v)))
+            else:
+                self._tp.clear()
         if name in _FILE_PROPS and time.monotonic() < self._hold:
             return
         e = self._exp.get(name)
@@ -153,6 +166,7 @@ class Player:
             opts[k.replace("-", "_")] = v
         if os.environ.get("ONEVIEW_NOAUDIO"):
             opts["ao"] = "null"
+        self._user_opts = {k.replace("-", "_") for k in (kv.split("=", 1)[0] for kv in filter(None, os.environ.get("ONEVIEW_MPVOPTS", "").split(",")))}
         self._mpv = mpv.MPV(**opts)
         self.m = _Props(self._mpv)
         self.ctx: mpv.MpvRenderContext | None = None
@@ -233,6 +247,7 @@ class Player:
         """파일 경로(str/Path) 또는 Sequence. 불러온 뒤 정지 상태."""
         self.m.reset_file()
         self.m.pause = True
+        self._apply_opts(SEQ_OPTS if isinstance(source, Sequence) else VIDEO_OPTS)
         if self._native is not None:
             self._native = None
             self.m.vf = ""
@@ -258,6 +273,11 @@ class Player:
                 self._fallback_src = target  # mpv 실패(end-file error) 시 폴백으로 재시도
             self.m.loadfile(str(target))
         self._pending = True
+
+    def _apply_opts(self, opts: dict):
+        for k, v in opts.items():
+            if k.replace("-", "_") not in self._user_opts:  # ONEVIEW_MPVOPTS 로 직접 정한 값이 우선(측정용)
+                self.m[k] = v
 
     def cap_size(self, limit: int) -> bool:
         """원본 한 변이 GL 텍스처 한계(limit)를 넘으면 mpv 가 올리기 전에 줄여 읽게 한다(안 그러면 검은/깨진 화면).
@@ -456,6 +476,35 @@ class Player:
         """현재 프레임 번호(0 기준). mpv 의 estimated-frame-number."""
         # estimated-frame-number 는 탐색 뒤 변경 알림이 안 와서 캐시할 수 없다 -> 알림이 오는 time-pos 로 계산
         return int(round(self.time_pos * self.fps))
+
+    @property
+    def measured_fps(self) -> float | None:
+        """실제로 재생이 따라가는 속도(프레임/초). 최근 1초 창의 time-pos 진행 / 실제 흐른 시간 x 미디어 fps.
+        정지 중이면 0.0, 표본이 모자라면(재생 시작 직후·탐색 직후) None. 배속이면 그만큼 크게 나온다(=초당 소화한 프레임 수)."""
+        if self.paused:
+            return 0.0
+        now = time.monotonic()
+        win = [s for s in tuple(self.m._tp) if now - s[0] <= 1.0]
+        k = len(win) - 1  # 탐색·반복으로 time-pos 가 뒤로/크게 튄 곳 이후만 쓴다
+        while k > 0 and 0.0 <= win[k][1] - win[k - 1][1] <= 0.5:
+            k -= 1
+        win = win[k:]
+        if len(win) < 2:
+            return None
+        (t0, p0), (t1, p1) = win[0], win[-1]
+        if now - t1 > 0.25:  # 프레임이 한동안 안 나오면 그 정체도 속도에 반영
+            t1 = now
+        return max(0.0, (p1 - p0) / (t1 - t0) * self.fps) if t1 > t0 else None
+
+    @property
+    def dropped_frames(self) -> int:
+        """이번 파일에서 버려진 프레임 수(디코더 드롭 + 표시 드롭). 속성은 mpv 알림 캐시에서 읽는다."""
+        return int(self.m.frame_drop_count or 0) + int(self.m.decoder_frame_drop_count or 0)
+
+    @property
+    def delayed_frames(self) -> int:
+        """표시가 늦어진 프레임 수(vo-delayed-frame-count)"""
+        return int(self.m.vo_delayed_frame_count or 0)
 
     @property
     def eof(self) -> bool:
