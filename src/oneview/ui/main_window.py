@@ -619,6 +619,7 @@ class MainWindow(QMainWindow):
 
     def _board_changed(self):
         self.bg_acts[self.board.bg].setChecked(True)
+        self.qact["board_gray"].setChecked(self.board.gray)
         if self.mode == "board":
             self._update_title()
 
@@ -1421,9 +1422,7 @@ class MainWindow(QMainWindow):
         if h:
             h.setFlag(Qt.WindowStaysOnTopHint, bool(on))
         self.act_top.setChecked(self.always_on_top)
-        self.board.b_top.blockSignals(True)
-        self.board.b_top.setChecked(self.always_on_top)
-        self.board.b_top.blockSignals(False)
+        self.board.set_top(self.always_on_top)
 
     def show_shortcuts(self):
         ShortcutsDialog(self).exec()
