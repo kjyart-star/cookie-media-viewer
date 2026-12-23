@@ -82,11 +82,12 @@ GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 
 ## 동작 표·문구 표 (`ui/actions.py`, `ui/i18n.py`)
 
 - `actions.ACTIONS`: `A(id, 메뉴경로, "키 키", lambda w: …, frame="프레임 검토 키", ctx=ANY|STILL|MOTION, check=None|"toggle"|묶음)` 한 줄이 동작 하나. `Sep(메뉴)` 구분선, `Sub(경로, 채움 메서드)` 동적 하위 메뉴. 메뉴 경로가 `None` 이면 풍선·도움말 전용.
+- `ui/keytables.py`: OS 별 기본 키표 `WIN`·`MAC`(+프레임 검토 덮어쓰기 `WIN_FRAME`·`MAC_FRAME`). `actions.KEY_OS`/`IS_MAC`(점검용 `CMV_KEYOS`)·`table_keys(os, id, preset)`·`preset_label(p)`. `A(id, 메뉴경로, cb, ctx=…)` 에는 키를 적지 않는다.
 - `actions.KM`(KeyMap): `keys(id)` `set_keys(id, [..])` `reset(id)` `reset_all()` `set_preset(name)` `conflicts(id, key)` `take(id, key)` `lookup(키 문자열들, still)`; 변경은 `changed` 신호, 저장은 `save(cfg)`(QSettings `keymap` JSON).
 - `actions.tip(id)` → 「이름 — 설명 (현재 키)」 풍선 HTML. `actions.event_key(e)` 는 한글 입력기 상태에서도 물리 키로 되돌린다.
 - `i18n.tr("키", 값=…)`, `i18n.set_language("auto"|"ko"|"en")`. 동작 문구는 `act.<id>`(이름) · `act.<id>.d`(설명).
 - `MainWindow.set_language(setting)` 는 메뉴를 다시 만들고 버튼·풍선·목록 머리를 즉시 갱신한다. `show_settings()` `show_key_settings()`.
-- `ui/timefmt.py`(Qt 무관): `position(fr, n, fps, first, fmt, remaining) -> (현재, 전체)`, `hover(fr, n, fps, first)`, `fmt_time(sec)`, `FORMATS`. `ControlBar.time_fmt/remaining`, `Timeline.describe/hover_text(x)`, `SlotOverlay.show_frames/osd/osd_text`, `MainWindow.set_time_format/set_remaining/set_slot_frame/set_osd`.
+- `ui/timefmt.py`(Qt 무관): `position(fr, n, fps, first, fmt, remaining) -> (현재, 전체)`, `hover(fr, n, fps, first)`, `fmt_time(sec)`, `FORMATS`. `ControlBar.time_fmt/remaining`, `Timeline.describe/hover_text(x)`, `SlotOverlay.show_frames/osd/show_osd(kind, text, frac, sub, level)/hide_osd/fullscreen`, `MainWindow.set_time_format/set_remaining/set_slot_frame/set_osd`.
 
 ## 썸네일·브라우저 (ui/browser.py, ui/thumbs.py)
 
@@ -113,3 +114,5 @@ GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 
 - `Browser(compact=True)`: `set_view_mode("list"|"small"|"large")` `mode` `favorites()` `add_favorite(path=None)` `remove_favorite(path)` `recent_dirs()` `places()` `volumes()` `build_fav_menu()` `mark_open(sources)` `clear_view()`; 신호 `slotOpenRequested(slot, [Entry])` `viewModeChanged(mode)`. `ThumbDelegate.mode` = grid|list. `browser.badge_icon(kind)`.
 - `FilePanel`: `br`(내부 Browser) `folder` `entries`(패널 순서의 Entry) `ready` `set_folder(folder)`(비동기 나열) `index_of(src)` `mark_current(sources)` `clear_list()` `thumbs_on` `set_thumbs(on)` `head`(경로 조각 위젯) `load(cfg)` `save(cfg)`; 신호 `openRequested` `compareRequested` `boardRequested` `slotOpenRequested`.
 - `MainWindow._neighbors(src) -> (entries, index)`, `send_compare(entries, sync_panel=True)`, `panel_want`, 설정 키 `pn_*`.
+
+- 전체 화면·OSD: `MainWindow.toggle_fullscreen()`(`_fs_enter/_fs_leave/_fs_idle`, `FS_IDLE_MS`=2500), `Canvas.set_letterbox_black(on)`, `MainWindow.seek_by(sec)`·`toggle_play()`·`set_osd(on)`(설정 `osd_on`, 기본 켜짐).

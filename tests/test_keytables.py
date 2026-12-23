@@ -1,0 +1,71 @@
+"""OS 별 기본 단축키 표: 표 항목이 실제 동작이고, 같은 문맥에서 키가 겹치지 않고, 시스템 예약 조합을 안 쓴다."""
+import itertools
+
+import pytest
+
+from oneview.ui import actions as AC
+from oneview.ui import keytables
+
+RESERVED_MAC = {"Ctrl+Q", "Ctrl+H", "Ctrl+M", "Ctrl+Tab", "Ctrl+Space", "Ctrl+Shift+3", "Ctrl+Shift+4", "Ctrl+Shift+5",
+                "Ctrl+Alt+H"}
+COMMON = {"Space", "Up", "Down", "Left", "Right", "Esc", "Return", "Enter", "Tab", "PgUp", "PgDown", "End", "Home",
+          "Backspace", "Delete"}
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+@pytest.mark.parametrize("preset", AC.PRESETS)
+def test_no_conflicts(os_name, preset):
+    by_key: dict[str, list[AC.Action]] = {}
+    for aid, a in AC.BY_ID.items():
+        if a.cb is None or a.fixed:
+            continue
+        keys = [AC.canon(k) for k in AC.table_keys(os_name, aid, preset)]
+        assert all(keys), (aid, keys)                       # 못 읽는 키 문자열이 없다
+        assert len(keys) == len(set(keys)) and len([k for k in keys if k != "Enter"]) <= AC.MAX_KEYS, (aid, keys)   # Enter(숫자패드)는 Return 의 짝
+        for k in keys:
+            by_key.setdefault(k, []).append(a)
+    bad = [(k, [a.id, y.id]) for k, lst in by_key.items()
+           for a, y in itertools.combinations(lst, 2) if AC.conflicts_ctx(a.ctx, y.ctx)]
+    assert not bad, bad
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_table_ids_exist(os_name):
+    for table in keytables.TABLES[os_name]:
+        for aid in table:
+            assert aid in AC.BY_ID and AC.BY_ID[aid].cb is not None, aid
+
+
+def test_mac_has_no_function_keys_and_no_reserved():
+    keys = [AC.canon(k) for aid in keytables.MAC for k in AC.table_keys("mac", aid)]
+    keys += [AC.canon(k) for aid in keytables.MAC_FRAME for k in AC.table_keys("mac", aid, "frame")]
+    assert not [k for k in keys if k.split("+")[-1].startswith("F") and k.split("+")[-1][1:].isdigit()]
+    assert not [k for k in keys if k in RESERVED_MAC]
+
+
+def test_windows_potplayer_basics():
+    t = lambda a: AC.table_keys("win", a)  # noqa: E731
+    assert "F3" in t("open") and "Ctrl+O" in t("open")
+    assert "F11" in t("fullscreen") and "Return" in t("fullscreen")
+    assert "Ctrl+E" in t("screenshot") and not any("Meta" in k for k in sum((AC.table_keys("win", a) for a in keytables.WIN), ()))
+
+
+def test_mac_basics():
+    t = lambda a: [AC.canon(k) for k in AC.table_keys("mac", a)]  # noqa: E731
+    assert t("open") == ["Ctrl+O"] and t("settings") == ["Ctrl+,"] and t("screenshot") == ["Ctrl+Shift+S"]
+    assert "Meta+Ctrl+F" in t("fullscreen") and "Return" in t("fullscreen")
+    assert "Tab" in t("sidebar_toggle") and "Ctrl+Alt+S" in t("sidebar_toggle")
+
+
+def test_plain_keys_same_on_both():
+    """수식 키 없는 키(Space ↑↓←→ Esc Enter Tab)는 두 OS 에서 같은 동작에 붙는다"""
+    for aid in ("play_pause", "file_prev", "file_next", "seek_f5", "seek_b5", "exit_fullscreen", "img_next", "mute"):
+        w = {k for k in AC.table_keys("win", aid) if k in COMMON or len(k) == 1}
+        m = {k for k in AC.table_keys("mac", aid) if k in COMMON or len(k) == 1}
+        assert w == m, (aid, w, m)
+
+
+def test_pretty_mac_symbols():
+    assert AC.pretty("Meta+Ctrl+F", mac=True) == "⌃⌘F"
+    assert AC.pretty("Ctrl+Alt+S", mac=True) == "⌥⌘S"
+    assert AC.pretty("Ctrl+Shift+S", mac=False) == "Ctrl+Shift+S"

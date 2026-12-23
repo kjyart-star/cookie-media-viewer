@@ -76,6 +76,7 @@ uniform float uGain;
 uniform float uWipe;    // 분할선 위치(px)
 uniform int uWipeVert;  // 1: 세로선(좌우 분할)
 uniform float uLine;    // 분할선 두께(px)
+uniform float uBgv;     // 영상 바깥(레터박스) 밝기
 
 vec3 toLin(vec3 c){ c = max(c, 0.0); return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
 vec3 toSrgb(vec3 c){ c = max(c, 0.0); return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
@@ -110,7 +111,7 @@ vec2 mapUv(vec2 px, vec2 osz, vec3 view, vec4 crop, out bool inside){
 }
 
 void main(){
-  vec4 bg = vec4(vec3(%BG%), 1.0);
+  vec4 bg = vec4(vec3(uBgv), 1.0);
   bool inA = false, inB = false;
   vec4 a = bg, b = bg;
   if (uHasA != 0) { vec2 u = mapUv(vPx, uSizeA, uViewA, uCropA, inA); if (inA) a = proc(texture(uTexA, u)); }
@@ -127,7 +128,7 @@ void main(){
   else if (inB) o = vec4(b.rgb * 0.3, 1.0);
   else o = bg;
 }
-""".replace("%BG%", str(BG))
+"""
 
 
 @dataclass
@@ -179,6 +180,7 @@ class Canvas(QOpenGLWidget):
         self._exposure = 0.0
         self._gamma = 1.0
         self._gain = 1.0
+        self._bg = BG   # 영상 바깥 색(전체 화면에서는 0 = 완전한 검정)
         self._wipe = 0.5
         self._wipe_vertical = True
         self._drag = None  # ("pan", slot, rect) | ("wipe",)
@@ -505,6 +507,11 @@ class Canvas(QOpenGLWidget):
     def toggle_wipe_orientation(self):
         self.set_wipe(vertical=not self._wipe_vertical)
 
+    def set_letterbox_black(self, on: bool):
+        """영상 바깥 빈 공간 색: 전체 화면이면 완전한 검정, 아니면 기본 어두운 회색"""
+        self._bg = 0.0 if on else BG
+        self.update()
+
     def set_diff_gain(self, gain: float):
         self._gain = max(0.0, gain)
         self.update()
@@ -811,7 +818,7 @@ class Canvas(QOpenGLWidget):
         for cap in (GL.GL_DEPTH_TEST, GL.GL_BLEND, GL.GL_SCISSOR_TEST, GL.GL_CULL_FACE):
             GL.glDisable(cap)
         GL.glColorMask(True, True, True, True)
-        GL.glClearColor(BG, BG, BG, 1.0)
+        GL.glClearColor(self._bg, self._bg, self._bg, 1.0)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT)
         GL.glUseProgram(self._prog)
         GL.glBindVertexArray(self._vao)
@@ -825,6 +832,7 @@ class Canvas(QOpenGLWidget):
         GL.glUniform1f(self._u("uExp"), self._exposure)
         GL.glUniform1f(self._u("uGamma"), self._gamma)
         GL.glUniform1f(self._u("uGain"), self._gain)
+        GL.glUniform1f(self._u("uBgv"), self._bg)
         GL.glUniform1f(self._u("uLine"), 2.0 * dpr)
         mode = {"wipe": 1, "diff": 2}.get(self._layout, 0)
         GL.glUniform1i(self._u("uMode"), mode)

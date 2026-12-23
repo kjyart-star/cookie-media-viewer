@@ -26,7 +26,7 @@ class KeySettingsDialog(QDialog):
 
         self.combo = QComboBox()
         for p in AC.PRESETS:
-            self.combo.addItem(tr(f"preset.{p}"), p)
+            self.combo.addItem(AC.preset_label(p), p)
         self.combo.setCurrentIndex(AC.PRESETS.index(KM.preset))
         self.combo.setToolTip(AC.plain_tip(tr("ks.preset"), tr("ks.preset.d")))
         lbl = QLabel(tr("ks.preset"))

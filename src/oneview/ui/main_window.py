@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, QUrl
 from PySide6.QtCore import QMimeData
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QDrag, QImage, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QDrag, QImage, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QToolButton, QApplication, QFileDialog, QInputDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
     QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
@@ -88,6 +88,12 @@ class MainWindow(QMainWindow):
         self._missing: list[int] = []
         self._ovl_key = None
         self._fs_hidden: list[QWidget] = []
+        self._fs_on = False             # 전체 화면 UI 상태(영상·이미지만, 조작 막대는 겹쳐서 잠깐)
+        self._fs_cursor = False         # 커서를 숨겨 둔 상태인가(override cursor 균형용)
+        self._fs_gpos = None            # 마지막으로 마우스가 있던 전역 좌표
+        self._fs_timer = QTimer(self)
+        self._fs_timer.setSingleShot(True)
+        self._fs_timer.timeout.connect(self._fs_idle)
         self._seq_policy = "always"
         self.open_autoplay = True      # 영상·시퀀스를 열면 바로 재생
         self._build_status()
@@ -104,6 +110,7 @@ class MainWindow(QMainWindow):
         self.splitter.setCollapsible(0, True)           # 끝까지 끌면 접힘(_split_moved 가 접힘으로 기록)
         self.splitter.splitterMoved.connect(self._split_moved)
         root = QVBoxLayout()
+        self._root = root
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
         self._build_modebar()
@@ -390,6 +397,8 @@ class MainWindow(QMainWindow):
         ct.swapRequested.connect(lambda: self.swap_slots(0, 1))
         ct.linkToggled.connect(self.set_link_play)
         ct.speedChanged.connect(self.set_speed)
+        ct.b_play.clicked.disconnect()
+        ct.b_play.clicked.connect(self.toggle_play)    # 재생 단추도 키와 같이 화면 표시(OSD)를 낸다
         ct.volumeChanged.connect(self._volume)
         ct.muteToggled.connect(self.set_muted)
         self.panel.openRequested.connect(self._open_entry)
@@ -432,7 +441,7 @@ class MainWindow(QMainWindow):
         self.set_time_format(str(q.value("time_fmt", timefmt.FORMATS[0])))
         self.set_remaining(as_bool(q.value("time_remaining")))
         self.set_slot_frame(as_bool(q.value("label_frame"), True))
-        self.set_osd(as_bool(q.value("osd")))
+        self.set_osd(as_bool(q.value("osd_on"), True))
         self.set_loop_mode(as_int(q.value("loop_mode"), 0))
         self.controls.spin_fps.setValue(float(q.value("seq_fps", 24) or 24))
         self.toggle_labels(as_bool(q.value("labels"), True))
@@ -452,6 +461,8 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.panel.setMaximumWidth(max(160, int(self.width() * 0.7)))   # 패널은 창의 70% 까지
+        if self._fs_on and self.controls.isVisible():
+            self._fs_place()
 
     # ---- 가로 스플리터: [사이드바] [옛 패널] [화면] ----
     def _layout_split(self, fullscreen: bool | None = None):
@@ -510,7 +521,7 @@ class MainWindow(QMainWindow):
         q.setValue("time_fmt", self.controls.time_fmt)
         q.setValue("time_remaining", self.controls.remaining)
         q.setValue("label_frame", self.overlay.show_frames)
-        q.setValue("osd", self.overlay.osd)
+        q.setValue("osd_on", self.overlay.osd)
         q.setValue("loop_mode", self.controls.loop_mode)
         q.setValue("seq_fps", self.controls.spin_fps.value())
         q.setValue("labels", self.overlay.show_labels)
@@ -630,8 +641,8 @@ class MainWindow(QMainWindow):
             return
         self.mode = "viewer"
         self.stack.setCurrentWidget(self.canvas)
-        self.panel.setVisible(self.panel_want)
-        self.controls.setVisible(True)
+        self.panel.setVisible(self.panel_want and not self._fs_on)
+        self.controls.setVisible(not self._fs_on)
         self.canvas.setFocus()
         self._mode_changed()
 
@@ -1006,6 +1017,8 @@ class MainWindow(QMainWindow):
 
     # ================= 표시 갱신 =================
     def eventFilter(self, obj, ev):
+        if self._fs_on and self._fs_event(obj, ev):
+            return True
         if obj is self.canvas and ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and self._pill_press(ev):
             return True
         if obj is self.canvas and ev.type() == QEvent.MouseMove and self._pill_move(ev):
@@ -1103,11 +1116,10 @@ class MainWindow(QMainWindow):
         ct.timeline.set_scale(fps, first)
         self._update_chapters(ref, fps)
         self._frame_text = f"{base + fr} / {base + n - 1}" if ps and not still else ""
-        self.overlay.osd_text = self._osd_text(fr, n, fps, first) if (self.overlay.osd and ps and not still) else ""
         self._status()
         key = (self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
                tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), self.overlay.show_labels,
-               self.overlay.osd_text, self.overlay.show_frames)
+               self.overlay.show_frames)
         if key != self._ovl_key:
             self._ovl_key = key
             self.overlay.update()
@@ -1150,6 +1162,21 @@ class MainWindow(QMainWindow):
             self.st_pix.setText("")
 
     # ================= 재생 조작 =================
+    def seek_by(self, sec: float):
+        """상대 탐색(±초) + 화면 표시(OSD: 아이콘·위치 막대·±초)"""
+        s = self.sync
+        dur = s.duration
+        s.seek_relative(sec)
+        if dur > 0:
+            t = max(0.0, min(dur, s.time + sec))
+            self.overlay.show_osd("seek_f" if sec >= 0 else "seek_b", tr("osd.sec", v=f"{sec:+g}"), t / dur,
+                                  f"{timefmt.fmt_time(t)[:-4]} / {timefmt.fmt_time(dur)[:-4]}")
+
+    def toggle_play(self):
+        """재생/정지 + 화면 표시(OSD)"""
+        self.sync.toggle()
+        self.overlay.show_osd("pause" if not self.sync.playing else "play", "")
+
     def seek_end(self):
         self.sync.seek_time(max(0.0, self.sync.duration - 1.0 / self.sync.fps))
 
@@ -1157,6 +1184,7 @@ class MainWindow(QMainWindow):
         self.sync.set_speed(v)
         self.controls.set_speed(v)
         self.say(tr("say.speed", v=f"{self.sync.speed:g}"))
+        self.overlay.show_osd("speed", f"{self.sync.speed:g}x")
 
     def speed_mul(self, f: float):
         self.set_speed(self.sync.speed * f)
@@ -1302,11 +1330,21 @@ class MainWindow(QMainWindow):
         self.sync.set_muted(on)
         self.controls.set_muted(on)
         self.act_mute.setChecked(on)
+        self._osd_volume()
+
+    def _osd_volume(self):
+        v = self.sync.volume
+        if self.sync.muted:
+            self.overlay.show_osd("mute", tr("osd.muted"), 0.0)
+        else:
+            self.overlay.show_osd("volume", f"{v}%", v / 100.0, level=v / 100.0)
 
     def _volume(self, v: int):
         self.sync.set_volume(v)
         if v > 0 and self.sync.muted:
             self.set_muted(False)
+        else:
+            self._osd_volume()
 
     def set_time_format(self, fmt: str):
         self.controls.set_time_format(fmt)
@@ -1325,10 +1363,11 @@ class MainWindow(QMainWindow):
         self._tick()
 
     def set_osd(self, on: bool):
+        """화면 표시(OSD) 켜기/끄기(기본 켜짐)"""
         self.overlay.osd = bool(on)
+        if not on:
+            self.overlay.hide_osd()
         self.act_osd.setChecked(bool(on))
-        self._ovl_key = None
-        self._tick()
 
     def _first_number(self):
         """기준 슬롯이 시퀀스면 첫 파일 번호(예: 1001), 아니면 None"""
@@ -1338,10 +1377,6 @@ class MainWindow(QMainWindow):
     def _hover_text(self, fr: int) -> str:
         t, tc, f = timefmt.hover(fr, self.sync.frame_count, self.sync.fps, self._first_number())
         return tr("hover.text", time=t, tc=tc, n=f)
-
-    def _osd_text(self, fr, n, fps, first) -> str:
-        t, _tc, f = timefmt.hover(fr, n, fps, first)
-        return f"{t}\n{tr('osd.frame', n=f)}"
 
     def set_seq_fps(self, v: float):
         """시퀀스 슬롯을 새 fps 로 다시 불러오되 현재 프레임을 유지"""
@@ -1535,20 +1570,133 @@ class MainWindow(QMainWindow):
         self.browser.set_sidebar(bool(on))
         self.act_sidebar.setChecked(self.browser.sidebar_on)
 
+    # ---- 전체 화면: 영상·이미지만. 조작 막대는 마우스를 움직일 때만 영상 위에 겹쳐 나온다 ----
+    FS_IDLE_MS = 2500
+
     def toggle_fullscreen(self):
-        if self.isFullScreen():
-            self.showNormal()
-            for w in self._fs_hidden:
-                w.show()
-            self._fs_hidden = []
-            self._layout_split(fullscreen=False)
+        if self._fs_on or self.isFullScreen():
+            self._fs_leave()
         else:
-            self._fs_hidden = [w for w in (self.menuBar(), self.modebar, self.browser.sidebar, self.panel, self.statusbar)
-                               if w.isVisible()]
-            for w in self._fs_hidden:
-                w.hide()
-            self.showFullScreen()
+            self._fs_enter()
         self.act_full.setChecked(self.isFullScreen())
+
+    def _fs_enter(self):
+        if self._fs_on:
+            return
+        self._fs_on = True
+        # 숨길 것(보이던 것만 기억해 두었다가 나올 때 그대로 복원): 메뉴·전환 줄·사이드바·패널·상태 줄
+        self._fs_hidden = [w for w in (self.menuBar(), self.modebar, self.browser.sidebar, self.panel, self.statusbar)
+                           if w.isVisible()]
+        for w in self._fs_hidden:
+            w.hide()
+        self._fs_ctl_was = self.controls.isVisible()
+        self._root.removeWidget(self.controls)      # 레이아웃에서 빼 영상 크기를 바꾸지 않고 겹친다
+        self.controls.hide()
+        self.overlay.fullscreen = True              # 슬롯 라벨·테두리 숨김(OSD 만 남음)
+        self.overlay.update()
+        self.canvas.set_letterbox_black(True)       # 영상 바깥은 완전한 검정
+        box = self.centralWidget()
+        box.setAutoFillBackground(True)
+        pal = box.palette()
+        pal.setColor(QPalette.Window, QColor(0, 0, 0))
+        box.setPalette(pal)
+        QApplication.instance().installEventFilter(self)   # 어느 위젯 위에서 움직여도 마우스·Esc 를 본다
+        self._fs_gpos = QCursor.pos()
+        if not self.isFullScreen():
+            self.showFullScreen()
+        self._fs_hide_cursor()                      # 처음에는 커서도 숨김(마우스를 움직이면 나타남)
+        self._fs_place()
+
+    def _fs_leave(self):
+        self._fs_on = False
+        self._fs_timer.stop()
+        QApplication.instance().removeEventFilter(self)
+        self._fs_show_cursor()
+        self.showNormal()
+        for w in self._fs_hidden:
+            w.show()
+        self._fs_hidden = []
+        self.overlay.fullscreen = False
+        self.canvas.set_letterbox_black(False)
+        box = self.centralWidget()
+        box.setAutoFillBackground(False)
+        box.setPalette(QPalette())
+        self._root.insertWidget(2, self.controls)   # 원래 자리(화면 아래)로
+        self.controls.setVisible(self._fs_ctl_was and self.mode == "viewer")
+        self.overlay.update()
+        self._layout_split(fullscreen=False)
+        self.canvas.setFocus()
+
+    def _fs_place(self):
+        """조작 막대 위치: 화면 아래에 겹침(영상 영역은 그대로)"""
+        box = self.centralWidget()
+        h = max(self.controls.sizeHint().height(), 60)
+        self.controls.setGeometry(0, box.height() - h, box.width(), h)
+
+    def _fs_show_controls(self):
+        if not self.controls.isVisible():
+            self._fs_place()
+            self.controls.show()
+        self.controls.raise_()
+
+    def _fs_hide_cursor(self):
+        if not self._fs_cursor:
+            self._fs_cursor = True
+            QApplication.setOverrideCursor(Qt.BlankCursor)
+
+    def _fs_show_cursor(self):
+        if self._fs_cursor:
+            self._fs_cursor = False
+            QApplication.restoreOverrideCursor()
+
+    def _fs_pointer_over_controls(self) -> bool:
+        c = self.controls
+        return c.isVisible() and c.rect().contains(c.mapFromGlobal(QCursor.pos()))
+
+    def _fs_busy(self) -> bool:
+        """컨트롤을 조작 중인가: 마우스 버튼 누름(슬라이더·타임라인 끌기)·팝업(색 도구·배속 목록)·컨트롤 위 마우스"""
+        return bool(QApplication.mouseButtons() != Qt.NoButton or QApplication.activePopupWidget() is not None
+                    or self.controls.color_popup.isVisible() or self._fs_pointer_over_controls())
+
+    def _fs_activity(self):
+        """마우스가 움직였다: 컨트롤과 커서를 보이고 2.5초 타이머를 다시 건다"""
+        self._fs_show_cursor()
+        self._fs_show_controls()
+        self._fs_timer.start(self.FS_IDLE_MS)
+
+    def _fs_idle(self):
+        if not self._fs_on:
+            return
+        if self._fs_busy():
+            self._fs_timer.start(self.FS_IDLE_MS)     # 컨트롤 위에 있거나 조작 중이면 유지
+            return
+        self.controls.hide()
+        self._fs_hide_cursor()
+
+    def _fs_event(self, obj, ev) -> bool:
+        """전체 화면 중 앱 전체 이벤트: 마우스 움직임 → 컨트롤 표시, Esc → 전체 화면 해제(포커스가 어디 있든)"""
+        t = ev.type()
+        if t == QEvent.MouseMove and isinstance(obj, QWidget) and (obj is self or self.isAncestorOf(obj)):
+            g = ev.globalPosition().toPoint()
+            if self._fs_gpos is None or (g - self._fs_gpos).manhattanLength() >= 2:
+                self._fs_gpos = g
+                self._fs_activity()
+        elif t == QEvent.KeyPress and ev.key() == Qt.Key_Escape and QApplication.activePopupWidget() is None \
+                and isinstance(obj, QWidget) and obj.window() is self:
+            self._fs_leave()
+            self.act_full.setChecked(False)
+            return True
+        return False
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        # 시스템이 직접 전체 화면을 끝낸 경우(맥 ⌃⌘F·초록 단추 등)에도 UI 를 되돌린다
+        if e.type() != QEvent.WindowStateChange:
+            return
+        if self._fs_on and not self.isFullScreen() and not self.isMinimized():
+            QTimer.singleShot(0, lambda: self._fs_leave() if self._fs_on and not self.isFullScreen() else None)
+        elif not self._fs_on and self.isFullScreen():
+            QTimer.singleShot(0, lambda: self._fs_enter() if self.isFullScreen() else None)
 
     @property
     def always_on_top(self) -> bool:

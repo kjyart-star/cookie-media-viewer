@@ -61,7 +61,7 @@ class ShortcutsDialog(QDialog):
                 t.setItem(r, c, it)
             last = g
             t.setRowHeight(r, 24)
-        head = QLabel(tr("help.preset", name=tr(f"preset.{KM.preset}")))
+        head = QLabel(tr("help.preset", name=AC.preset_label(KM.preset)))
         head.setObjectName("panelhead")
         v = QVBoxLayout(self)
         v.addWidget(head)

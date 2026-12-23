@@ -1,16 +1,18 @@
 """동작 표: 모든 동작을 한 곳에 모은다. 메뉴·버튼 풍선·단축키·도움말 목록이 전부 이 표에서 만들어진다.
 
-동작 하나를 더하려면(3줄):
-  1. 아래 ACTIONS 에 `A("id", "메뉴경로", "키 키", lambda w: w.메서드())` 한 줄 (키 없으면 ""; 프레임 검토 프리셋 키는 frame="…")
+동작 하나를 더하려면(4줄):
+  1. 아래 ACTIONS 에 `A("id", "메뉴경로", lambda w: w.메서드())` 한 줄
+  1b. 기본 키는 ui/keytables.py 의 OS 별 표(WIN·MAC, 프레임 검토 덮어쓰기 WIN_FRAME·MAC_FRAME)에 각각 적는다(키 없으면 생략)
   2. ui/i18n.py 에 `"act.id"` (이름) 과 `"act.id.d"` (한 문장 설명) 의 ko/en
   3. 끝. 메뉴 항목·단축키·도움말·단축키 설정 창·풍선이 자동으로 따라온다.
 메뉴 경로: "file" "play" "view" "compare" "help" 또는 "play/loop" 처럼 하위 메뉴. None 이면 메뉴에 안 나옴(풍선·도움말 전용).
-키는 공백으로 구분(최대 2개, 프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저).
+키는 공백으로 구분(최대 2개, OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저).
 """
 from __future__ import annotations
 
 import html
 import json
+import os
 import sys
 from dataclasses import dataclass, field
 from typing import Callable
@@ -18,6 +20,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence
 
+from . import keytables
 from .i18n import has, tr
 
 ANY, STILL, MOTION, BOARD = "any", "still", "motion", "board"
@@ -30,7 +33,6 @@ MAX_KEYS = 2
 class Action:
     id: str
     menu: str | None
-    keys: dict                      # 프리셋 -> 키 문자열 튜플
     cb: Callable | None = None      # cb(window)
     ctx: str = ANY
     check: str | None = None        # None | "toggle" | 라디오 묶음 이름
@@ -68,12 +70,20 @@ class Sub:
         self.path, self.filler = path, filler
 
 
-def _k(s) -> tuple:
-    return tuple(s.split()) if s else ()
+def A(id, menu, cb=None, **kw) -> Action:
+    return Action(id, menu, cb, **kw)
 
 
-def A(id, menu, keys, cb=None, frame=None, **kw) -> Action:
-    return Action(id, menu, {"potplayer": _k(keys), "frame": _k(keys if frame is None else frame)}, cb, **kw)
+# 이 설치본의 OS: 기본 키는 그 OS 표 한 벌만 쓴다(CMV_KEYOS=mac|win 은 점검용 덮어쓰기)
+KEY_OS = os.environ.get("CMV_KEYOS") or ("mac" if sys.platform == "darwin" else "win")
+IS_MAC = KEY_OS == "mac"
+
+
+def table_keys(os_name: str, aid: str, preset: str = DEFAULT_PRESET) -> tuple:
+    """OS 표(keytables)에서 동작의 기본 키 문자열들(프리셋이 frame 이면 덮어쓴 것 우선)"""
+    base, frame = keytables.TABLES[os_name]
+    s = frame.get(aid, base.get(aid, "")) if preset == "frame" else base.get(aid, "")
+    return tuple(s.split())
 
 
 def _layout(k):
@@ -86,277 +96,277 @@ def _slot(i):
 
 ACTIONS: list = [
     # ---------------- 파일 ----------------
-    A("open", "file", "F3 Ctrl+O", lambda w: w.open_dialog()),
-    A("open_folder", "file", "F2", lambda w: w.open_folder_dialog()),
+    A("open", "file", lambda w: w.open_dialog()),
+    A("open_folder", "file", lambda w: w.open_folder_dialog()),
     Sub("file/recent", "_fill_recent"),
     Sep("file"),
-    A("policy_always", "file/policy", "", lambda w: w.set_policy("always"), check="policy"),
-    A("policy_ask", "file/policy", "", lambda w: w.set_policy("ask"), check="policy"),
-    A("policy_never", "file/policy", "", lambda w: w.set_policy("never"), check="policy"),
+    A("policy_always", "file/policy", lambda w: w.set_policy("always"), check="policy"),
+    A("policy_ask", "file/policy", lambda w: w.set_policy("ask"), check="policy"),
+    A("policy_never", "file/policy", lambda w: w.set_policy("never"), check="policy"),
     Sep("file"),
-    A("screenshot", "file", "Ctrl+E Ctrl+S", lambda w: w.save_screenshot()),
-    A("screenshot_dir", "file", "", lambda w: w.choose_screenshot_dir()),
-    A("shot_open", "file", "", lambda w: w.open_screenshot_dir()),
+    A("screenshot", "file", lambda w: w.save_screenshot()),
+    A("screenshot_dir", "file", lambda w: w.choose_screenshot_dir()),
+    A("shot_open", "file", lambda w: w.open_screenshot_dir()),
     Sep("file"),
-    A("settings", "file", "Ctrl+,", lambda w: w.show_settings()),
-    A("keysettings", "file", "", lambda w: w.show_key_settings()),
+    A("settings", "file", lambda w: w.show_settings()),
+    A("keysettings", "file", lambda w: w.show_key_settings()),
     Sep("file"),
-    A("quit", "file", "Ctrl+Q", lambda w: w.close()),
+    A("quit", "file", lambda w: w.close()),
 
     # ---------------- 재생 ----------------
-    A("play_pause", "play", "Space", lambda w: w.sync.toggle(), ctx=MOTION),
-    A("play_rev", "play", "Alt+J", lambda w: w.sync.jkl(-1), frame="J", ctx=MOTION),
-    A("play_fwd", "play", "", lambda w: w.sync.jkl(1), frame="L", ctx=MOTION),
-    A("pause", "play", "", lambda w: w.sync.pause(), frame="K", ctx=MOTION),
+    A("play_pause", "play", lambda w: w.toggle_play(), ctx=MOTION),
+    A("play_rev", "play", lambda w: w.sync.jkl(-1), ctx=MOTION),
+    A("play_fwd", "play", lambda w: w.sync.jkl(1), ctx=MOTION),
+    A("pause", "play", lambda w: w.sync.pause(), ctx=MOTION),
     Sep("play"),
-    A("step_fwd", "play", "F", lambda w: w.sync.step(1), frame="Right F", ctx=MOTION),
-    A("step_back", "play", "D", lambda w: w.sync.step(-1), frame="Left D", ctx=MOTION),
-    A("seek_f5", "play", "Right", lambda w: w.sync.seek_relative(5.0), frame="Shift+Right", ctx=MOTION),
-    A("seek_b5", "play", "Left", lambda w: w.sync.seek_relative(-5.0), frame="Shift+Left", ctx=MOTION),
-    A("seek_f30", "play", "Ctrl+Right", lambda w: w.sync.seek_relative(30.0), ctx=MOTION),
-    A("seek_b30", "play", "Ctrl+Left", lambda w: w.sync.seek_relative(-30.0), ctx=MOTION),
-    A("seek_f60", "play", "Shift+Right", lambda w: w.sync.seek_relative(60.0), frame="Ctrl+Shift+Right", ctx=MOTION),
-    A("seek_b60", "play", "Shift+Left", lambda w: w.sync.seek_relative(-60.0), frame="Ctrl+Shift+Left", ctx=MOTION),
-    A("seek_start", "play", "Backspace Home", lambda w: w.sync.seek_time(0.0), ctx=MOTION),
-    A("seek_end", "play", "End", lambda w: w.seek_end(), ctx=MOTION),
+    A("step_fwd", "play", lambda w: w.sync.step(1), ctx=MOTION),
+    A("step_back", "play", lambda w: w.sync.step(-1), ctx=MOTION),
+    A("seek_f5", "play", lambda w: w.seek_by(5.0), ctx=MOTION),
+    A("seek_b5", "play", lambda w: w.seek_by(-5.0), ctx=MOTION),
+    A("seek_f30", "play", lambda w: w.seek_by(30.0), ctx=MOTION),
+    A("seek_b30", "play", lambda w: w.seek_by(-30.0), ctx=MOTION),
+    A("seek_f60", "play", lambda w: w.seek_by(60.0), ctx=MOTION),
+    A("seek_b60", "play", lambda w: w.seek_by(-60.0), ctx=MOTION),
+    A("seek_start", "play", lambda w: w.sync.seek_time(0.0), ctx=MOTION),
+    A("seek_end", "play", lambda w: w.seek_end(), ctx=MOTION),
     Sep("play"),
     Sub("play/speed", "_fill_speed"),
     Sep("play/speed"),
-    A("speed_fast", "play/speed", "C", lambda w: w.speed_step(1), ctx=MOTION),
-    A("speed_slow", "play/speed", "X", lambda w: w.speed_step(-1), ctx=MOTION),
-    A("speed_x2", "play/speed", "", lambda w: w.speed_mul(2.0), ctx=MOTION),
-    A("speed_half", "play/speed", "", lambda w: w.speed_mul(0.5), ctx=MOTION),
-    A("speed_up10", "play/speed", "", lambda w: w.speed_mul(1.1), ctx=MOTION),
-    A("speed_down10", "play/speed", "", lambda w: w.speed_mul(0.9), ctx=MOTION),
+    A("speed_fast", "play/speed", lambda w: w.speed_step(1), ctx=MOTION),
+    A("speed_slow", "play/speed", lambda w: w.speed_step(-1), ctx=MOTION),
+    A("speed_x2", "play/speed", lambda w: w.speed_mul(2.0), ctx=MOTION),
+    A("speed_half", "play/speed", lambda w: w.speed_mul(0.5), ctx=MOTION),
+    A("speed_up10", "play/speed", lambda w: w.speed_mul(1.1), ctx=MOTION),
+    A("speed_down10", "play/speed", lambda w: w.speed_mul(0.9), ctx=MOTION),
     Sep("play/speed"),
-    A("speed_reset", "play/speed", "Z", lambda w: w.set_speed(1.0), ctx=MOTION),
-    A("speed_show", "play/speed", "", lambda w: w.show_speed(), ctx=MOTION),
-    A("goto", "play", "Ctrl+G", lambda w: w.goto_position()),
-    A("loop_none", "play/loop", "", lambda w: w.set_loop_mode(0), check="loop"),
-    A("loop_one", "play/loop", "", lambda w: w.set_loop_mode(1), check="loop"),
-    A("loop_all", "play/loop", "", lambda w: w.set_loop_mode(2), check="loop"),
+    A("speed_reset", "play/speed", lambda w: w.set_speed(1.0), ctx=MOTION),
+    A("speed_show", "play/speed", lambda w: w.show_speed(), ctx=MOTION),
+    A("goto", "play", lambda w: w.goto_position()),
+    A("loop_none", "play/loop", lambda w: w.set_loop_mode(0), check="loop"),
+    A("loop_one", "play/loop", lambda w: w.set_loop_mode(1), check="loop"),
+    A("loop_all", "play/loop", lambda w: w.set_loop_mode(2), check="loop"),
     Sep("play"),
-    A("ab_a", "play", "[", lambda w: w.mark_ab("a"), ctx=MOTION),
-    A("ab_b", "play", "]", lambda w: w.mark_ab("b"), ctx=MOTION),
-    A("ab_clear", "play", "\\", lambda w: w.sync.clear_ab(), ctx=MOTION),
+    A("ab_a", "play", lambda w: w.mark_ab("a"), ctx=MOTION),
+    A("ab_b", "play", lambda w: w.mark_ab("b"), ctx=MOTION),
+    A("ab_clear", "play", lambda w: w.sync.clear_ab(), ctx=MOTION),
     Sep("play"),
-    A("mute", "play", "M", lambda w: w.toggle_mute(), check="toggle"),
-    A("vol_up", "play", "Shift+Up", lambda w: w.vol_step(5), ctx=MOTION),
-    A("vol_down", "play", "Shift+Down", lambda w: w.vol_step(-5), ctx=MOTION),
+    A("mute", "play", lambda w: w.toggle_mute(), check="toggle"),
+    A("vol_up", "play", lambda w: w.vol_step(5), ctx=MOTION),
+    A("vol_down", "play", lambda w: w.vol_step(-5), ctx=MOTION),
     Sub("play/audio", "_fill_audio"),
     Sub("play/sub", "_fill_sub"),
-    A("load_sub", "play", "", lambda w: w.load_subtitle()),
+    A("load_sub", "play", lambda w: w.load_subtitle()),
     Sep("play"),
-    A("file_prev", "play/playlist", "PgUp Up", lambda w: w.step_entry(-1)),
-    A("file_next", "play/playlist", "PgDown Down", lambda w: w.step_entry(1)),
-    A("autonext", "play/playlist", "", lambda w: w.set_autonext(not w.autonext), check="toggle"),
-    A("playlist_repeat", "play/playlist", "", lambda w: w.set_playlist_repeat(not w.controls.loop_mode == 2), check="toggle"),
+    A("file_prev", "play/playlist", lambda w: w.step_entry(-1)),
+    A("file_next", "play/playlist", lambda w: w.step_entry(1)),
+    A("autonext", "play/playlist", lambda w: w.set_autonext(not w.autonext), check="toggle"),
+    A("playlist_repeat", "play/playlist", lambda w: w.set_playlist_repeat(not w.controls.loop_mode == 2), check="toggle"),
     Sep("play/playlist"),
-    A("stop_clear", "play/playlist", "", lambda w: w.stop_and_clear()),
-    A("chapter_next", "play/chapters", "Ctrl+PgDown", lambda w: w.chapter_step(1), ctx=MOTION),
-    A("chapter_prev", "play/chapters", "Ctrl+PgUp", lambda w: w.chapter_step(-1), ctx=MOTION),
+    A("stop_clear", "play/playlist", lambda w: w.stop_and_clear()),
+    A("chapter_next", "play/chapters", lambda w: w.chapter_step(1), ctx=MOTION),
+    A("chapter_prev", "play/chapters", lambda w: w.chapter_step(-1), ctx=MOTION),
     Sep("play/chapters"),
     Sub("play/chapters/list", "_fill_chapter_list"),
     # 정지 이미지를 볼 때만: 화살표·Space 로도 파일 넘김
-    A("img_prev", None, "Left", lambda w: w.step_entry(-1), ctx=STILL, grp="play"),
-    A("img_next", None, "Right Space", lambda w: w.step_entry(1), ctx=STILL, grp="play"),
+    A("img_prev", None, lambda w: w.step_entry(-1), ctx=STILL, grp="play"),
+    A("img_next", None, lambda w: w.step_entry(1), ctx=STILL, grp="play"),
 
     # ---------------- 보기 ----------------
-    A("browser_toggle", "view", "B", lambda w: w.toggle_browser()),
-    A("mode_viewer", "view", "Alt+1", lambda w: w.show_viewer()),
-    A("mode_browser", "view", "Alt+2", lambda w: w.show_browser()),
-    A("mode_board", "view", "Alt+3", lambda w: w.toggle_board()),
+    A("browser_toggle", "view", lambda w: w.toggle_browser()),
+    A("mode_viewer", "view", lambda w: w.show_viewer()),
+    A("mode_browser", "view", lambda w: w.show_browser()),
+    A("mode_board", "view", lambda w: w.toggle_board()),
     Sep("view"),
-    A("fit", "view", "Ctrl+0", lambda w: w.canvas.fit()),
-    A("actual", "view", "2", lambda w: w.canvas.actual_size()),
-    A("zoom_in", "view", "+ =", lambda w: w.canvas.zoom_by(1.25)),
-    A("zoom_out", "view", "-", lambda w: w.canvas.zoom_by(1 / 1.25)),
-    A("size_50", "view/size", "", lambda w: w.set_size_percent(50)),
-    A("size_100", "view/size", "", lambda w: w.set_size_percent(100)),
-    A("size_200", "view/size", "", lambda w: w.set_size_percent(200)),
-    A("size_fit", "view/size", "", lambda w: w.canvas.fit()),
-    A("fit_window", "view", "Ctrl+Shift+F", lambda w: w.fit_window()),
+    A("fit", "view", lambda w: w.canvas.fit()),
+    A("actual", "view", lambda w: w.canvas.actual_size()),
+    A("zoom_in", "view", lambda w: w.canvas.zoom_by(1.25)),
+    A("zoom_out", "view", lambda w: w.canvas.zoom_by(1 / 1.25)),
+    A("size_50", "view/size", lambda w: w.set_size_percent(50)),
+    A("size_100", "view/size", lambda w: w.set_size_percent(100)),
+    A("size_200", "view/size", lambda w: w.set_size_percent(200)),
+    A("size_fit", "view/size", lambda w: w.canvas.fit()),
+    A("fit_window", "view", lambda w: w.fit_window()),
     Sep("view"),
-    A("rot_cw", "view/transform", "Alt+R", lambda w: w.canvas.rotate(1)),
-    A("rot_ccw", "view/transform", "Alt+Shift+R", lambda w: w.canvas.rotate(-1)),
-    A("flip_h", "view/transform", "Ctrl+Z", lambda w: w.canvas.flip_horizontal()),
-    A("flip_v", "view/transform", "Ctrl+P", lambda w: w.canvas.flip_vertical()),
+    A("rot_cw", "view/transform", lambda w: w.canvas.rotate(1)),
+    A("rot_ccw", "view/transform", lambda w: w.canvas.rotate(-1)),
+    A("flip_h", "view/transform", lambda w: w.canvas.flip_horizontal()),
+    A("flip_v", "view/transform", lambda w: w.canvas.flip_vertical()),
     Sep("view/transform"),
-    A("transform_reset", "view/transform", "", lambda w: w.transform_reset()),
+    A("transform_reset", "view/transform", lambda w: w.transform_reset()),
     Sub("view/video", "_fill_video"),
-    A("aspect_src", "view/aspect", "", lambda w: w.set_aspect("source"), check="aspect"),
-    A("aspect_169", "view/aspect", "", lambda w: w.set_aspect("16:9"), check="aspect"),
-    A("aspect_43", "view/aspect", "", lambda w: w.set_aspect("4:3"), check="aspect"),
-    A("aspect_11", "view/aspect", "", lambda w: w.set_aspect("1:1"), check="aspect"),
-    A("aspect_219", "view/aspect", "", lambda w: w.set_aspect("21:9"), check="aspect"),
-    A("aspect_916", "view/aspect", "", lambda w: w.set_aspect("9:16"), check="aspect"),
-    A("crop_none", "view/crop", "", lambda w: w.set_crop("none"), check="crop"),
-    A("crop_169", "view/crop", "", lambda w: w.set_crop("16:9"), check="crop"),
-    A("crop_43", "view/crop", "", lambda w: w.set_crop("4:3"), check="crop"),
-    A("crop_11", "view/crop", "", lambda w: w.set_crop("1:1"), check="crop"),
-    A("crop_235", "view/crop", "", lambda w: w.set_crop("2.35:1"), check="crop"),
-    A("crop_916", "view/crop", "", lambda w: w.set_crop("9:16"), check="crop"),
-    A("deinterlace", "view", "Ctrl+Shift+D", lambda w: w.set_deinterlace(not w.deinterlace), check="toggle"),
-    A("ch_rgb", "view/channel", "", lambda w: w.set_channel("rgb"), check="channel"),
-    A("ch_r", "view/channel", "", lambda w: w.set_channel("r"), check="channel"),
-    A("ch_g", "view/channel", "", lambda w: w.set_channel("g"), check="channel"),
-    A("ch_b", "view/channel", "", lambda w: w.set_channel("b"), check="channel"),
-    A("ch_a", "view/channel", "", lambda w: w.set_channel("a"), check="channel"),
-    A("ch_luma", "view/channel", "", lambda w: w.set_channel("luma"), check="channel"),
-    A("ch_cycle", "view", "Ctrl+Shift+C", lambda w: w.set_channel(w.next_channel())),
-    A("color_reset", "view", "", lambda w: w.reset_color()),
+    A("aspect_src", "view/aspect", lambda w: w.set_aspect("source"), check="aspect"),
+    A("aspect_169", "view/aspect", lambda w: w.set_aspect("16:9"), check="aspect"),
+    A("aspect_43", "view/aspect", lambda w: w.set_aspect("4:3"), check="aspect"),
+    A("aspect_11", "view/aspect", lambda w: w.set_aspect("1:1"), check="aspect"),
+    A("aspect_219", "view/aspect", lambda w: w.set_aspect("21:9"), check="aspect"),
+    A("aspect_916", "view/aspect", lambda w: w.set_aspect("9:16"), check="aspect"),
+    A("crop_none", "view/crop", lambda w: w.set_crop("none"), check="crop"),
+    A("crop_169", "view/crop", lambda w: w.set_crop("16:9"), check="crop"),
+    A("crop_43", "view/crop", lambda w: w.set_crop("4:3"), check="crop"),
+    A("crop_11", "view/crop", lambda w: w.set_crop("1:1"), check="crop"),
+    A("crop_235", "view/crop", lambda w: w.set_crop("2.35:1"), check="crop"),
+    A("crop_916", "view/crop", lambda w: w.set_crop("9:16"), check="crop"),
+    A("deinterlace", "view", lambda w: w.set_deinterlace(not w.deinterlace), check="toggle"),
+    A("ch_rgb", "view/channel", lambda w: w.set_channel("rgb"), check="channel"),
+    A("ch_r", "view/channel", lambda w: w.set_channel("r"), check="channel"),
+    A("ch_g", "view/channel", lambda w: w.set_channel("g"), check="channel"),
+    A("ch_b", "view/channel", lambda w: w.set_channel("b"), check="channel"),
+    A("ch_a", "view/channel", lambda w: w.set_channel("a"), check="channel"),
+    A("ch_luma", "view/channel", lambda w: w.set_channel("luma"), check="channel"),
+    A("ch_cycle", "view", lambda w: w.set_channel(w.next_channel())),
+    A("color_reset", "view", lambda w: w.reset_color()),
     Sep("view"),
-    A("labels", "view", "", lambda w: w.toggle_labels(), check="toggle"),
-    A("panel_toggle", "view", "F6 Ctrl+B", lambda w: w.set_panel(not w.panel_want), check="toggle"),
-    A("sidebar_toggle", "view", "Tab F7", lambda w: w.set_sidebar(not w.sidebar_want), check="toggle"),
-    A("panel_thumbs", "view", "", lambda w: w.set_panel_thumbs(not w.panel.thumbs_on), check="toggle"),
-    A("panel_view_list", "view/panelview", "", lambda w: w.panel.br.set_view_mode("list"), check="panelview"),
-    A("panel_view_small", "view/panelview", "", lambda w: w.panel.br.set_view_mode("small"), check="panelview"),
-    A("panel_view_large", "view/panelview", "", lambda w: w.panel.br.set_view_mode("large"), check="panelview"),
-    A("fmt_time_frame", "view/timefmt", "", lambda w: w.set_time_format("time_frame"), check="timefmt"),
-    A("fmt_time", "view/timefmt", "", lambda w: w.set_time_format("time"), check="timefmt"),
-    A("fmt_frame", "view/timefmt", "", lambda w: w.set_time_format("frame"), check="timefmt"),
-    A("fmt_tc_frame", "view/timefmt", "", lambda w: w.set_time_format("tc_frame"), check="timefmt"),
+    A("labels", "view", lambda w: w.toggle_labels(), check="toggle"),
+    A("panel_toggle", "view", lambda w: w.set_panel(not w.panel_want), check="toggle"),
+    A("sidebar_toggle", "view", lambda w: w.set_sidebar(not w.sidebar_want), check="toggle"),
+    A("panel_thumbs", "view", lambda w: w.set_panel_thumbs(not w.panel.thumbs_on), check="toggle"),
+    A("panel_view_list", "view/panelview", lambda w: w.panel.br.set_view_mode("list"), check="panelview"),
+    A("panel_view_small", "view/panelview", lambda w: w.panel.br.set_view_mode("small"), check="panelview"),
+    A("panel_view_large", "view/panelview", lambda w: w.panel.br.set_view_mode("large"), check="panelview"),
+    A("fmt_time_frame", "view/timefmt", lambda w: w.set_time_format("time_frame"), check="timefmt"),
+    A("fmt_time", "view/timefmt", lambda w: w.set_time_format("time"), check="timefmt"),
+    A("fmt_frame", "view/timefmt", lambda w: w.set_time_format("frame"), check="timefmt"),
+    A("fmt_tc_frame", "view/timefmt", lambda w: w.set_time_format("tc_frame"), check="timefmt"),
     Sep("view/timefmt"),
-    A("remaining", "view/timefmt", "", lambda w: w.set_remaining(not w.controls.remaining), check="toggle"),
-    A("slot_frame", "view", "", lambda w: w.set_slot_frame(not w.overlay.show_frames), check="toggle"),
-    A("osd", "view", "", lambda w: w.set_osd(not w.overlay.osd), check="toggle"),
+    A("remaining", "view/timefmt", lambda w: w.set_remaining(not w.controls.remaining), check="toggle"),
+    A("slot_frame", "view", lambda w: w.set_slot_frame(not w.overlay.show_frames), check="toggle"),
+    A("osd", "view", lambda w: w.set_osd(not w.overlay.osd), check="toggle"),
     Sep("view"),
-    A("fullscreen", "view", "Return Enter", lambda w: w.toggle_fullscreen(), check="toggle"),
-    A("ontop", "view", "Ctrl+T", lambda w: w.set_always_on_top(not w.always_on_top), check="toggle"),
-    A("exit_fullscreen", None, "Esc", lambda w: w.escape(), grp="view"),
+    A("fullscreen", "view", lambda w: w.toggle_fullscreen(), check="toggle"),
+    A("ontop", "view", lambda w: w.set_always_on_top(not w.always_on_top), check="toggle"),
+    A("exit_fullscreen", None, lambda w: w.escape(), grp="view"),
 
     # ---------------- 비교 ----------------
-    A("layout_single", "compare", "Alt+5", _layout("single"), check="layout"),
-    A("layout_side", "compare", "Alt+6", _layout("side"), check="layout"),
-    A("layout_stack", "compare", "Alt+7", _layout("stack"), check="layout"),
-    A("layout_quad", "compare", "Alt+8", _layout("quad"), check="layout"),
-    A("layout_wipe", "compare", "Alt+9", _layout("wipe"), check="layout"),
-    A("layout_diff", "compare", "Alt+0", _layout("diff"), check="layout"),
-    A("layout_overlay", "compare", "Alt+-", _layout("overlay"), check="layout"),
+    A("layout_single", "compare", _layout("single"), check="layout"),
+    A("layout_side", "compare", _layout("side"), check="layout"),
+    A("layout_stack", "compare", _layout("stack"), check="layout"),
+    A("layout_quad", "compare", _layout("quad"), check="layout"),
+    A("layout_wipe", "compare", _layout("wipe"), check="layout"),
+    A("layout_diff", "compare", _layout("diff"), check="layout"),
+    A("layout_overlay", "compare", _layout("overlay"), check="layout"),
     Sep("compare"),
-    A("wipe_orient", "compare", "Alt+W", lambda w: w.canvas.toggle_wipe_orientation()),
-    A("toggle_ab", "compare", "Ctrl+Tab", lambda w: w.canvas.toggle_ab()),
-    A("sync_view", "compare", "", lambda w: w.canvas.set_sync_view(not w.canvas.sync_view), check="toggle"),
+    A("wipe_orient", "compare", lambda w: w.canvas.toggle_wipe_orientation()),
+    A("toggle_ab", "compare", lambda w: w.canvas.toggle_ab()),
+    A("sync_view", "compare", lambda w: w.canvas.set_sync_view(not w.canvas.sync_view), check="toggle"),
     Sep("compare"),
-    A("browser_compare", "compare", "", lambda w: w.browser.send_compare()),
+    A("browser_compare", "compare", lambda w: w.browser.send_compare()),
     Sep("compare"),
-    A("link_play", "compare", "Alt+L", lambda w: w.set_link_play(not w.sync.linked), check="toggle"),
-    A("swap_12", "compare/swap", "Alt+X", lambda w: w.swap_slots(0, 1)),
-    A("swap_13", "compare/swap", "", lambda w: w.swap_slots(0, 2)),
-    A("swap_14", "compare/swap", "", lambda w: w.swap_slots(0, 3)),
-    A("swap_23", "compare/swap", "", lambda w: w.swap_slots(1, 2)),
-    A("swap_24", "compare/swap", "", lambda w: w.swap_slots(1, 3)),
-    A("swap_34", "compare/swap", "", lambda w: w.swap_slots(2, 3)),
+    A("link_play", "compare", lambda w: w.set_link_play(not w.sync.linked), check="toggle"),
+    A("swap_12", "compare/swap", lambda w: w.swap_slots(0, 1)),
+    A("swap_13", "compare/swap", lambda w: w.swap_slots(0, 2)),
+    A("swap_14", "compare/swap", lambda w: w.swap_slots(0, 3)),
+    A("swap_23", "compare/swap", lambda w: w.swap_slots(1, 2)),
+    A("swap_24", "compare/swap", lambda w: w.swap_slots(1, 3)),
+    A("swap_34", "compare/swap", lambda w: w.swap_slots(2, 3)),
     Sep("compare"),
-    A("slot_1", "compare", "Ctrl+1", _slot(0)),
-    A("slot_2", "compare", "Ctrl+2", _slot(1)),
-    A("slot_3", "compare", "Ctrl+3", _slot(2)),
-    A("slot_4", "compare", "Ctrl+4", _slot(3)),
-    A("nudge_back", "compare", "Alt+Shift+Left", lambda w: w.nudge(-1)),
-    A("nudge_fwd", "compare", "Alt+Shift+Right", lambda w: w.nudge(1)),
-    A("offset_reset", "compare", "", lambda w: w.sync.set_offset(w.canvas.active_slot, 0)),
+    A("slot_1", "compare", _slot(0)),
+    A("slot_2", "compare", _slot(1)),
+    A("slot_3", "compare", _slot(2)),
+    A("slot_4", "compare", _slot(3)),
+    A("nudge_back", "compare", lambda w: w.nudge(-1)),
+    A("nudge_fwd", "compare", lambda w: w.nudge(1)),
+    A("offset_reset", "compare", lambda w: w.sync.set_offset(w.canvas.active_slot, 0)),
     Sep("compare"),
-    A("replace_slot", "compare", "", lambda w: w.replace_slot(w.canvas.active_slot)),
-    A("clear_slot", "compare", "", lambda w: w.clear_slot(w.canvas.active_slot)),
+    A("replace_slot", "compare", lambda w: w.replace_slot(w.canvas.active_slot)),
+    A("clear_slot", "compare", lambda w: w.clear_slot(w.canvas.active_slot)),
 
     # ---------------- 보드 ----------------
-    A("board_new", "board", "Ctrl+N", lambda w: w.board.new_board(), ctx=BOARD),
-    A("board_open", "board", "Ctrl+O", lambda w: w.board.open_dialog(), ctx=BOARD),
+    A("board_new", "board", lambda w: w.board.new_board(), ctx=BOARD),
+    A("board_open", "board", lambda w: w.board.open_dialog(), ctx=BOARD),
     Sub("board/boardrecent", "_fill_board_recent"),
-    A("board_save", "board", "Ctrl+S", lambda w: w.board.save(), ctx=BOARD),
-    A("board_save_as", "board", "Ctrl+Shift+S", lambda w: w.board.save_as(), ctx=BOARD),
+    A("board_save", "board", lambda w: w.board.save(), ctx=BOARD),
+    A("board_save_as", "board", lambda w: w.board.save_as(), ctx=BOARD),
     Sep("board"),
-    A("board_add", "board", "Ctrl+Shift+O", lambda w: w.board.add_dialog(), ctx=BOARD),
-    A("board_paste", "board", "Ctrl+V", lambda w: w.board.paste(), ctx=BOARD),
-    A("board_snapshot", "board", "Alt+B", lambda w: w.snapshot_to_board()),
-    A("board_send", "board", "", lambda w: w.browser.send_board()),
+    A("board_add", "board", lambda w: w.board.add_dialog(), ctx=BOARD),
+    A("board_paste", "board", lambda w: w.board.paste(), ctx=BOARD),
+    A("board_snapshot", "board", lambda w: w.snapshot_to_board()),
+    A("board_send", "board", lambda w: w.browser.send_board()),
     Sep("board"),
-    A("board_undo", "board/boardedit", "Ctrl+Z", lambda w: w.board.undo.undo(), ctx=BOARD),
-    A("board_redo", "board/boardedit", "Ctrl+Shift+Z Ctrl+Y", lambda w: w.board.undo.redo(), ctx=BOARD),
+    A("board_undo", "board/boardedit", lambda w: w.board.undo.undo(), ctx=BOARD),
+    A("board_redo", "board/boardedit", lambda w: w.board.undo.redo(), ctx=BOARD),
     Sep("board/boardedit"),
-    A("board_select_all", "board/boardedit", "Ctrl+A", lambda w: w.board.select_all(), ctx=BOARD),
-    A("board_delete", "board/boardedit", "Delete Backspace", lambda w: w.board.delete_selected(), ctx=BOARD),
-    A("board_dup", "board/boardedit", "Ctrl+D", lambda w: w.board.duplicate(), ctx=BOARD),
+    A("board_select_all", "board/boardedit", lambda w: w.board.select_all(), ctx=BOARD),
+    A("board_delete", "board/boardedit", lambda w: w.board.delete_selected(), ctx=BOARD),
+    A("board_dup", "board/boardedit", lambda w: w.board.duplicate(), ctx=BOARD),
     Sep("board/boardedit"),
-    A("board_front", "board/boardedit", "Ctrl+]", lambda w: w.board.to_front(), ctx=BOARD),
-    A("board_back", "board/boardedit", "Ctrl+[", lambda w: w.board.to_back(), ctx=BOARD),
+    A("board_front", "board/boardedit", lambda w: w.board.to_front(), ctx=BOARD),
+    A("board_back", "board/boardedit", lambda w: w.board.to_back(), ctx=BOARD),
     Sep("board/boardedit"),
-    A("board_flip_h", "board/boardedit", "Shift+H", lambda w: w.board.flip(True), ctx=BOARD),
-    A("board_flip_v", "board/boardedit", "Shift+V", lambda w: w.board.flip(False), ctx=BOARD),
-    A("board_rot_cw", "board/boardedit", "R", lambda w: w.board.rotate_by(90), ctx=BOARD),
-    A("board_rot_ccw", "board/boardedit", "Shift+R", lambda w: w.board.rotate_by(-90), ctx=BOARD),
-    A("board_rot_reset", "board/boardedit", "", lambda w: w.board.rotate_reset(), ctx=BOARD),
-    A("board_pack", "board/boardarrange", "P", lambda w: w.board.arrange_pack(), ctx=BOARD),
-    A("board_grid", "board/boardarrange", "G", lambda w: w.board.arrange_grid(), ctx=BOARD),
-    A("board_same_h", "board/boardarrange", "", lambda w: w.board.same_height(), ctx=BOARD),
-    A("board_same_w", "board/boardarrange", "", lambda w: w.board.same_width(), ctx=BOARD),
-    A("board_fit", "board/boardzoom", "Ctrl+0", lambda w: w.board.fit_all(), ctx=BOARD),
-    A("board_fit_sel", "board/boardzoom", "Ctrl+9", lambda w: w.board.fit_selection(), ctx=BOARD),
-    A("board_actual", "board/boardzoom", "2", lambda w: w.board.actual_size(), ctx=BOARD),
-    A("board_zoom_in", "board/boardzoom", "+ =", lambda w: w.board.zoom_by(1.25), ctx=BOARD),
-    A("board_zoom_out", "board/boardzoom", "-", lambda w: w.board.zoom_by(1 / 1.25), ctx=BOARD),
-    A("board_bg_dark", "board/boardbg", "", lambda w: w.board.set_bg("dark"), check="boardbg"),
-    A("board_bg_black", "board/boardbg", "", lambda w: w.board.set_bg("black"), check="boardbg"),
-    A("board_bg_gray", "board/boardbg", "", lambda w: w.board.set_bg("gray"), check="boardbg"),
-    A("board_op_100", "board/boardopacity", "", lambda w: w.set_board_opacity(100)),
-    A("board_op_80", "board/boardopacity", "", lambda w: w.set_board_opacity(80)),
-    A("board_op_60", "board/boardopacity", "", lambda w: w.set_board_opacity(60)),
-    A("board_op_40", "board/boardopacity", "", lambda w: w.set_board_opacity(40)),
-    A("board_op_20", "board/boardopacity", "", lambda w: w.set_board_opacity(20)),
+    A("board_flip_h", "board/boardedit", lambda w: w.board.flip(True), ctx=BOARD),
+    A("board_flip_v", "board/boardedit", lambda w: w.board.flip(False), ctx=BOARD),
+    A("board_rot_cw", "board/boardedit", lambda w: w.board.rotate_by(90), ctx=BOARD),
+    A("board_rot_ccw", "board/boardedit", lambda w: w.board.rotate_by(-90), ctx=BOARD),
+    A("board_rot_reset", "board/boardedit", lambda w: w.board.rotate_reset(), ctx=BOARD),
+    A("board_pack", "board/boardarrange", lambda w: w.board.arrange_pack(), ctx=BOARD),
+    A("board_grid", "board/boardarrange", lambda w: w.board.arrange_grid(), ctx=BOARD),
+    A("board_same_h", "board/boardarrange", lambda w: w.board.same_height(), ctx=BOARD),
+    A("board_same_w", "board/boardarrange", lambda w: w.board.same_width(), ctx=BOARD),
+    A("board_fit", "board/boardzoom", lambda w: w.board.fit_all(), ctx=BOARD),
+    A("board_fit_sel", "board/boardzoom", lambda w: w.board.fit_selection(), ctx=BOARD),
+    A("board_actual", "board/boardzoom", lambda w: w.board.actual_size(), ctx=BOARD),
+    A("board_zoom_in", "board/boardzoom", lambda w: w.board.zoom_by(1.25), ctx=BOARD),
+    A("board_zoom_out", "board/boardzoom", lambda w: w.board.zoom_by(1 / 1.25), ctx=BOARD),
+    A("board_bg_dark", "board/boardbg", lambda w: w.board.set_bg("dark"), check="boardbg"),
+    A("board_bg_black", "board/boardbg", lambda w: w.board.set_bg("black"), check="boardbg"),
+    A("board_bg_gray", "board/boardbg", lambda w: w.board.set_bg("gray"), check="boardbg"),
+    A("board_op_100", "board/boardopacity", lambda w: w.set_board_opacity(100)),
+    A("board_op_80", "board/boardopacity", lambda w: w.set_board_opacity(80)),
+    A("board_op_60", "board/boardopacity", lambda w: w.set_board_opacity(60)),
+    A("board_op_40", "board/boardopacity", lambda w: w.set_board_opacity(40)),
+    A("board_op_20", "board/boardopacity", lambda w: w.set_board_opacity(20)),
     Sep("board"),
-    A("board_open_viewer", "board", "Return Enter", lambda w: w.board.open_selected(), ctx=BOARD),
-    A("board_compare", "board", "C", lambda w: w.board.send_compare(), ctx=BOARD),
-    A("board_relink", "board", "", lambda w: w.board.relink(), ctx=BOARD),
+    A("board_open_viewer", "board", lambda w: w.board.open_selected(), ctx=BOARD),
+    A("board_compare", "board", lambda w: w.board.send_compare(), ctx=BOARD),
+    A("board_relink", "board", lambda w: w.board.relink(), ctx=BOARD),
 
     # ---------------- 도움말 ----------------
-    A("shortcut_list", "help", "", lambda w: w.show_shortcuts()),
-    A("check_update", "help", "", lambda w: w.updater.check(manual=True)),
-    A("about", "help", "", lambda w: w.show_about()),
+    A("shortcut_list", "help", lambda w: w.show_shortcuts()),
+    A("check_update", "help", lambda w: w.updater.check(manual=True)),
+    A("about", "help", lambda w: w.show_about()),
 
     # ---------------- 풍선·도움말 전용(메뉴에 없는 조작) ----------------
-    A("speed_set", None, "", grp="play"),
-    A("loop_cycle", None, "", grp="play"),
-    A("volume", None, "", grp="play"),
-    A("seq_fps", None, "", grp="play"),
-    A("timeline", None, "", grp="play"),
-    A("time_display", None, "", grp="view"),
-    A("color_tools", None, "", grp="view"),
-    A("exposure", None, "", grp="view"),
-    A("gamma", None, "", grp="view"),
-    A("slot_label", None, "", grp="compare"),
-    A("panel_head", None, "", grp="file"),
-    A("panel_fav", None, "", grp="file"),
-    A("panel_slot_open", None, "", grp="file"),
-    A("panel_add_fav", None, "", grp="file"),
-    A("sidebar_list", None, "", grp="view"),
-    A("sidebar_tree", None, "", grp="view"),
-    A("browser_back", None, "", grp="view", fixed=True),
-    A("browser_forward", None, "", grp="view", fixed=True),
-    A("browser_up", None, "", grp="view", fixed=True),
-    A("browser_sort", None, "", grp="view"),
-    A("browser_order", None, "", grp="view"),
-    A("browser_names", None, "", grp="view"),
-    A("browser_search", None, "", grp="view", fixed=True),
-    A("browser_size", None, "", grp="view"),
-    A("browser_slots", None, "", grp="view"),
-    A("browser_open", None, "", grp="view", fixed=True),
-    A("browser_reveal", None, "", grp="view"),
-    A("browser_copy", None, "", grp="view"),
-    A("mouse_dblclick", None, "", grp="view", fixed=True),
-    A("mouse_open", None, "", grp="view", fixed=True),
-    A("mouse_multi", None, "", grp="view", fixed=True),
-    A("mouse_select", None, "", grp="compare", fixed=True),
-    A("mouse_drop", None, "", grp="file", fixed=True),
-    A("board_bg", None, "", grp="board"),
-    A("board_opacity", None, "", grp="board"),
-    A("board_stats", None, "", grp="board"),
-    A("board_wheel", None, "", grp="board", fixed=True),
-    A("board_pan", None, "", grp="board", fixed=True),
-    A("board_marquee", None, "", grp="board", fixed=True),
-    A("board_handles", None, "", grp="board", fixed=True),
-    A("board_dblclick", None, "", grp="board", fixed=True),
-    A("board_drop", None, "", grp="board", fixed=True),
+    A("speed_set", None, grp="play"),
+    A("loop_cycle", None, grp="play"),
+    A("volume", None, grp="play"),
+    A("seq_fps", None, grp="play"),
+    A("timeline", None, grp="play"),
+    A("time_display", None, grp="view"),
+    A("color_tools", None, grp="view"),
+    A("exposure", None, grp="view"),
+    A("gamma", None, grp="view"),
+    A("slot_label", None, grp="compare"),
+    A("panel_head", None, grp="file"),
+    A("panel_fav", None, grp="file"),
+    A("panel_slot_open", None, grp="file"),
+    A("panel_add_fav", None, grp="file"),
+    A("sidebar_list", None, grp="view"),
+    A("sidebar_tree", None, grp="view"),
+    A("browser_back", None, grp="view", fixed=True),
+    A("browser_forward", None, grp="view", fixed=True),
+    A("browser_up", None, grp="view", fixed=True),
+    A("browser_sort", None, grp="view"),
+    A("browser_order", None, grp="view"),
+    A("browser_names", None, grp="view"),
+    A("browser_search", None, grp="view", fixed=True),
+    A("browser_size", None, grp="view"),
+    A("browser_slots", None, grp="view"),
+    A("browser_open", None, grp="view", fixed=True),
+    A("browser_reveal", None, grp="view"),
+    A("browser_copy", None, grp="view"),
+    A("mouse_dblclick", None, grp="view", fixed=True),
+    A("mouse_open", None, grp="view", fixed=True),
+    A("mouse_multi", None, grp="view", fixed=True),
+    A("mouse_select", None, grp="compare", fixed=True),
+    A("mouse_drop", None, grp="file", fixed=True),
+    A("board_bg", None, grp="board"),
+    A("board_opacity", None, grp="board"),
+    A("board_stats", None, grp="board"),
+    A("board_wheel", None, grp="board", fixed=True),
+    A("board_pan", None, grp="board", fixed=True),
+    A("board_marquee", None, grp="board", fixed=True),
+    A("board_handles", None, grp="board", fixed=True),
+    A("board_dblclick", None, grp="board", fixed=True),
+    A("board_drop", None, grp="board", fixed=True),
 ]
 
 BY_ID: dict[str, Action] = {a.id: a for a in ACTIONS if isinstance(a, Action)}
@@ -365,10 +375,9 @@ GROUPS = ("file", "play", "view", "compare", "board", "help")
 
 # ---------------- 키 문자열 ----------------
 def canon(s: str) -> str:
-    """키 문자열을 Qt 표준 표기로(Meta 는 Ctrl 로 합침). 못 읽으면 빈 문자열."""
+    """키 문자열을 Qt 표준 표기로. 못 읽으면 빈 문자열. (맥: Ctrl=⌘, Meta=⌃)"""
     if not s:
         return ""
-    s = s.replace("Meta+", "Ctrl+")
     ks = QKeySequence(s, QKeySequence.PortableText)
     if ks.count() != 1:
         return ""
@@ -377,7 +386,10 @@ def canon(s: str) -> str:
 
 def event_strings(key: int, mods) -> list[str]:
     """눌린 키 -> 일치를 시도할 키 문자열들(정확히 → 시프트 무시)"""
-    ctrl = bool(mods & (Qt.ControlModifier | Qt.MetaModifier))
+    if IS_MAC:      # 맥: Qt 의 Control = ⌘, Meta = ⌃ 를 따로 본다
+        ctrl, meta = bool(mods & Qt.ControlModifier), bool(mods & Qt.MetaModifier)
+    else:           # 윈도우: Win 키(Meta)는 Ctrl 과 같게 취급
+        ctrl, meta = bool(mods & (Qt.ControlModifier | Qt.MetaModifier)), False
     alt = bool(mods & Qt.AltModifier)
     shift = bool(mods & Qt.ShiftModifier)
 
@@ -385,6 +397,8 @@ def event_strings(key: int, mods) -> list[str]:
         m = Qt.KeyboardModifier(0)
         if ctrl:
             m |= Qt.ControlModifier
+        if meta:
+            m |= Qt.MetaModifier
         if alt:
             m |= Qt.AltModifier
         if sh:
@@ -410,7 +424,9 @@ _WIN = {0xBA: ";", 0xBB: "=", 0xBC: ",", 0xBD: "-", 0xBE: ".", 0xBF: "/", 0xC0: 
 def event_key(e) -> int:
     """e.key() 가 라틴 글자·기호·특수키가 아니면(한글 자모 등) 물리 키 코드로 되돌린다."""
     k = e.key()
-    if k < 0x100 or (0x01000000 <= k < 0x01ffffff):
+    # 맥에서 ⌥+글자는 ß ∑ 같은 다른 글자가 되어 올 수 있어 물리 키로 되돌린다
+    opt_mac = sys.platform == "darwin" and bool(e.modifiers() & Qt.AltModifier) and 0x80 <= k < 0x01000000 and e.nativeVirtualKey() in _MAC
+    if not opt_mac and (k < 0x100 or (0x01000000 <= k < 0x01ffffff)):
         return k
     nv = e.nativeVirtualKey()
     ch = None
@@ -436,7 +452,7 @@ _MAC_MODS = {"Ctrl": "⌘", "Alt": "⌥", "Shift": "⇧", "Meta": "⌃"}
 def pretty(s: str, mac: bool | None = None) -> str:
     """화면에 보이는 키 표기(풍선·메뉴·도움말·설정 창 공통, 여기 한 곳에서 변환).
     방향키는 ← → ↑ ↓, Return 은 Enter. 맥은 ⌘ ⌥ ⇧ ⌃ 기호를 붙여 쓰고(⌘⇧C), 윈도우는 Ctrl+Shift+C 그대로."""
-    mac = sys.platform == "darwin" if mac is None else mac
+    mac = IS_MAC if mac is None else mac
     mods = []
     while True:
         for m in ("Ctrl", "Alt", "Shift", "Meta"):
@@ -451,6 +467,11 @@ def pretty(s: str, mac: bool | None = None) -> str:
         order = [m for m in ("Meta", "Alt", "Shift", "Ctrl") if m in mods]  # 맥 표준 순서 ⌃⌥⇧⌘
         return "".join(_MAC_MODS[m] for m in order) + key
     return "+".join(mods + [key])
+
+
+def preset_label(p: str) -> str:
+    """프리셋 이름. 기본 프리셋은 이 OS 용 이름(윈도우=팟플레이어식, 맥=macOS)"""
+    return tr(f"preset.potplayer.{KEY_OS}") if p == DEFAULT_PRESET else tr(f"preset.{p}")
 
 
 def fixed_text(aid: str) -> str:
@@ -495,8 +516,7 @@ class KeyMap(QObject):
 
     # 조회
     def default_keys(self, aid: str, preset: str | None = None) -> list[str]:
-        a = BY_ID[aid]
-        return [canon(x) for x in a.keys.get(preset or self.preset, ()) if canon(x)]
+        return [canon(x) for x in table_keys(KEY_OS, aid, preset or self.preset) if canon(x)]
 
     def keys(self, aid: str, preset: str | None = None) -> list[str]:
         p = preset or self.preset

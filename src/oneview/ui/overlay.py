@@ -1,9 +1,10 @@
 """캔버스 위에 얹는 투명 표시층: 슬롯 라벨(파일명·해상도·오프셋), 선택 테두리, 빈 슬롯 안내, 드롭 대상 강조.
+화면 표시(OSD): 음량·탐색·배속·재생/정지를 바꾸면 아이콘 + 막대 + 숫자를 OSD_MS 동안 보인다(전체 화면에서도 보임).
 마우스는 통과시키고 캔버스 캡처(스크린샷)에는 들어가지 않는다."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from ..media import Sequence
@@ -13,6 +14,8 @@ from . import theme
 from .entries import seq_label
 from .i18n import tr
 
+OSD_MS = 1500   # 화면 표시(OSD)를 보이는 시간
+
 
 class SlotOverlay(QWidget):
     def __init__(self, canvas, sync, parent=None):
@@ -20,8 +23,12 @@ class SlotOverlay(QWidget):
         self.canvas, self.sync = canvas, sync
         self.show_labels = True
         self.show_frames = True   # 비교 중 슬롯 라벨에 그 슬롯의 현재 프레임
-        self.osd = False          # 화면 위 큰 시간·프레임 글씨
-        self.osd_text = ""
+        self.osd = True           # 화면 표시(OSD) 켜짐(기본 켜짐)
+        self.osd_event: dict | None = None   # {"kind", "text", "frac"(0~1|None), "sub"} — 표시 중인 것
+        self.fullscreen = False   # 전체 화면: 영상 외의 표시(슬롯 라벨·테두리·안내)를 모두 숨긴다
+        self._osd_timer = QTimer(self)
+        self._osd_timer.setSingleShot(True)
+        self._osd_timer.timeout.connect(self._osd_hide)
         self.drop_slot: int | None = None
         self.pills: list[tuple[int, QRectF]] = []  # 마지막으로 그린 슬롯 라벨(풍선용)
         self._new: list[tuple[int, QRectF]] = []
@@ -61,32 +68,106 @@ class SlotOverlay(QWidget):
             return f"#{p.source.first + n}"
         return f"#{n + 1}"
 
-    def _paint_osd(self, p: QPainter):
-        t = self.osd_text
-        if not t:
+    # ---- 화면 표시(OSD) ----
+    def show_osd(self, kind: str, text: str, frac: float | None = None, sub: str = "", level: float = 1.0):
+        """kind: volume mute seek_f seek_b speed play pause. frac 는 막대(0~1), sub 는 작은 둘째 줄, level 은 스피커 파동 수."""
+        if not self.osd:
             return
-        a, b = t.split("\n", 1)
-        f1 = QFont(self.font())
-        f1.setPixelSize(30)
-        f1.setBold(True)
-        f1.setStyleHint(QFont.Monospace)
-        f1.setFamily("Menlo")
-        f2 = QFont(f1)
-        f2.setPixelSize(20)
-        from PySide6.QtGui import QFontMetrics
-        m1, m2 = QFontMetrics(f1), QFontMetrics(f2)
-        w = max(m1.horizontalAdvance(a), m2.horizontalAdvance(b)) + 28
-        h = m1.height() + m2.height() + 18
-        r = QRectF(16, self.height() - h - 16, w, h)
+        self.osd_event = {"kind": kind, "text": text, "frac": frac, "sub": sub, "level": level}
+        self._osd_timer.start(OSD_MS)
+        self.update()
+
+    def _osd_hide(self):
+        self.osd_event = None
+        self.update()
+
+    def hide_osd(self):
+        self._osd_timer.stop()
+        self.osd_event = None
+        self.update()
+
+    @staticmethod
+    def _osd_icon(p: QPainter, kind: str, r: QRectF, level: float):
+        """r 안에 흰색 단순 아이콘(벡터)"""
+        x, y, w, h = r.x(), r.y(), r.width(), r.height()
+        col = QColor(255, 255, 255)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 150))
-        p.drawRoundedRect(r, 6, 6)
+        p.setBrush(col)
+        pt = lambda a, b: QPointF(x + a * w, y + b * h)  # noqa: E731
+        if kind in ("volume", "mute"):
+            p.drawPolygon(QPolygonF([pt(0.08, 0.38), pt(0.28, 0.38), pt(0.52, 0.16), pt(0.52, 0.84), pt(0.28, 0.62), pt(0.08, 0.62)]))
+            p.setBrush(Qt.NoBrush)
+            pen = QPen(col, max(2.0, w * 0.07), Qt.SolidLine, Qt.RoundCap)
+            p.setPen(pen)
+            if kind == "mute":
+                p.drawLine(pt(0.66, 0.38), pt(0.92, 0.62))
+                p.drawLine(pt(0.92, 0.38), pt(0.66, 0.62))
+            else:
+                n = 0 if level <= 0 else (1 if level < 0.34 else 2 if level < 0.67 else 3)
+                for k in range(n):
+                    rr = 0.14 + 0.13 * k
+                    p.drawArc(QRectF(x + (0.52 - rr * 0.5) * w, y + (0.5 - rr) * h, rr * w * 1.3, rr * 2 * h), -45 * 16, 90 * 16)
+        elif kind == "play":
+            p.drawPolygon(QPolygonF([pt(0.22, 0.14), pt(0.84, 0.5), pt(0.22, 0.86)]))
+        elif kind == "pause":
+            p.drawRoundedRect(QRectF(x + 0.2 * w, y + 0.14 * h, 0.2 * w, 0.72 * h), 2, 2)
+            p.drawRoundedRect(QRectF(x + 0.6 * w, y + 0.14 * h, 0.2 * w, 0.72 * h), 2, 2)
+        elif kind == "seek_f":
+            p.drawPolygon(QPolygonF([pt(0.06, 0.2), pt(0.5, 0.5), pt(0.06, 0.8)]))
+            p.drawPolygon(QPolygonF([pt(0.5, 0.2), pt(0.94, 0.5), pt(0.5, 0.8)]))
+        elif kind == "seek_b":
+            p.drawPolygon(QPolygonF([pt(0.94, 0.2), pt(0.5, 0.5), pt(0.94, 0.8)]))
+            p.drawPolygon(QPolygonF([pt(0.5, 0.2), pt(0.06, 0.5), pt(0.5, 0.8)]))
+        else:   # speed: 계기판
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(col, max(2.0, w * 0.08), Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(QRectF(x + 0.08 * w, y + 0.18 * h, 0.84 * w, 0.84 * h), 0, 180 * 16)
+            p.drawLine(pt(0.5, 0.6), pt(0.75, 0.32))
+
+    def _paint_osd(self, p: QPainter):
+        ev = self.osd_event
+        if not ev or not self.osd:
+            return
+        f1 = QFont(self.font())
+        f1.setPixelSize(22)
+        f1.setBold(True)
+        f2 = QFont(f1)
+        f2.setPixelSize(13)
+        f2.setBold(False)
+        m1, m2 = QFontMetrics(f1), QFontMetrics(f2)
+        ic, bar_w, pad, gap = 34, 150, 18, 14
+        tw = m1.horizontalAdvance(ev["text"])
+        sw = m2.horizontalAdvance(ev["sub"]) if ev["sub"] else 0
+        txt_w = max(tw, sw)
+        if ev["frac"] is not None:
+            txt_w = max(txt_w, 44)
+        w = pad * 2 + ic + (gap + bar_w if ev["frac"] is not None else 0) + (gap + txt_w if txt_w else 0)
+        h = 60 if not ev["sub"] else 74
+        r = QRectF((self.width() - w) / 2, max(14.0, self.height() * 0.06), w, h)
+        p.save()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 170))
+        p.drawRoundedRect(r, 12, 12)
+        x = r.left() + pad
+        cy = r.top() + (60 if ev["sub"] else h) / 2
+        self._osd_icon(p, ev["kind"], QRectF(x, cy - ic / 2, ic, ic), ev.get("level", 1.0))
+        x += ic + gap
+        if ev["frac"] is not None:
+            fr = max(0.0, min(1.0, ev["frac"]))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 60))
+            p.drawRoundedRect(QRectF(x, cy - 3, bar_w, 6), 3, 3)
+            p.setBrush(QColor(theme.ACCENT))
+            p.drawRoundedRect(QRectF(x, cy - 3, max(6.0, bar_w * fr) if fr > 0 else 0.0, 6), 3, 3)
+            x += bar_w + gap
         p.setFont(f1)
-        p.setPen(QColor(theme.ACCENT))
-        p.drawText(QRectF(r.left() + 14, r.top() + 6, w, m1.height()), Qt.AlignLeft | Qt.AlignVCenter, a)
-        p.setFont(f2)
-        p.setPen(QColor(theme.FG))
-        p.drawText(QRectF(r.left() + 14, r.top() + 10 + m1.height(), w, m2.height()), Qt.AlignLeft | Qt.AlignVCenter, b)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(QRectF(x, cy - m1.height() / 2, txt_w, m1.height()), Qt.AlignLeft | Qt.AlignVCenter, ev["text"])
+        if ev["sub"]:
+            p.setFont(f2)
+            p.setPen(QColor(200, 200, 200))
+            p.drawText(QRectF(r.left() + pad, r.bottom() - m2.height() - 8, w - pad * 2, m2.height()), Qt.AlignHCenter | Qt.AlignVCenter, ev["sub"])
+        p.restore()
 
     def _pill(self, p: QPainter, x: float, y: float, text: str, selected: bool, right=False, maxw=None, slot=None):
         fm = p.fontMetrics()
@@ -109,7 +190,7 @@ class SlotOverlay(QWidget):
         f = QFont(self.font())
         f.setPixelSize(11)
         p.setFont(f)
-        cells = cv.cell_rects()
+        cells = [] if self.fullscreen else cv.cell_rects()    # 전체 화면은 영상·이미지와 OSD 만
         multi = len(cells) > 1 or cv.layout in ("wipe", "diff")
         empty_all = cv.slot_count == 0
         for a, b, rect in cells:

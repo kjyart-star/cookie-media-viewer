@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 os.environ.setdefault("ONEVIEW_NOAUDIO", "1")
+os.environ.setdefault("CMV_KEYOS", "win")   # 기본 구간은 윈도우 키표로 돌리고, 맥 키표는 맨 끝 「OS 별 키표」 구간에서 따로 본다
 CFG = tempfile.mkdtemp(prefix="oneview-cfg-")
 os.environ["ONEVIEW_SETTINGS_DIR"] = CFG
 os.environ.setdefault("ONEVIEW_THUMB_DIR", tempfile.mkdtemp(prefix="oneview-thumbs-"))
@@ -245,6 +246,96 @@ shot("06_fullscreen")
 key(Qt.Key_Escape)
 check("Esc 전체 화면 해제", wait(lambda: not win.isFullScreen(), 4))
 pump(1000)
+
+# ---- 전체 화면: 영상·이미지만, 조작 막대는 마우스를 움직일 때 겹쳐서 잠깐, Esc 로 원래대로 ----
+from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtGui import QMouseEvent, QColor  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+BATCH2 = Path(os.environ.get("CMV_BATCH2", "/private/tmp/claude-501/s/628270801748/scratchpad/batch2"))
+BATCH2.mkdir(parents=True, exist_ok=True)
+FSW = [("메뉴 막대", win.menuBar), ("전환 줄", lambda: win.modebar), ("사이드바", lambda: win.browser.sidebar), ("상태 줄", lambda: win.statusbar)]
+
+
+def mouse_move(w, x=120, y=90):
+    win._fs_gpos = None                       # 이전 좌표와 달라야 「움직임」으로 센다
+    p = QPointF(x, y)
+    QApplication.sendEvent(w, QMouseEvent(QEvent.MouseMove, p, w.mapToGlobal(p), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+    pump(80)
+
+
+def fs_leave_by_esc(w=None):
+    QTest.keyClick(w or cv, Qt.Key_Escape)
+    return wait(lambda: not win.isFullScreen(), 4)
+
+
+cv.set_layout("single"); cv.set_active_slot(0); win.open_paths([str(MEDIA / "a_1280x720.mp4")]); ready([0]); pump(600)
+win.show_viewer(); win.set_sidebar(True); pump(300)
+pre = {n: f().isVisible() for n, f in FSW}
+pre_ctl, pre_size, pre_mode = win.controls.isVisible(), win.size(), win.mode
+check("전체 화면 전 상태: 메뉴·전환 줄·사이드바·상태 줄·조작 막대가 보임", all(pre.values()) and pre_ctl, str(pre))
+win.FS_IDLE_MS = 400
+check("전체 화면 컨트롤 자동 숨김 시간 기본 2.5초", type(win).FS_IDLE_MS == 2500)
+key(Qt.Key_Return)
+check("전체 화면 진입(Enter)", wait(lambda: win.isFullScreen(), 4))
+pump(500)
+check("전체 화면: 메뉴·전환 줄·사이드바·상태 줄 숨김", not any(f().isVisible() for _n, f in FSW), str({n: f().isVisible() for n, f in FSW}))
+check("전체 화면: 재생 버튼·탐색 줄·시간 표시(조작 막대) 숨김", not win.controls.isVisible())
+cen = win.centralWidget()
+check("전체 화면: 영상 영역이 화면 전체(막대가 레이아웃을 차지하지 않음)", abs(cv.width() - cen.width()) <= 2 and abs(cv.height() - cen.height()) <= 2, f"{cv.size()} {cen.size()}")
+check("전체 화면: 커서 숨김", QApplication.overrideCursor() is not None and QApplication.overrideCursor().shape() == Qt.BlankCursor)
+check("전체 화면: 슬롯 라벨·테두리 숨김", win.overlay.fullscreen and win.overlay.pills == [])
+cv.set_zoom_percent(30); pump(500)
+img = cv.grabFramebuffer()
+c0 = QColor(img.pixel(2, 2))
+check("전체 화면: 레터박스는 완전한 검정(#000)", (c0.red(), c0.green(), c0.blue()) == (0, 0, 0) and cv._bg == 0.0, f"{c0.name()}")
+pal = cen.palette().color(cen.backgroundRole())
+check("전체 화면: 주변 위젯 배경도 검정", pal.name() == "#000000" and cen.autoFillBackground(), pal.name())
+cv.fit(); pump(300)
+canvas_size = cv.size()
+shot_fs0 = win.grab(); shot_fs0.save(str(BATCH2 / "fs_hidden.png"))
+check("전체 화면: 마우스를 움직이기 전에는 컨트롤이 안 보임", not win.controls.isVisible())
+mouse_move(cv)
+check("전체 화면: 마우스를 움직이면 컨트롤이 나타남", win.controls.isVisible())
+check("전체 화면: 컨트롤은 화면 아래에 겹쳐 있음(영상 크기 불변)", cv.size() == canvas_size and win.controls.y() + win.controls.height() == cen.height()
+      and win.controls.y() > cen.height() // 2 and win.controls.width() == cen.width(), f"{win.controls.geometry()} {cen.size()} {cv.size()} {canvas_size}")
+check("전체 화면: 마우스를 움직이면 커서도 나타남", QApplication.overrideCursor() is None)
+pump(250)
+shot_fs1 = win.grab(); shot_fs1.save(str(BATCH2 / "fs_controls.png"))
+check("전체 화면: 2.5초 가만히 있으면 컨트롤·커서가 다시 숨음", wait(lambda: not win.controls.isVisible(), 3) and QApplication.overrideCursor() is not None)
+mouse_move(cv)
+win._fs_pointer_over_controls = lambda: True
+pump(1000)
+check("전체 화면: 컨트롤 위에 마우스가 있으면 유지", win.controls.isVisible())
+del win._fs_pointer_over_controls
+check("전체 화면: 마우스가 떠나면 다시 숨음", wait(lambda: not win.controls.isVisible(), 3))
+mouse_move(cv)
+win.controls.color_popup.show(); pump(800)
+check("전체 화면: 팝업(색 도구)을 열어 두면 유지", win.controls.isVisible())
+win.controls.color_popup.hide()
+check("전체 화면: 팝업을 닫으면 다시 숨음", wait(lambda: not win.controls.isVisible(), 3))
+win.vol_step(-5); pump(300)
+check("전체 화면에서도 OSD 가 보임", win.overlay.osd_event is not None and win.overlay.isVisible())
+win.grab().save(str(BATCH2 / "fs_osd_volume.png"))
+win.vol_step(5)
+check("전체 화면: Esc 는 컨트롤 위젯에 포커스가 있어도 전체 화면만 해제", fs_leave_by_esc(win.controls.combo_speed))
+pump(800)
+now = {n: f().isVisible() for n, f in FSW}
+check("Esc 후 숨겼던 것 복원(메뉴·전환 줄·사이드바·상태 줄·조작 막대)", now == pre and win.controls.isVisible(), str(now))
+check("Esc 후 뷰어 그대로(썸네일로 안 감)·창 크기 복원", win.mode == pre_mode and win.size() == pre_size, f"{win.mode} {win.size()} {pre_size}")
+check("Esc 후 커서·레터박스·라벨 복원", QApplication.overrideCursor() is None and cv._bg > 0 and not win.overlay.fullscreen and not cen.autoFillBackground())
+check("Esc 후 조작 막대가 원래 자리(화면 아래 레이아웃)", win._root.indexOf(win.controls) == 2)
+win.controls.b_full.click()
+check("전체 화면 진입(단추)", wait(lambda: win.isFullScreen(), 4))
+pump(300)
+check("전체 화면(단추) 중 Esc 해제", fs_leave_by_esc())
+key(Qt.Key_F11)
+check("전체 화면 진입(F11, 윈도우 키표)", wait(lambda: win.isFullScreen(), 4))
+pump(300)
+key(Qt.Key_F11)
+check("F11 로 전체 화면 해제", wait(lambda: not win.isFullScreen(), 4))
+win.FS_IDLE_MS = type(win).FS_IDLE_MS
+pump(500)
 
 # 파일 목록
 win.open_paths([str(MEDIA / "seq")])
@@ -848,17 +939,48 @@ win.qact["slot_frame"].trigger()
 sync.set_offset(1, 0)
 win.clear_slot(1); cv.set_layout("single"); cv.set_active_slot(0); pump(300)
 check("슬롯 하나뿐이면 라벨에 프레임 안 붙임", "#" not in win.overlay.slot_text(0))
-# OSD
-check("OSD 기본 꺼짐", not win.overlay.osd and win.overlay.osd_text == "")
-sync.seek_frame(33); pump(500)
+# 화면 표시(OSD): 기본 켜짐, 음량·탐색·배속·재생/정지 때 아이콘 + 막대 + 숫자(1.5초), 스크린샷에는 안 들어감
+OV = win.overlay
+BATCH2 = Path(os.environ.get("CMV_BATCH2", "/private/tmp/claude-501/s/628270801748/scratchpad/batch2"))
+BATCH2.mkdir(parents=True, exist_ok=True)
+check("OSD 기본 켜짐(옛 시간·프레임 OSD 는 하나로 합침)", OV.osd and not hasattr(OV, "osd_text") and win.qact["osd"].isChecked())
+sync.pause(); sync.seek_frame(33); pump(500)
 img_off = cv.grabFramebuffer()
-win.qact["osd"].trigger(); pump(500)
-check("OSD 켜면 시간·프레임 글", win.overlay.osd and "00:00:01.375" in win.overlay.osd_text and "34" in win.overlay.osd_text, repr(win.overlay.osd_text))
-shot("26_osd")
+win.vol_step(-10); pump(150)
+ev = OV.osd_event
+v = sync.volume
+check("OSD 음량: 스피커 아이콘 + 막대 + 숫자", ev and ev["kind"] == "volume" and ev["text"] == f"{v}%" and abs(ev["frac"] - v / 100) < 1e-6, str(ev))
 img_on = cv.grabFramebuffer()
 check("스크린샷(캔버스 캡처)에는 OSD 가 안 들어감", img_on == img_off)
+shot("26_osd")
+win.toggle_mute(); pump(100)
+check("OSD 음소거: 음소거 아이콘 + 빈 막대", OV.osd_event and OV.osd_event["kind"] == "mute" and OV.osd_event["frac"] == 0.0, str(OV.osd_event))
+win.toggle_mute(); pump(100)
+check("OSD 음소거 해제: 음량 표시로", OV.osd_event and OV.osd_event["kind"] == "volume")
+win.controls.vol.setValue(40); pump(100)
+check("OSD 음량 슬라이더", OV.osd_event and OV.osd_event["text"] == "40%", str(OV.osd_event))
+win._wheel_volume(120); pump(100)
+check("OSD 음량 휠", OV.osd_event is not None and OV.osd_event["kind"] == "volume")
+OV.hide_osd(); win.seek_by(5.0); pump(100)
+check("OSD 탐색 +5초: 아이콘 + 위치 막대 + 숫자", OV.osd_event and OV.osd_event["kind"] == "seek_f" and OV.osd_event["text"] == tr("osd.sec", v="+5")
+      and OV.osd_event["frac"] is not None and "/" in OV.osd_event["sub"], str(OV.osd_event))
+win.seek_by(-5.0); pump(100)
+check("OSD 탐색 -5초", OV.osd_event["kind"] == "seek_b" and OV.osd_event["text"] == tr("osd.sec", v="-5"))
+win.set_speed(2.0); pump(100)
+check("OSD 배속", OV.osd_event["kind"] == "speed" and OV.osd_event["text"] == "2x", str(OV.osd_event))
+win.set_speed(1.0)
+win.toggle_play(); pump(100)
+k1 = OV.osd_event["kind"]
+win.toggle_play(); pump(100)
+check("OSD 재생/정지", {k1, OV.osd_event["kind"]} == {"play", "pause"}, f"{k1} {OV.osd_event['kind']}")
+sync.pause()
+OV.show_osd("volume", "55%", 0.55, level=0.55); pump(100)
+check("OSD 1.5초 뒤 사라짐", wait(lambda: OV.osd_event is None, 3.0))
 win.qact["osd"].trigger(); pump(100)
-check("OSD 끄기", win.overlay.osd_text == "")
+win.vol_step(5); pump(100)
+check("OSD 끄면 안 보임", not OV.osd and OV.osd_event is None)
+win.qact["osd"].trigger(); pump(100)
+win.cfg.setValue("osd_on", OV.osd)
 KM.set_preset("potplayer")
 
 
@@ -1109,6 +1231,125 @@ check("선택 2개 → 비교로 보내기 유지(뷰어·좌우)", ready([0, 1]
 win.clear_slot(1); cv.set_layout("single")
 win.show_browser(BR); pump(200); b.clear_selection()
 key(Qt.Key_Space); pump(100)
+
+# ---- 여러 개 고르기: 체크 동그라미·선택 모드 → 비교로 보내기(함께 재생) → 칸 선택 → 복귀 시 선택 유지 ----
+from PySide6.QtCore import QPointF  # noqa: E402
+BRV = Path(tempfile.mkdtemp(prefix="oneview-brv-")) / "여럿"
+BRV.mkdir()
+for n_, src_ in enumerate((A, B, A, B, A)):
+    shutil.copy(src_, BRV / f"m{n_}_{src_.name}")
+win.set_open_autoplay(True)
+win.show_browser(BRV); wait(lambda: b.folder == BRV and len(b.model.items) == 5 and not b._loading); thumbs_done(); pump(200)
+vp_ = b.view.viewport()
+
+
+def circ(n):
+    ix_ = b.model.index(n)
+    b.view.scrollTo(ix_); pump(40)
+    return b.delegate.check_rect(b.view.visualRect(ix_)).center()
+
+
+def circle_click(n):
+    QTest.mouseClick(vp_, Qt.LeftButton, Qt.NoModifier, circ(n)); pump(120)
+
+
+def cell_click(n, mods=Qt.NoModifier):
+    ix_ = b.model.index(n)
+    QTest.mouseClick(vp_, Qt.LeftButton, mods, b.view.visualRect(ix_).center() + QPoint(10, 10)); pump(150)
+
+
+def sel_names():
+    return [i.name for i in b.selected_items()]
+
+
+def mouse_move(w_, pt_):
+    """숨김 창에는 QTest.mouseMove 가 이벤트를 안 보내서 마우스 이동 이벤트를 직접 보낸다"""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    pt_ = QPointF(pt_)
+    app.sendEvent(w_, QMouseEvent(QEvent.MouseMove, pt_, pt_, QPointF(w_.mapToGlobal(pt_.toPoint())), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+
+
+def slot_pt(s_):
+    for x_ in range(8, cv.width(), 16):
+        for y_ in range(8, cv.height(), 16):
+            if cv.slot_at(QPointF(x_, y_)) == s_:
+                return QPoint(x_, y_)
+
+
+b.clear_selection()
+rect0 = b.view.visualRect(b.model.index(0))
+mouse_move(vp_, b.view.visualRect(b.model.index(4)).center()); pump(120)   # 다른 칸에 올려 둠(칸 0 은 마우스 밖)
+off_ = vp_.grab(rect0).toImage()
+mouse_move(vp_, rect0.center()); pump(120)
+on_ = vp_.grab(rect0).toImage()
+check("썸네일에 마우스를 올리면 왼쪽 위에 체크 동그라미가 나타남", off_ != on_ and b.delegate.checks and b.view.circles)
+c0_ = b.delegate.check_rect(rect0).center()
+circle_click(0)
+check("체크 동그라미 클릭 → 열지 않고 선택(선택 모드)", win.mode == "browser" and sel_names() == [b.model.items[0].name] and b.view.select_mode, f"{win.mode} {sel_names()}")
+im_ = vp_.grab(rect0).toImage()
+px_ = im_.pixelColor(round((c0_.x() - rect0.x() - 8) * im_.devicePixelRatio()), round((c0_.y() - rect0.y()) * im_.devicePixelRatio()))
+from PySide6.QtGui import QColor  # noqa: E402
+from oneview.ui import theme as TM2  # noqa: E402
+check("선택된 항목은 체크가 채워져(강조색) 보임", abs(px_.red() - QColor(TM2.ACCENT).red()) < 30 and abs(px_.green() - QColor(TM2.ACCENT).green()) < 30, px_.name())
+cell_click(1)
+check("선택 모드: 일반 클릭도 열지 않고 선택에 더함", win.mode == "browser" and len(sel_names()) == 2, f"{win.mode} {sel_names()}")
+cell_click(1)
+check("선택 모드: 선택된 항목을 일반 클릭하면 해제", win.mode == "browser" and sel_names() == [b.model.items[0].name], f"{win.mode} {sel_names()}")
+circle_click(0)
+check("체크 동그라미를 다시 누르면 해제 → 선택 모드 끝", win.mode == "browser" and not sel_names() and not b.view.select_mode)
+cell_click(2)
+check("선택이 없을 때 일반 클릭 = 열기(기존 동작 유지)", win.mode == "viewer", win.mode)
+win.show_browser(BRV); pump(300); b.clear_selection()
+circle_click(0); circle_click(1)
+check("2개 선택 → 비교로 보내기 활성·개수 표시·강조", b.b_compare.isEnabled() and "(2)" in b.b_compare.text() and b.b_compare.property("ready") is True, b.b_compare.text())
+QTest.mouseClick(vp_, Qt.LeftButton, Qt.NoModifier, QPoint(vp_.width() - 6, vp_.height() - 6)); pump(150)
+check("선택 모드에서 빈 곳 클릭 → 전체 해제·모드 끝", not sel_names() and not b.view.select_mode and win.mode == "browser" and b.b_compare.text() == "비교로 보내기")
+circle_click(0); circle_click(1)
+key_b = lambda k_: (QTest.keyClick(b.view, k_), pump(500))  # noqa: E731
+key_b(Qt.Key_Return)
+check("Enter → 2개는 좌우 비교", ready([0, 1]) and win.mode == "viewer" and cv.layout == "side" and cv.player(2) is None, f"{win.mode} {cv.layout}")
+win.clear_slot(1); cv.set_layout("single"); win.show_browser(BRV); pump(300); b.clear_selection()
+# 4개 → 2x2, 함께 자동 재생
+for n_ in range(4):
+    circle_click(n_)
+check("4개 선택(수식 키 없이 동그라미만으로)", len(sel_names()) == 4 and "(4)" in b.b_compare.text(), b.b_compare.text())
+want4 = sel_names()
+shot("sel_thumbs_4")
+b.b_compare.click(); pump(500)
+check("4개 → 비교로 보내기 → 2x2 로 4칸 모두 로드", ready([0, 1, 2, 3]) and win.mode == "viewer" and cv.layout == "quad", f"{win.mode} {cv.layout}")
+check("4칸 모두 함께 자동 재생", wait(lambda: sync.playing and all(cv.player(i).frame > 1 for i in range(4)), 6), f"{sync.playing} {[cv.player(i).frame for i in range(4)]}")
+shot("sel_compare_2x2")
+for s_ in (3, 1, 2, 0):
+    QTest.mouseClick(cv, Qt.LeftButton, Qt.NoModifier, slot_pt(s_)); pump(150)
+    check(f"칸 {s_ + 1} 클릭 → 활성 칸·소리 슬롯 이동", cv.active_slot == s_ and sync.audio_slot == s_, f"{cv.active_slot} {sync.audio_slot}")
+pump(700)
+QTest.mouseDClick(cv, Qt.LeftButton, Qt.NoModifier, slot_pt(1)); pump(500)
+check("더블클릭 복귀 → 방금 비교한 4개가 계속 선택됨", win.mode == "browser" and sel_names() == want4 and b.view.select_mode, f"{win.mode} {sel_names()}")
+b.send_compare(); pump(500)
+ready([0, 1, 2, 3])
+pump(700)
+key(Qt.Key_Escape); pump(500)
+check("Esc 복귀 → 선택 유지", win.mode == "browser" and sel_names() == want4, f"{win.mode} {sel_names()}")
+key_b(Qt.Key_Escape)
+check("Esc → 선택 해제·선택 모드 끝", not sel_names() and not b.view.select_mode and win.mode == "browser")
+# 3개 → 2x2, 5개 → 앞의 4개만
+win.clear_slot(3); win.clear_slot(2); win.clear_slot(1); cv.set_layout("single"); win.show_browser(BRV); pump(300)
+b.clear_selection()
+for n_ in range(5):
+    circle_click(n_)
+check("5개 선택 → 비교 단추에 (5)", len(sel_names()) == 5 and "(5)" in b.b_compare.text() and b.b_compare.isEnabled(), b.b_compare.text())
+win.st_msg.setText("")
+key_b(Qt.Key_Return)
+check("5개 선택 → 앞의 4개만 올리고 알림", ready([0, 1, 2, 3]) and cv.layout == "quad" and "4" in win.st_msg.text() and "5" in win.st_msg.text()
+      and [cv.player(i).source.name for i in range(4)] == [i.name for i in b.model.items[:4]], f"{win.st_msg.text()} {[cv.player(i).source.name for i in range(4)]}")
+win.back_to_browser(); pump(500)
+check("5개 선택도 복귀하면 그대로 선택됨", len(sel_names()) == 5 and win.mode == "browser", str(sel_names()))
+b.clear_selection()
+for s_ in (3, 2, 1):
+    win.clear_slot(s_)
+cv.set_layout("single"); win.set_open_autoplay(False); sync.pause()
+win.show_browser(BR); wait(lambda: b.folder == BR and len(b.model.items) == 7 and not b._loading); pump(300); b.clear_selection()
 
 # 2장 선택 → 비교로
 sm = b.view.selectionModel()
@@ -1658,7 +1899,98 @@ dlg.autoplay.setChecked(False); pump(100)
 check("체크를 끄면 설정 반영", not win.open_autoplay)
 dlg.autoplay.setChecked(True); dlg.close(); pump(100)
 
+# 꾹 누르기 마지막 목적지: ↓/↑ 를 자동 반복(isAutoRepeat)으로 여러 번 보냈다 떼면 마지막 목적지 파일이 정확히 열린다
+from PySide6.QtGui import QImage, QKeyEvent as _HQKE  # noqa: E402
+from PySide6.QtCore import QEvent as _HQE  # noqa: E402
+from PySide6.QtWidgets import QApplication as _HQA  # noqa: E402
+
+
+def _hold_folder(n):
+    d = Path(tempfile.mkdtemp(prefix=f"hold{n}-"))
+    for i in range(n):
+        im = QImage(64, 48, QImage.Format_RGB32)
+        im.fill(0x202020 + i * 0x050301)
+        im.save(str(d / f"hold_{chr(97 + i // 26)}{chr(97 + i % 26)}.png"))   # 번호 없는 이름(시퀀스로 묶이지 않게)
+    return sorted(d.iterdir(), key=lambda q: q.name)
+
+
+def _hold_src():
+    p = cv.player(cv.active_slot)
+    return Path(str(p.source)).name if p is not None and p.source is not None and not isinstance(p.source, Sequence) else None
+
+
+win.show_viewer()
+win.set_policy("always")
+for _i in range(4):
+    win.clear_slot(_i)
+for _n, _start, _count, _kname in [(12, 0, 20, "Down"), (12, 5, 30, "Up"), (5, 1, 23, "Down"), (30, 3, 40, "Up"),
+                                   (8, 2, 1, "Down"), (2, 0, 7, "Down"), (50, 49, 60, "Down")]:
+    _fs = _hold_folder(_n)
+    win.open_paths([str(_fs[_start])])
+    wait(lambda: _hold_src() == _fs[_start].name, 5)
+    pump(300)
+    _k = Qt.Key_Down if _kname == "Down" else Qt.Key_Up
+    for _c in range(_count):   # 첫 키는 일반 누름, 나머지는 OS 자동 반복(약 30ms 간격)
+        _HQA.sendEvent(win, _HQKE(_HQE.KeyPress, _k, Qt.NoModifier, "", _c > 0))
+        pump(30)
+    _HQA.sendEvent(win, _HQKE(_HQE.KeyRelease, _k, Qt.NoModifier, "", False))
+    _exp = _fs[(_start + (_count if _kname == "Down" else -_count)) % _n].name
+    _ok = wait(lambda: _hold_src() == _exp, 3)
+    pump(400)   # 늦게 도착하는 중간 파일이 목적지를 덮어쓰지 않는지 확인
+    check(f"꾹 누르기 마지막 목적지: {_n}개 {_start}번째에서 {_kname} {_count}회 -> {_exp}", _ok and _hold_src() == _exp, f"실제 {_hold_src()}")
+    for _i in range(4):
+        win.clear_slot(_i)
+
 check("콘솔에 파이썬 예외 0 (paintEvent·슬롯 포함)", not sys.stderr.hits, str(sys.stderr.hits[:2]))
+
+# ---- OS 별 키표: 맥 표(⌘/⌥, F 키 없음)와 윈도우 표가 각각 따로 동작·표기된다 ----
+def use_os(name):
+    AC.KEY_OS, AC.IS_MAC = name, name == "mac"
+    KM._idx = None
+    KM.changed.emit()
+    pump(100)
+
+
+def mkey(k, mod=Qt.NoModifier):
+    QTest.keyClick(cv, k, mod)
+    pump(120)
+
+
+win.show_viewer(); cv.set_layout("single"); win.open_paths([str(MEDIA / "a_1280x720.mp4")]); ready([0]); pump(500)
+use_os("mac")
+check("맥 키표: 열기 ⌘O·스크린샷 ⇧⌘S·전체화면 Enter/⌃⌘F 표기", win.qact["open"].text().endswith("⌘O") and win.qact["screenshot"].text().endswith("⇧⌘S")
+      and "⌃⌘F" in win.qact["fullscreen"].text(), f"{win.qact['open'].text()} | {win.qact['screenshot'].text()} | {win.qact['fullscreen'].text()}")
+check("맥 키표: F 키가 하나도 안 쓰임", not [a.id for a in AC.BY_ID.values() if a.cb and any(k.split("+")[-1] in {f"F{i}" for i in range(1, 13)} for k in KM.keys(a.id))])
+sd2 = Path(CFG) / "shots_mac"
+win.cfg.setValue("screenshot_dir", str(sd2))
+mkey(Qt.Key_S, Qt.ControlModifier | Qt.ShiftModifier)
+check("맥 ⇧⌘S 스크린샷", len(list(sd2.glob("*.png"))) == 1)
+mkey(Qt.Key_F, Qt.ControlModifier | Qt.MetaModifier)
+check("맥 ⌃⌘F 전체 화면 진입", wait(lambda: win.isFullScreen(), 4))
+pump(300)
+mkey(Qt.Key_F, Qt.ControlModifier | Qt.MetaModifier)
+check("맥 ⌃⌘F 로 전체 화면 해제", wait(lambda: not win.isFullScreen(), 4))
+pump(500)
+sb0 = win.browser.sidebar_on
+mkey(Qt.Key_S, Qt.ControlModifier | Qt.AltModifier)
+check("맥 ⌥⌘S 사이드바 접기/펴기", win.browser.sidebar_on != sb0)
+mkey(Qt.Key_Tab)
+check("맥 Tab 사이드바(공통 키)", win.browser.sidebar_on == sb0)
+win.overlay.hide_osd(); mkey(Qt.Key_Space); pump(200)
+check("맥 Space 재생/정지(공통 키)", win.overlay.osd_event is not None and win.overlay.osd_event["kind"] in ("play", "pause"))
+win.overlay.hide_osd(); mkey(Qt.Key_Right)
+check("맥 → 5초 이동(공통 키)", win.overlay.osd_event["kind"] == "seek_f")
+n_dlg = []
+KM2 = KeySettingsDialog(win, save=lambda: KM.save(win.cfg)); KM2.show(); pump(200)
+names_mac = {a.id for a in KM2.rows}
+check("맥: 단축키 설정 창은 현재 OS 표만(프리셋 이름·기본 키)", KM2.combo.itemText(0) == AC.preset_label("potplayer") and "macOS" in KM2.combo.itemText(0)
+      and KM.keys("open") == ["Ctrl+O"], KM2.combo.itemText(0))
+KM.set_keys("open", ["Ctrl+Alt+K"]); KM.reset_all()
+check("맥: 「전체 기본값으로」는 맥 기본으로", KM.keys("open") == ["Ctrl+O"] and KM.keys("screenshot") == ["Ctrl+Shift+S"])
+KM2.close()
+use_os("win")
+check("윈도우 키표 복귀: 열기 F3/Ctrl+O, 전체화면 F11", KM.keys("open") == ["F3", "Ctrl+O"] and "F11" in KM.keys("fullscreen"))
+win.vol_step(0)
 
 # 설정 저장
 win.set_policy("ask")
