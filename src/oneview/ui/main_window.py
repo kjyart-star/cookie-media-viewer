@@ -73,7 +73,6 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.board)
         self.mode = "viewer"            # viewer | browser | board
         self._from_board = False        # 뷰어를 보드에서 열었으면 Esc 로 보드에 돌아간다
-        self._board_opacity = 100
         self.panel_want = True
         self.folder_open = "thumbs"     # 폴더를 열면: thumbs(썸네일부터) | first(첫 파일부터)
         self.autonext = False
@@ -399,7 +398,6 @@ class MainWindow(QMainWindow):
         bd.compareRequested.connect(self.board_compare)
         bd.message.connect(self.say)
         bd.changed.connect(self._board_changed)
-        bd.opacityChanged.connect(self.set_board_opacity)
         bd.topToggled.connect(self.set_always_on_top)
 
     # ================= 설정 =================
@@ -560,9 +558,8 @@ class MainWindow(QMainWindow):
         self.folder_open = "first" if mode == "first" else "thumbs"
 
     def _mode_changed(self):
-        """화면 전환 뒤 공통 정리: 전환 줄 표시·창 투명도(보드에서만 적용)·메뉴 확인 표시·제목"""
+        """화면 전환 뒤 공통 정리: 전환 줄 표시·메뉴 확인 표시·제목"""
         self.mode_btns[self.mode].setChecked(True)
-        self.setWindowOpacity(self._board_opacity / 100.0 if self.mode == "board" else 1.0)
         self._update_title()
         self._status()
 
@@ -619,12 +616,6 @@ class MainWindow(QMainWindow):
             return
         self.show_board()
         self.board.add_image(img, tr("board.snapshot"))
-
-    def set_board_opacity(self, pct: int):
-        self._board_opacity = max(20, min(100, int(pct)))
-        self.board.set_opacity_slider(self._board_opacity)
-        if self.mode == "board":
-            self.setWindowOpacity(self._board_opacity / 100.0)
 
     def _board_changed(self):
         self.bg_acts[self.board.bg].setChecked(True)

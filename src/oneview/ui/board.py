@@ -26,7 +26,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QGraphicsItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMenu, QMessageBox,
-    QSizePolicy, QSlider, QStyleOptionGraphicsItem, QToolButton, QVBoxLayout, QWidget,
+    QSizePolicy, QStyleOptionGraphicsItem, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .. import decoders
@@ -43,7 +43,6 @@ FILE_EXT = ".cmvboard"
 ROW_H = 360.0                               # 새 항목의 기본 높이(장면 단위)
 BG_COLORS = {"dark": "#2b2b2f", "black": "#000000", "gray": "#808080"}
 BG_ORDER = ("dark", "black", "gray")
-OPACITY_MIN, OPACITY_MAX = 20, 100
 ZOOM_MIN, ZOOM_MAX = 0.02, 32.0
 HANDLE = 9                                  # 모서리 핸들 크기(화면 px)
 RECENT_MAX = 10
@@ -817,7 +816,6 @@ class Board(QWidget):
     compareRequested = Signal(list)         # [BoardItem] 2~4
     changed = Signal()                      # 제목·변경 표시가 바뀜
     message = Signal(str)
-    opacityChanged = Signal(int)
     topToggled = Signal(bool)
 
     def __init__(self, cfg=None, parent=None):
@@ -844,14 +842,6 @@ class Board(QWidget):
         self.b_fit, self.b_fit_sel, self.b_actual = _tb(), _tb(), _tb()
         self.combo_bg = QComboBox()
         self.combo_bg.setFocusPolicy(Qt.NoFocus)
-        self.lbl_op = QLabel()
-        self.slider_op = QSlider(Qt.Horizontal)
-        self.slider_op.setRange(OPACITY_MIN, OPACITY_MAX)
-        self.slider_op.setValue(OPACITY_MAX)
-        self.slider_op.setFixedWidth(110)
-        self.slider_op.setFocusPolicy(Qt.NoFocus)
-        self.lbl_op_val = QLabel("100%")
-        self.lbl_op_val.setMinimumWidth(34)
         self.b_top = _tb(checkable=True)
         self.b_open, self.b_compare = _tb(), _tb()
         self.lbl_stats = QLabel()
@@ -865,7 +855,6 @@ class Board(QWidget):
         self.b_fit_sel.clicked.connect(self.fit_selection)
         self.b_actual.clicked.connect(self.actual_size)
         self.combo_bg.activated.connect(lambda _i: self.set_bg(self.combo_bg.currentData()))
-        self.slider_op.valueChanged.connect(self._opacity_moved)
         self.b_top.toggled.connect(self.topToggled)
         self.b_open.clicked.connect(self.open_selected)
         self.b_compare.clicked.connect(self.send_compare)
@@ -884,10 +873,6 @@ class Board(QWidget):
         row2.setContentsMargins(10, 2, 10, 6)
         row2.setSpacing(6)
         row2.addWidget(self.combo_bg)
-        row2.addSpacing(8)
-        row2.addWidget(self.lbl_op)
-        row2.addWidget(self.slider_op)
-        row2.addWidget(self.lbl_op_val)
         row2.addSpacing(8)
         row2.addWidget(self.b_top)
         row2.addStretch(1)
@@ -922,10 +907,6 @@ class Board(QWidget):
         self.combo_bg.setCurrentIndex(BG_ORDER.index(cur))
         self.combo_bg.blockSignals(False)
         self.combo_bg.setToolTip(T("board_bg"))
-        self.lbl_op.setText(tr("board.opacity"))
-        self.lbl_op.setToolTip(T("board_opacity"))
-        self.slider_op.setToolTip(T("board_opacity"))
-        self.lbl_op_val.setToolTip(T("board_opacity"))
         self.lbl_stats.setToolTip(T("board_stats"))
         self._stats()
         self.view.viewport().update()
@@ -1390,17 +1371,6 @@ class Board(QWidget):
             self.cfg.setValue("board_bg", name)
         self.view.viewport().update()
         self.changed.emit()
-
-    def _opacity_moved(self, v: int):
-        self.lbl_op_val.setText(f"{v}%")
-        self.opacityChanged.emit(v)
-
-    def set_opacity_slider(self, pct: int):
-        pct = max(OPACITY_MIN, min(OPACITY_MAX, int(pct)))
-        self.slider_op.blockSignals(True)
-        self.slider_op.setValue(pct)
-        self.slider_op.blockSignals(False)
-        self.lbl_op_val.setText(f"{pct}%")
 
     # ================= 뷰어 연동 =================
     def item_entry(self, item: BoardItem) -> Entry | None:

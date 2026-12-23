@@ -623,7 +623,7 @@ def run(ctx: dict):
         sn = b.selected()[0]
         check("보드: 스냅샷은 메모리 이미지(저장 시 에셋)", sn.nat[0] > 100 and sn.nat[1] > 50 and loaded(), str(sn.nat))
 
-    # ================= 창: 배경색·투명도·항상 위 =================
+    # ================= 창: 배경색·항상 위 =================
     for name, col in BD.BG_COLORS.items():
         b.combo_bg.setCurrentIndex(BD.BG_ORDER.index(name))
         b.combo_bg.activated.emit(BD.BG_ORDER.index(name))
@@ -632,20 +632,6 @@ def run(ctx: dict):
               and win.bg_acts[name].isChecked(), b.view.backgroundBrush().color().name())
     b.set_bg("dark")
     check("보드: 기본 배경은 어두운 회색", b.view.backgroundBrush().color().name() == QColor(BD.BG_COLORS["dark"]).name())
-    b.slider_op.setValue(40)
-    pump(60)
-    check("보드: 투명도 슬라이더 40% → 창 투명도", abs(win.windowOpacity() - 0.4) < 0.02 and b.lbl_op_val.text() == "40%", str(win.windowOpacity()))
-    b.slider_op.setValue(5)
-    check("보드: 투명도 최저 20%", b.slider_op.value() == 20 and abs(win.windowOpacity() - 0.2) < 0.02)
-    win.show_viewer()
-    pump(100)
-    check("보드: 보드를 떠나면 창은 불투명으로(설정 값은 기억)", win.windowOpacity() > 0.99 and b.slider_op.value() == 20)
-    win.show_board()
-    pump(100)
-    check("보드: 돌아오면 투명도 다시 적용", abs(win.windowOpacity() - 0.2) < 0.02)
-    win.qact["board_op_80"].trigger()
-    check("보드: 메뉴 투명도 80%", abs(win.windowOpacity() - 0.8) < 0.02 and b.slider_op.value() == 80)
-    win.set_board_opacity(100)
     top0 = win.always_on_top
     QTest.mouseClick(b.b_top, Qt.LeftButton)
     pump(100)
@@ -744,7 +730,7 @@ def run(ctx: dict):
     b.new_board()
     win.show_viewer()
     pump(150)
-    check("보드: 정리 후 뷰어 상태", win.mode == "viewer" and abs(win.windowOpacity() - 1.0) < 0.01)
+    check("보드: 정리 후 뷰어 상태", win.mode == "viewer")
 
 
 if __name__ == "__main__":
