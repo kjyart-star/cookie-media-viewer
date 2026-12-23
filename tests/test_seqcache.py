@@ -71,6 +71,9 @@ def test_display_lut_is_gamma22():
     lut = exrread.display_lut()
     half = lambda v: int(np.array([v], np.float16).view(np.uint16)[0])  # noqa: E731
     assert lut[half(0.0)] == 0 and lut[half(1.0)] == 65535
+    l8 = exrread.display_lut8()
+    assert l8.dtype == np.uint8 and l8[half(0.0)] == 0 and l8[half(1.0)] == 255 and l8[half(3.0)] == 255 and l8[half(-1.0)] == 0
+    assert abs(int(l8[half(0.5)]) - round(0.5 ** (1 / 2.2) * 255)) <= 1
     assert abs(int(lut[half(0.5)]) - round(0.5 ** (1 / 2.2) * 65535)) <= 20      # half 는 0.5 를 정확히 표현
     assert lut[half(3.0)] == 65535 and lut[half(-1.0)] == 0                      # 범위 밖은 잘림
     assert lut[0x7E00] == 0                                                      # NaN
@@ -115,7 +118,7 @@ def test_probe(tmp_path):
     assert not seqcache.probe(tmp_path / "x.dpx").ok
     ex = td.write_exr(tmp_path / "e.exr", np.zeros((4, 6, 3), np.float32), "zip")
     pe = seqcache.probe(ex)
-    assert pe.ok and pe.deep and pe.exr and (pe.w, pe.h) == (6, 4)
+    assert pe.ok and not pe.deep and pe.exr and (pe.w, pe.h) == (6, 4)
 
 
 # ---------------- 변환 ----------------
@@ -172,8 +175,8 @@ def test_convert_exr_values(tmp_path, root):
     _wait(c)
     assert c.complete and c.clipped
     w, h, maxv, body = _ppm(c.cache_files[1])
-    assert (w, h, maxv) == (30, 20, 65535)
-    got = np.frombuffer(body, ">u2").reshape(h, w, 3).astype(np.float64) / 65535
+    assert (w, h, maxv) == (30, 20, 255)                                             # EXR 도 8bit(감마 2.2 적용)
+    got = np.frombuffer(body, np.uint8).reshape(h, w, 3).astype(np.float64) / 255
     want = np.clip(img.astype(np.float16).astype(np.float64), 0, 1) ** (1 / 2.2)
     assert np.abs(got - want).max() < 2 / 255                                       # 허용 오차: 255 단계로 2 이내
     c.stop()
