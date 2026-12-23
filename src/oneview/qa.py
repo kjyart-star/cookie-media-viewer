@@ -920,8 +920,9 @@ class QA:
 
     def shortcut(self):
         from PySide6.QtCore import Qt
+        from PySide6.QtGui import QKeySequence
 
-        from .ui.actions import KM
+        from .ui.actions import KEY_OS, KM, pretty
 
         aid, key = PREF_KEY
         win, cv = self.win, self.cv
@@ -936,9 +937,15 @@ class QA:
         self.press(cv, Qt.Key_7, Qt.ControlModifier | Qt.AltModifier)
         self.pump(200)
         self.check("단축키 되돌리기: 새 키는 더 이상 동작 안 함", cv.layout == "single", f"layout={cv.layout}")
-        self.press(cv, Qt.Key_7, Qt.AltModifier)
-        self.pump(200)
-        self.check("기본 단축키(Alt+7)가 상하 비교", cv.layout == "stack", f"layout={cv.layout}")
+        # 기본 키는 OS 별 표(keytables)가 정한다(윈도우 Alt+7, 맥 Alt+3 — 맥의 Alt+7 은 겹치기). 현재 표에서 읽어 그 키를 누른다
+        dk = KM.keys(aid)
+        if dk:
+            kc = QKeySequence(dk[0], QKeySequence.PortableText)[0]
+            self.press(cv, kc.key().value, kc.keyboardModifiers())
+            self.pump(200)
+            self.check(f"기본 단축키({pretty(dk[0])})가 상하 비교", cv.layout == "stack", f"layout={cv.layout} key={dk[0]} os={KEY_OS}")
+        else:
+            self.check("기본 단축키: 상하 비교에 키가 있음", False, f"os={KEY_OS}")
         cv.set_layout("single")
 
     def prefs_check(self):
