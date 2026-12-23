@@ -6,7 +6,7 @@
 
 - Python 3.14 (uv), PySide6 6.12.x, libmpv 0.42 (python-mpv 1.0.8 의 렌더 컨텍스트), PyInstaller 6.22.x
 - 재생 엔진은 mpv 하나. 영상·이미지·시퀀스 모두 mpv 가 디코딩한다.
-- 화면은 QOpenGLWidget 하나(`Canvas`). 슬롯(최대 4개)마다 mpv 인스턴스 1개가 **FBO** 에 그리고(100% 이상 확대하면 원본 해상도, 작게 보이면 1/8~1/2 로 줄인 해상도, GL 텍스처 한계를 넘으면 한계 안으로 축소. 8bit 소스는 RGBA8, 그 이상은 RGBA16F), Canvas 의 GLSL 셰이더가 FBO 들을 합성한다.
+- 화면은 QOpenGLWidget 하나(`Canvas`). 슬롯(최대 4개)마다 mpv 인스턴스 1개가 **FBO** 에 그리고(100% 이상 확대하면 원본 해상도, 작게 보이면 1/8~1/2 로 줄인 해상도, GL 텍스처 한계를 넘으면 한계 안으로 축소. 8bit 소스는 RGBA8, 그 이상은 RGBA16F), Canvas 의 GLSL 셰이더가 FBO 들을 합성한다. mpv render 는 `block_for_target_time=False`(GUI 스레드가 프레임 표시 시각을 기다리지 않음). 창 이동·리사이즈 성능은 `scripts/motionperf.py` 로 잰다.
 - 확대·이동·채널·노출·감마·차이·와이프는 전부 Canvas 셰이더에서 한다(mpv 의 video-zoom 은 쓰지 않는다). 그래서 모든 슬롯이 같은 좌표계로 동기된다.
 - mpv/ffmpeg 가 못 여는 포맷(카메라 RAW, 일부 HEIC·PSD)은 `decoders.py` 가 16비트 TIFF 로 풀어 캐시 폴더에 두고 그 파일을 mpv 에 넘긴다(rawpy, pillow-heif, psd-tools).
 

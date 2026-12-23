@@ -61,7 +61,7 @@
 
 ## Player (`oneview.player.Player`) — 슬롯 하나
 
-GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 `_Props` 프록시로, 읽기는 `observe_property` 캐시, 쓰기는 `command_async("set")`, `loadfile`/`stop` 도 비동기(코어가 VO 의 render 를 최대 200ms 기다리는 동안 GUI 가 같이 멈추는 것을 막는다). 프레임 스텝은 작업 스레드가 한 번에 하나씩 보내고(`Player.step`), `Player.frame` 은 캐시된 time-pos×fps 로 계산한다. 새 프레임 신호는 크기를 아직 몰라도 `Canvas` 가 render 를 불러 준다.
+GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 `_Props` 프록시로, 읽기는 `observe_property` 캐시, 쓰기는 `command_async("set")`, `loadfile`/`stop` 도 비동기(코어가 VO 의 render 를 최대 200ms 기다리는 동안 GUI 가 같이 멈추는 것을 막는다). 프레임 스텝은 작업 스레드가 한 번에 하나씩 보내고(`Player.step`), `Player.frame` 은 캐시된 time-pos×fps 로 계산한다. 새 프레임 신호는 크기를 아직 몰라도 `Canvas` 가 render 를 불러 준다. `Player.render` 는 `block_for_target_time=False` 로 부른다(기본 True 는 프레임 표시 시각까지 GUI 스레드를 막아 재생 중 이벤트 루프 지연이 중앙 30~65ms 였다).
 
 `canvas.player(i)` 로 얻는다. 속성: `size`(표시 해상도) `fps` `duration` `time_pos` `frame`(mpv estimated-frame-number) `frame_count` `eof` `paused` `title` `source` `has_media`.
 `native_size`(GL 한계 때문에 줄여 읽는 중이어도 원본 해상도) `high_depth`(8bit 초과 소스인가 — 아니면 FBO 를 RGBA8 로 잡는다).

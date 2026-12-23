@@ -216,7 +216,8 @@ class Player:
             self._seek_rendered = True
             self._seeking = 0.0
             self._seek_done = time.monotonic()
-        self.ctx.render(opengl_fbo={"w": w, "h": h, "fbo": fbo, "internal_format": internal_format}, flip_y=False)
+        self.ctx.render(opengl_fbo={"w": w, "h": h, "fbo": fbo, "internal_format": internal_format}, flip_y=False,
+                        block_for_target_time=False)  # True(기본)면 render 가 프레임 표시 시각까지 GUI 스레드를 막는다
 
     def free(self):
         """GL 컨텍스트가 current 인 상태에서."""
