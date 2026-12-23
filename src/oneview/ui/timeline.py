@@ -34,6 +34,7 @@ class Timeline(QWidget):
         self.frame = 0
         self.ab: tuple[int | None, int | None] = (None, None)
         self.missing: list[int] = []
+        self.cached: list[tuple[int, int]] = []   # 캐시가 만들어진 프레임 구간들(얇은 막대)
         self.chapters: list[int] = []   # 챕터 시작 프레임(눈금)
         self._down = False
         self.describe = None   # (프레임) -> 풍선에 보일 시간·프레임 글
@@ -64,6 +65,12 @@ class Timeline(QWidget):
         frames = list(frames)
         if frames != self.chapters:
             self.chapters = frames
+            self.update()
+
+    def set_cached(self, runs):
+        runs = list(runs)
+        if runs != self.cached:
+            self.cached = runs
             self.update()
 
     def set_state(self, count: int, frame: int, ab, missing):
@@ -111,6 +118,13 @@ class Timeline(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(theme.FG_OFF if on else theme.LINE))
             p.drawRoundedRect(QRectF(track.left(), track.top(), self._x(self.frame) - track.left(), 6), 2, 2)
+            # 캐시된 구간: 트랙 아래쪽에 가는 막대
+            if self.cached:
+                p.setBrush(QColor("#4fb477"))
+                cell = max(1.0, (self.width() - 2 * self.PAD) / max(1, self.count - 1))
+                for a0, b0 in self.cached:
+                    x0, x1 = self._x(a0) - cell / 2, self._x(b0) + cell / 2
+                    p.drawRect(QRectF(max(float(self.PAD), x0), cy + 1.0, min(x1, self.width() - self.PAD) - max(float(self.PAD), x0), 2))
             # A-B
             a, b = self.ab
             if a is not None or b is not None:

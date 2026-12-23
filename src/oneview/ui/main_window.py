@@ -33,6 +33,7 @@ from . import seqfps, thumbs
 from .. import player as player_mod
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
+from .seqcachectl import SeqCacheController
 from .update_ui import UpdateController
 from .settings import as_bool, as_float, as_int, make_settings
 
@@ -68,6 +69,8 @@ class MainWindow(QMainWindow):
         self.canvas = Canvas()
         self.sync = SyncController(self.canvas, self)
         self.overlay = SlotOverlay(self.canvas, self.sync, self.canvas)
+        self.seqcache = SeqCacheController(self.canvas, self.sync, self.cfg, self)   # 시퀀스 프레임 캐시(설정은 cfg 에서)
+        self.overlay.cache_badge = self.seqcache.badge
         self.panel = FilePanel()
         self.browser = Browser(external_sidebar=True)   # 폴더 사이드바는 아래 가로 스플리터 맨 왼쪽에 놓는다
         self.board = Board(self.cfg)
@@ -161,6 +164,7 @@ class MainWindow(QMainWindow):
         self.st_res = QLabel("")
         self.st_fps = QLabel("")
         self.st_seq = QLabel("")
+        self.st_cache = QLabel("")
         self.st_frame = QLabel("")
         self.st_pix = QLabel("")
         self.st_pix.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -173,6 +177,7 @@ class MainWindow(QMainWindow):
         h.addWidget(self.st_res)
         h.addWidget(self.st_fps)
         h.addWidget(self.st_seq)
+        h.addWidget(self.st_cache)
         h.addWidget(self.st_frame)
         h.addWidget(self.st_msg, 1)
         h.addWidget(self.st_pix)
@@ -297,6 +302,7 @@ class MainWindow(QMainWindow):
         self.act_remaining, self.act_slot_frame, self.act_osd = q["remaining"], q["slot_frame"], q["osd"]
         self.act_autonext, self.act_plrepeat, self.act_deint = q["autonext"], q["playlist_repeat"], q["deinterlace"]
         self.act_frame_all = q["frame_all"]
+        self.act_seq_cache, self.act_cache_orig = q["seq_cache"], q["seq_cache_orig"]
         self.act_panel_thumbs = q["panel_thumbs"]
         self.act_sidebar = q["sidebar_toggle"]
         self.pv_acts = {m: q[f"panel_view_{m}"] for m in ("list", "small", "large")}
@@ -325,6 +331,7 @@ class MainWindow(QMainWindow):
         self.act_plrepeat.setChecked(self.controls.loop_mode == 2)
         self.act_deint.setChecked(self.deinterlace)
         self.act_frame_all.setChecked(self.all_frames_now())
+        self._sync_cache_menu()
         self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
         self.act_sidebar.setChecked(self.browser.sidebar_on)
         self.pv_acts[self.panel.br.mode].setChecked(True)
@@ -551,6 +558,7 @@ class MainWindow(QMainWindow):
         q.setValue("always_on_top", self.always_on_top)
         q.setValue("folder_open", self.folder_open)
         q.setValue("autonext", self.autonext)
+        self.seqcache.save(q)
         self.panel.save(q)
         self.browser.save(q)
         q.sync()
@@ -558,6 +566,7 @@ class MainWindow(QMainWindow):
         self.board.shutdown()
         thumbs.shared().shutdown()
         self.canvas.shutdown()
+        self.seqcache.shutdown()   # mpv 가 닫힌 뒤 캐시 폴더를 지운다
         super().closeEvent(e)
 
     def set_policy(self, key):
@@ -1155,6 +1164,8 @@ class MainWindow(QMainWindow):
         fps = s.fps
         ab = tuple(None if t is None else round(t * fps) for t in s.ab)
         ct.timeline.set_state(0 if still else n, fr, ab, self._missing)
+        ct.timeline.set_cached([] if still else self.seqcache.timeline_runs(self._ref()))
+        self._sync_cache_menu()
         ref = self._ref()
         first = self._first_number()
         base = first if first is not None else 1
@@ -1169,7 +1180,8 @@ class MainWindow(QMainWindow):
         self._frame_text = f"{base + fr} / {base + n - 1}" if ps and not still else ""
         self._status()
         key = (self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
-               tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), self.overlay.show_labels,
+               tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), tuple(self.seqcache.badge(i) for i in range(MAX_SLOTS)),
+               self.overlay.show_labels,
                self.overlay.show_frames)
         if key != self._ovl_key:
             self._ovl_key = key
@@ -1178,12 +1190,12 @@ class MainWindow(QMainWindow):
     def _status(self):
         if self.mode == "board":
             self.st_zoom.setText(f"{round(self.board.view.zoom * 100)}%")
-            for w in (self.st_res, self.st_fps, self.st_seq, self.st_frame, self.st_pix):
+            for w in (self.st_res, self.st_fps, self.st_seq, self.st_cache, self.st_frame, self.st_pix):
                 w.setText("")
             self.st_res.setToolTip(AC.plain_tip(tr("st.res"), tr("st.res.d")))
             return
         if self.mode == "browser":   # 썸네일 화면: 직전 영상 정보를 남기지 않는다(항목 수는 썸네일 위 줄에 있다)
-            for w in (self.st_zoom, self.st_res, self.st_fps, self.st_seq, self.st_frame, self.st_pix):
+            for w in (self.st_zoom, self.st_res, self.st_fps, self.st_seq, self.st_cache, self.st_frame, self.st_pix):
                 w.setText("")
             return
         c = self.canvas
@@ -1205,6 +1217,9 @@ class MainWindow(QMainWindow):
         still = bool(p) and p.has_media and p.frame_count <= 1
         self._status_fps(p, still)
         self.st_frame.setText(getattr(self, "_frame_text", ""))
+        ctxt, ctip = self.seqcache.status(p)
+        self.st_cache.setText(ctxt)
+        self.st_cache.setToolTip(ctip)
         if self._pix:
             r, g, b, a = (round(v * 255) for v in self._pix["rgba"])
             self.st_pix.setText(f"{self._pix['slot'] + 1}  ({self._pix['x']}, {self._pix['y']})   "
@@ -1499,6 +1514,30 @@ class MainWindow(QMainWindow):
                 p.set_all_frames(bool(on))
         self.act_frame_all.setChecked(bool(on))
         self.say(tr("say.frame_all" if on else "say.frame_rt"))
+
+    # ---- 시퀀스 프레임 캐시 ----
+    def _sync_cache_menu(self):
+        """「캐시로 재생」·「캐시 대신 원본 보기」 체크 표시를 지금 상태에 맞춘다"""
+        p = self.canvas.player(self.canvas.active_slot) or self._ref()
+        self.act_seq_cache.setChecked(bool(p is not None and self.seqcache.is_on(p)))
+        self.act_cache_orig.setChecked(self.seqcache.view_original)
+
+    def toggle_seq_cache(self):
+        """선택 슬롯(없으면 기준 슬롯)의 시퀀스 캐시를 켜거나 끈다"""
+        p = self.canvas.player(self.canvas.active_slot) or self._ref()
+        if p is None or not isinstance(p.source, Sequence):
+            self.say(tr("say.empty_slot"))
+            self._sync_cache_menu()
+            return
+        was = self.seqcache.is_on(p)
+        self.seqcache.toggle(p)
+        self.say(tr("say.cache_off" if was else "say.cache_on"))
+        self._sync_cache_menu()
+
+    def toggle_cache_original(self):
+        self.seqcache.toggle_original()
+        self.say(tr("say.cache_orig_on" if self.seqcache.view_original else "say.cache_orig_off"))
+        self._sync_cache_menu()
 
     def set_seq_fps(self, v: float):
         """시퀀스 슬롯들의 fps 를 바꾼다. 같은 프레임을 유지하고 재생 중이면 멈추지 않는다(Player.reload_fps). 시퀀스별로 기억."""

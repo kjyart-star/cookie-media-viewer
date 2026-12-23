@@ -994,6 +994,7 @@ if __name__ == "__main__":
     os.environ.setdefault("ONEVIEW_NOAUDIO", "1")
     os.environ["ONEVIEW_SETTINGS_DIR"] = tempfile.mkdtemp(prefix="oneview-cfg-")
     os.environ.setdefault("ONEVIEW_THUMB_DIR", tempfile.mkdtemp(prefix="oneview-thumbs-"))
+    os.environ.setdefault("ONEVIEW_CACHE_DIR", tempfile.mkdtemp(prefix="oneview-seqcache-"))
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
     from oneview.__main__ import make_app
 

@@ -189,7 +189,10 @@ class Player:
         self._seq_len = 0
         self._reload_until = 0.0            # reload_fps 직후 이 시각까지는 time-pos 가 비어 있어도(새 파일 시작 알림) 열기 전 위치를 쓴다
         self._reload_tp = 0.0
-        self._seq_list: Path | None = None  # 시퀀스 프레임 목록 파일(@목록)
+        self._seq_list: Path | None = None  # 지금 열린 시퀀스 프레임 목록 파일(@목록) — 캐시로 교체하면 캐시 목록
+        self._orig_list: Path | None = None  # 원본 프레임 목록(캐시 교체 전·후 모두 보관)
+        self._cache_native: tuple[int, int] | None = None  # 줄여 만든 캐시를 보는 중일 때 원본 해상도(화면 배율을 원본 기준으로 두려고)
+        self.load_id = 0                    # load() 마다 1씩 늘어난다(캐시 컨트롤러가 열린 것이 바뀌었는지 알아본다)
         self._fallback_src: Path | None = None  # mpv 가 열다 실패하면 폴백 디코드할 원본
         self._native: tuple[int, int] | None = None  # GL 한계를 넘어 줄여서 읽는 중일 때 원본 해상도
         self._force = False
@@ -261,6 +264,8 @@ class Player:
         """파일 경로(str/Path) 또는 Sequence. 불러온 뒤 정지 상태."""
         self.m.reset_file()
         self.m.pause = True
+        self.load_id += 1
+        self._orig_list = self._cache_native = None
         self._apply_opts({"framedrop": framedrop_value(FRAME_ALL["seq" if isinstance(source, Sequence) else "video"])})
         if self._native is not None:
             self._native = None
@@ -274,7 +279,7 @@ class Player:
             key = hashlib.md5(str(files[0]).encode()).hexdigest()[:12]
             lst = CACHE_DIR / f"seq-{key}.txt"
             lst.write_text("\n".join(str(f) for f in files) + "\n", encoding="utf-8")
-            self._seq_list = lst
+            self._seq_list = self._orig_list = lst
             self.m["mf-fps"] = self._seq_fps
             self.m.loadfile(f"mf://@{lst}")
         else:
@@ -298,12 +303,15 @@ class Player:
         self._apply_opts({"framedrop": framedrop_value(on)})
 
     def reload_fps(self, fps: float) -> bool:
-        """열린 시퀀스의 fps 만 바꿔 같은 프레임에서 다시 연다. 재생 중이면 멈추지 않고 이어 간다(재생·일시정지 상태 그대로).
+        """열린 시퀀스의 fps 만 바꿔 같은 프레임에서 다시 연다. 재생 중이면 멈추지 않고 이어 간다(재생·일시정지 상태 그대로)."""
+        return self._reopen(float(fps), self._seq_list)
+
+    def _reopen(self, fps: float, lst: Path | None) -> bool:
+        """목록(lst)·fps 로 같은 프레임에서 다시 연다(fps 바꾸기, 캐시 교체 공용).
         mf-fps 는 파일을 열 때만 읽혀서(실행 중 set 은 무시됨, 실측) loadfile 의 파일별 옵션으로 mf-fps·start 를 함께 준다
         -> 목록 다시 쓰기·pause 토글·탐색이 없이 한 번의 loadfile. 표시용 속성은 새 값으로 미리 채워 두어 그 사이 프레임·시간이 튀지 않게 한다."""
-        if not isinstance(self.source, Sequence) or self._seq_list is None:
+        if not isinstance(self.source, Sequence) or lst is None:
             return False
-        fps = float(fps)
         fr = max(0, min(self._seq_len - 1, self.frame))
         keep = {k: self.m._c.get(k) for k in ("dwidth", "dheight", "video-params", "file-size", "track-list")}
         self.m.reset_file()
@@ -316,9 +324,30 @@ class Player:
         self._reload_until, self._reload_tp = time.monotonic() + 1.0, start
         self._seq_fps = fps
         self.m["mf-fps"] = fps
-        self.m.loadfile(f"mf://@{self._seq_list}", f"mf-fps={fps},start={start:.6f}")
+        self.m.loadfile(f"mf://@{lst}", f"mf-fps={fps},start={start:.6f}")
         self._pending = True
         return True
+
+    @property
+    def cache_view(self) -> bool:
+        """지금 캐시 파일을 보고 있는가"""
+        return self._orig_list is not None and self._seq_list != self._orig_list
+
+    def swap_list(self, lst: Path, native: tuple[int, int] | None = None) -> bool:
+        """프레임 목록을 lst(캐시 목록, 원본과 프레임 수가 같음)로 바꾼다. 같은 프레임·재생 상태·fps 유지.
+        native: 줄여 만든 캐시이면 원본 해상도(화면 배율·픽셀 좌표는 원본 기준으로 둔다)."""
+        if not isinstance(self.source, Sequence) or self._seq_list is None:
+            return False
+        self._seq_list = Path(lst)
+        self._cache_native = native
+        return self._reopen(self._seq_fps, self._seq_list)
+
+    def use_original(self) -> bool:
+        """원본 파일 목록으로 되돌린다."""
+        if self._orig_list is None or not self.cache_view:
+            return False
+        self._seq_list = self._orig_list
+        return self._reopen(self._seq_fps, self._seq_list)
 
     def _apply_opts(self, opts: dict):
         for k, v in opts.items():
@@ -340,7 +369,10 @@ class Player:
     @property
     def native_size(self) -> tuple[int, int]:
         """원본 표시 해상도(한계 때문에 줄여 읽는 중이어도 원본 값)"""
-        return self._native or self.size
+        n = self._cache_native
+        if n is not None and not self.cache_view and self.size == n:
+            self._cache_native = n = None      # 원본으로 돌아간 뒤 실제 크기가 따라잡으면 해제(그 사이 줄어든 옛 크기로 화면이 흔들리지 않게)
+        return self._native or n or self.size
 
     def stop(self):
         self.m.reset_file()

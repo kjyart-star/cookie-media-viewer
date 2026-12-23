@@ -11,6 +11,7 @@ os.environ.setdefault("CMV_KEYOS", "win")   # 기본 구간은 윈도우 키표�
 CFG = tempfile.mkdtemp(prefix="oneview-cfg-")
 os.environ["ONEVIEW_SETTINGS_DIR"] = CFG
 os.environ.setdefault("ONEVIEW_THUMB_DIR", tempfile.mkdtemp(prefix="oneview-thumbs-"))
+os.environ.setdefault("ONEVIEW_CACHE_DIR", tempfile.mkdtemp(prefix="oneview-seqcache-"))   # 시퀀스 캐시 폴더 격리
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QUrl, Qt  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent  # noqa: E402
@@ -2074,6 +2075,7 @@ check("시퀀스 열기 후 바로 재생이 진행(0.1초 넘게)", _ok, f"{tim
 pump(1200)
 _st = win.st_seq.text()
 check("상태줄: 시퀀스 범위·장수·fps", bool(_re.search(r"\[0001-0030\].*30.*24fps", _st)), _st)
+wait(lambda: "실제" in win.st_fps.text() or "actual" in win.st_fps.text(), 2.0)   # 반복으로 처음으로 돌아간 직후엔 표본이 모자라 「목표」만 나온다(타이밍에 따라)
 _ft = win.st_fps.text()
 check("상태줄: 재생 중 목표/실제 fps", ("실제" in _ft or "actual" in _ft) and ("24" in _ft), _ft)
 check("fps 칸 활성(시퀀스)", ct.spin_fps.isEnabled() and ct.spin_fps.value() == 24)
@@ -2186,10 +2188,271 @@ win.set_channel("rgb")
 use_os("win")
 shot("seq_final")
 
+# ================= 시퀀스 프레임 캐시: 자동 시작·진행 표시·교체 뒤 프레임 유지·닫으면 삭제·한도 초과 시 해상도 낮춤·색 비교 =================
+import numpy as _np  # noqa: E402
+from unittest import mock as _mock  # noqa: E402
+import OpenGL.GL as _GL  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import seqtestdata as _td  # noqa: E402
+from oneview import seqcache as _sc  # noqa: E402
+from oneview.player import Player as _Player  # noqa: E402
+from oneview.media import detect_sequence as _detect  # noqa: E402
+
+_scc = win.seqcache
+_CD = Path(tempfile.mkdtemp(prefix="seqcache-data-"))
+_td.write_seq(_CD / "jpg", 40, 1280, 720, "jpg")
+_td.write_seq(_CD / "png", 12, 1280, 720, "png")
+(_CD / "exr").mkdir()
+for _i in range(12):
+    _img = (_td.natural_frame(_i, 1280, 720).astype(_np.float32) / 255) ** 2.2
+    if _i == 5:
+        _img[10:20, 10:20] = 3.0     # 1.0 넘는 하이라이트(캐시에서 잘림)
+    _td.write_exr(_CD / "exr" / f"fr_{_i + 1:04d}.exr", _img, "zip")
+use_os("win")
+win.set_open_autoplay(False)
+win.set_policy("always")
+win.show_viewer()
+win.set_loop_mode(1)
+for _i in range(4):
+    win.clear_slot(_i)
+cv.set_layout("single"); cv.set_active_slot(0)
+_scc.set_limit_gb(0.0)
+
+
+def _open_seq(kind, mode="off", fps=24):
+    for _i in range(4):
+        win.clear_slot(_i)
+    pump(200)
+    _scc.set_mode(mode)
+    win.open_paths([str(next(iter(sorted((_CD / kind).iterdir()))))])
+    ready([0])
+    wait(lambda: cv._slots[0] and cv._slots[0].w and not cv._slots[0].dirty)
+    sync.pause()
+    pump(200)
+    return cv.player(0)
+
+
+def _fbo():
+    s = cv._slots[0]
+    cv.makeCurrent()
+    _GL.glBindFramebuffer(_GL.GL_READ_FRAMEBUFFER, s.fbo)
+    px = _GL.glReadPixels(0, 0, s.w, s.h, _GL.GL_RGBA, _GL.GL_FLOAT)
+    cv.doneCurrent()
+    return _np.asarray(px).reshape(s.h, s.w, 4)[..., :3]
+
+
+def _settle(p, fr):
+    sync.seek_frame(fr)
+    pump(600)
+
+
+# --- 자동: 느린 재생이 1초 넘게 이어질 때만 시작 ---
+p = _open_seq("jpg", "auto")
+check("캐시 자동: 처음에는 만들지 않는다", _scc.cache_of(p) is None)
+sync.play()
+with _mock.patch.object(_Player, "measured_fps", new_callable=_mock.PropertyMock, return_value=p.fps):
+    pump(3200)
+check("캐시 자동: 목표 fps 로 재생되면 시작 안 함", _scc.cache_of(p) is None and not _scc.state_of(p).reason)
+with _mock.patch.object(_Player, "measured_fps", new_callable=_mock.PropertyMock, return_value=p.fps * 0.5):
+    t0 = time.time()
+    _started = wait(lambda: _scc.cache_of(p) is not None, 6)
+    _lat = time.time() - t0
+check("캐시 자동: 목표의 90% 아래로 1초 넘게 떨어지면 시작", _started and _lat > 0.8, f"{_lat:.2f}s")
+sync.pause()
+_txt = _scc.status(p)[0]
+check("진행 표시: 상태줄에 「캐시 n/N · 해상도 · GB」", _re.search(r"\d+/40", _txt) is not None and ("GB" in _txt or "MB" in _txt), _txt)
+check("진행 표시: 타임라인에 캐시 구간 막대", wait(lambda: ct.timeline.cached != [], 4), str(ct.timeline.cached))
+check("캐시가 다 만들어지면 교체", wait(lambda: p.cache_view, 20))
+check("교체 뒤 타임라인 막대는 전체 구간", wait(lambda: ct.timeline.cached == [(0, 39)], 3), str(ct.timeline.cached))
+check("교체 뒤 상태줄에 「캐시로 재생 중」", "40/40" in win.st_cache.text(), win.st_cache.text())
+check("메뉴 「캐시로 재생」 체크됨", win.act_seq_cache.isChecked())
+
+# --- 모드: 끔은 자동 시작 안 함 / 항상은 열자마자 ---
+p = _open_seq("jpg", "off")
+sync.play()
+with _mock.patch.object(_Player, "measured_fps", new_callable=_mock.PropertyMock, return_value=1.0):
+    pump(3500)
+sync.pause()
+check("캐시 끔: 아무리 느려도 자동으로 안 만든다", _scc.cache_of(p) is None)
+p = _open_seq("jpg", "always")
+check("캐시 항상: 열자마자 만들기 시작", wait(lambda: _scc.cache_of(p) is not None, 4))
+check("캐시 항상: 교체됨", wait(lambda: p.cache_view, 20))
+
+# --- 교체: 같은 프레임·재생 상태·fps 유지, 깜박임 없음 ---
+p = _open_seq("jpg", "off")
+_settle(p, 17)
+_f0, _fps0 = p.frame, p.fps
+win.toggle_seq_cache()
+check("메뉴 토글: 캐시 시작", _scc.cache_of(p) is not None and win.act_seq_cache.isChecked())
+check("정지 중 교체: 교체됨", wait(lambda: p.cache_view, 20))
+pump(500)
+check("정지 중 교체: 같은 프레임", p.frame == _f0 == 17, f"{_f0}->{p.frame}")
+check("정지 중 교체: 정지 유지·fps 유지", p.paused and p.fps == _fps0 and sync.fps == _fps0, f"{p.paused} {p.fps}")
+check("캐시에서 한 프레임 걸음", (sync.step(1), wait(lambda: p.frame == 18, 3))[1], str(p.frame))
+win.toggle_seq_cache()
+check("토글 끔: 원본으로 돌아가고 캐시 폴더 삭제", not p.cache_view and _scc.cache_of(p) is None and not win.act_seq_cache.isChecked())
+win.set_seq_fps(8)          # 40장 = 5초(끝에서 멈추는 일 없이 교체 구간을 지켜본다)
+_fps0 = p.fps
+_settle(p, 9)
+sync.play()
+pump(400)
+win.toggle_seq_cache()
+_fr_samples, _min_bright = [], 1.0
+_t0 = time.time()
+_swapped = False
+while time.time() - _t0 < 20:
+    pump(15)
+    _fr_samples.append(p.frame)
+    _b = float(_fbo().mean())
+    _min_bright = min(_min_bright, _b)
+    if p.cache_view and not _swapped:
+        _swapped = True
+        _t_sw = time.time()
+    if _swapped and time.time() - _t_sw > 0.8:
+        break
+check("재생 중 교체: 교체됨", _swapped)
+check("재생 중 교체: 재생 상태·fps 유지", not p.paused and sync.playing and p.fps == _fps0, f"{p.paused} {sync.playing}")
+check("재생 중 교체: 프레임이 처음으로 되돌아가지 않음(되감김 없음)",
+      all(b - a > -3 or a - b > 30 for a, b in zip(_fr_samples, _fr_samples[1:])) , str(_fr_samples[-12:]))
+check("재생 중 교체: 화면이 검게 깜박이지 않음(밝기 하한)", _min_bright > 0.2, f"{_min_bright:.3f}")
+sync.pause()
+sync.set_speed(1.0)
+# 탐색(점프) 뒤에도 정상
+sync.seek_frame(30); pump(500)
+check("캐시 재생 중 탐색(점프)", abs(p.frame - 30) <= 1, str(p.frame))
+# fps 바꾸기: 캐시 목록으로 다시 열림
+win.set_seq_fps(12)
+pump(500)
+check("캐시 재생 중 fps 변경 유지", p.cache_view and p.fps == 12, f"{p.cache_view} {p.fps}")
+win.set_seq_fps(24)
+
+# --- 원본 보기(키 O) / 캐시 토글(Shift+O): 윈도우·맥 키표 모두 ---
+for _os in ("win", "mac"):
+    use_os(_os)
+    key(Qt.Key_O)
+    check(f"O: 원본 보기로({_os})", _scc.view_original and not p.cache_view and win.act_cache_orig.isChecked(), f"{_scc.view_original} {p.cache_view}")
+    key(Qt.Key_O)
+    check(f"O: 다시 캐시로({_os})", wait(lambda: p.cache_view, 5) and not _scc.view_original)
+    key(Qt.Key_O, Qt.ShiftModifier)
+    check(f"Shift+O: 캐시 끔({_os})", _scc.cache_of(p) is None and not p.cache_view)
+    key(Qt.Key_O, Qt.ShiftModifier)
+    check(f"Shift+O: 캐시 켬({_os})", wait(lambda: p.cache_view, 20))
+use_os("win")
+
+# --- 닫으면 폴더 삭제 ---
+_folder = _scc.cache_of(p).folder
+check("캐시 폴더가 캐시 위치 아래에 있음", _folder.parent == _sc.cache_root() and _folder.name.startswith("seqcache-") and _folder.exists(), str(_folder))
+win.clear_slot(0)
+check("시퀀스를 닫으면 캐시 폴더 삭제", wait(lambda: not _folder.exists(), 5))
+p = _open_seq("jpg", "always")
+wait(lambda: p.cache_view, 20)
+_folder = _scc.cache_of(p).folder
+win.open_paths([str(MEDIA / "a_1280x720.mp4")])
+check("다른 파일을 열면 이전 캐시 폴더 삭제", wait(lambda: not _folder.exists(), 5))
+
+# --- 한도: 장수 x 장당 바이트로 해상도 자동 선택 ---
+for _gb, _lv in ((1.0, 1), (0.08, 2), (0.02, 4)):
+    _scc.set_limit_gb(_gb)
+    p = _open_seq("jpg", "always")
+    wait(lambda: _scc.cache_of(p) is not None or _scc.state_of(p).reason, 5)
+    _c = _scc.cache_of(p)
+    check(f"한도 {_gb}GB -> 캐시 해상도 1/{_lv}", _c is not None and _c.level == _lv, f"{_c.level if _c else _scc.state_of(p).reason}")
+    if _lv > 1:
+        wait(lambda: p.cache_view, 20)
+        pump(600)
+        check(f"1/{_lv} 캐시: 보는 크기는 원본 기준 유지·실제 파일은 줄어듦",
+              cv.source_size(0) == (1280, 720) and p.native_size == (1280, 720) and p.size == (-(-1280 // _lv), -(-720 // _lv)),
+              f"{cv.source_size(0)} {p.native_size} {p.size}")
+        check(f"1/{_lv} 캐시: 화면에 「캐시 1/{_lv}」 표시", f"1/{_lv}" in win.overlay.cache_badge(0), win.overlay.cache_badge(0))
+        check("줄인 캐시: 상태줄에 해상도 표시", f"1/{_lv}" in win.st_cache.text(), win.st_cache.text())
+        key(Qt.Key_O)
+        check("줄인 캐시: O 로 원본으로 보면 표시가 사라지고 크기는 원본 그대로", not win.overlay.cache_badge(0) and p.native_size == (1280, 720)
+              and wait(lambda: p.size == (1280, 720), 3) and p.native_size == (1280, 720), f"{p.size}")
+        key(Qt.Key_O)
+_scc.set_limit_gb(0.001)
+p = _open_seq("jpg", "always")
+wait(lambda: _scc.state_of(p).reason, 5)
+check("한도에 1/4 로도 안 들어가면 캐시 안 함 + 이유 표시", _scc.cache_of(p) is None and _scc.state_of(p).reason and win.st_cache.text() == _scc.state_of(p).reason, win.st_cache.text())
+_scc.set_limit_gb(0.0)
+with _mock.patch.object(_sc, "free_bytes", return_value=1 * _sc.GB):
+    p = _open_seq("jpg", "always")
+    wait(lambda: _scc.state_of(p).reason, 5)
+    check("빈 공간 2GB 미만이면 캐시 안 함 + 상태줄에 이유", _scc.cache_of(p) is None and "2" in win.st_cache.text() and not list(_sc.cache_root().glob("seqcache-*")), win.st_cache.text())
+# 슬롯이 여러 개면 한도를 나눈다(0.2GB: 한 슬롯이면 전체 해상도, 두 슬롯이면 각 0.1GB -> 1/2)
+_scc.set_limit_gb(0.2)
+_scc.set_mode("off")
+for _i in range(4):
+    win.clear_slot(_i)
+pump(300)
+_p0 = _open_seq("jpg", "always")
+check("슬롯 하나: 한도 0.2GB 로 전체 해상도", wait(lambda: _scc.cache_of(_p0) is not None, 5) and _scc.cache_of(_p0).level == 1)
+cv.load(1, _detect(_CD / "jpg" / "fr_0001.jpg"), 24)
+_p1 = cv.player(1)
+wait(lambda: _scc.cache_of(_p1) is not None or _scc.state_of(_p1) and _scc.state_of(_p1).reason, 8)
+check("슬롯 둘: 한도를 나눠 둘째는 1/2 해상도", _scc.cache_of(_p1) is not None and _scc.cache_of(_p1).level == 2, str(_scc.cache_of(_p1) and _scc.cache_of(_p1).level))
+_scc.set_limit_gb(0.0)
+for _i in range(4):
+    win.clear_slot(_i)
+pump(300)
+
+# --- 색: 캐시 화면과 원본 화면의 픽셀 값(밝기·색은 FBO 값, 8bit 는 255 단계) ---
+_scc.set_limit_gb(1.0)
+_RES = {}
+for _kind in ("png", "jpg", "exr"):
+    p = _open_seq(_kind, "off")
+    _settle(p, 6)
+    _a = _fbo()
+    win.toggle_seq_cache()
+    wait(lambda: p.cache_view, 30)
+    _settle(p, 6)
+    _b = _fbo()
+    _d = _np.abs(_a - _b) * 255
+    _RES[_kind] = (float(_d.max()), float(_d.mean()), float((_d > 1.001).mean()))
+    _lv = _scc.cache_of(p).level if _scc.cache_of(p) else 0
+    print(f"  색 비교 {_kind}: 캐시 1/{_lv} 최대 {_d.max():.2f} 평균 {_d.mean():.3f} 1단계 초과 비율 {(_d > 1.001).mean():.4f}", flush=True)
+    if _kind == "exr":
+        _c = _scc.cache_of(p)
+        check("EXR 캐시: 1.0 넘는 하이라이트가 잘렸음을 상태줄에 표시", _c is not None and _c.clipped and win.st_cache.text().count("1.0") >= 1, win.st_cache.text())
+        check("EXR 캐시: 화면에 「캐시」 표시", win.overlay.cache_badge(0) != "")
+check("색: PNG(8bit 비손실) 캐시 화면 = 원본 화면 ±1/255", _RES["png"][0] <= 1.001, str(_RES["png"]))
+check("색: EXR 캐시 화면 = 원본 화면, 허용 오차 255 단계로 최대 2·평균 0.2 (1.0 이하 값)", _RES["exr"][0] <= 2.0 and _RES["exr"][1] <= 0.2, str(_RES["exr"]))
+check("색: JPG 캐시 화면 평균 오차 1 이하, 1단계 초과 5% 이하(색 경계에서 크로마 업샘플 차이만 큼)", _RES["jpg"][1] <= 1.0 and _RES["jpg"][2] <= 0.05, str(_RES["jpg"]))
+
+# --- 지원하지 않는 형식은 원본으로 + 이유 ---
+(_CD / "pizexr").mkdir(exist_ok=True)
+for _i in range(4):
+    _raw = bytearray((_CD / "exr" / f"fr_{_i + 1:04d}.exr").read_bytes())
+    _k = _raw.index(b"compression\0compression\0") + len(b"compression\0compression\0") + 4
+    _raw[_k] = 4
+    (_CD / "pizexr" / f"fr_{_i + 1:04d}.exr").write_bytes(_raw)
+_scc.set_limit_gb(0.0)
+p = _open_seq("pizexr", "always")
+wait(lambda: _scc.state_of(p).reason, 5)
+check("PIZ 압축 EXR: 캐시 안 함 + 이유(원본으로 재생)", _scc.cache_of(p) is None and "PIZ" in win.st_cache.text(), win.st_cache.text())
+
+# --- 설정 창: 시퀀스 캐시 모드·용량 ---
+from oneview.ui.prefs import SettingsDialog as _SD  # noqa: E402
+_dlg = _SD(win)
+_dlg.show()
+pump(300)
+_dlg.cache_mode.setCurrentIndex(2); _dlg.cache_mode.activated.emit(2)
+_dlg.cache_limit.setValue(3.5)
+check("설정 창: 시퀀스 캐시 끔 / 용량 3.5GB 가 컨트롤러에 반영", _scc.mode == "off" and abs(_scc.limit_gb - 3.5) < 1e-6, f"{_scc.mode} {_scc.limit_gb}")
+_dlg.cache_mode.setCurrentIndex(0); _dlg.cache_mode.activated.emit(0)
+check("설정 창: 자동(기본)으로 되돌림", _scc.mode == "auto")
+_dlg.close()
+pump(200)
+for _i in range(4):
+    win.clear_slot(_i)
+win.set_loop_mode(0)
+pump(500)
+check("점검 끝: 캐시 폴더가 모두 정리됨", wait(lambda: not list(_sc.cache_root().glob("seqcache-*")), 6), str(list(_sc.cache_root().glob("*"))))
+
 # 설정 저장
 win.set_policy("ask")
 win.close()
 pump(100)
 check("설정 저장(ini)", (Path(CFG) / "oneview.ini").exists())
+check("설정 저장: 시퀀스 캐시 모드·용량", "seq_cache_mode" in (Path(CFG) / "oneview.ini").read_text(encoding="utf-8") and "seq_cache_limit_gb" in (Path(CFG) / "oneview.ini").read_text(encoding="utf-8"))
 print(f"\n{sum(results)}/{len(results)} 통과")
 sys.exit(0 if all(results) else 1)
