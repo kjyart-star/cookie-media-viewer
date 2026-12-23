@@ -454,6 +454,8 @@ STR: dict[str, tuple[str, str]] = {
     "set.language.d": ("화면 문구의 언어를 고릅니다. 바로 적용됩니다.", "Choose the display language. Applies immediately."),
     "set.autoplay": ("열면 바로 재생", "Play on open"),
     "set.autoplay.d": ("영상·시퀀스를 열면 일시정지 없이 바로 재생합니다. 끄면 첫 화면에서 멈춰 있습니다.", "Videos and sequences start playing as soon as they open. When off, they open paused on the first frame."),
+    "set.mac_native_fs": ("macOS 기본 전체화면 사용(애니메이션)", "Use macOS native full screen (animation)"),
+    "set.mac_native_fs.d": ("끄면(기본) 전체 화면이 애니메이션 없이 바로 화면을 덮습니다. 켜면 macOS 기본 전체 화면(별도 데스크톱으로 넘어가는 효과, 0.3~0.6초)을 씁니다. 다음 전체 화면부터 적용됩니다.", "When off (default), full screen covers the display immediately with no animation. When on, the standard macOS full screen is used (slides to its own desktop, 0.3-0.6 s). Applies from the next full screen."),
     "act.seq_open_single": ("이 프레임을 낱장으로 열기", "Open This Frame as Single Image"),
     "act.seq_open_single.d": ("재생 중인 시퀀스의 지금 프레임 파일 한 장을 새 낱장 이미지로 엽니다.", "Open the current frame file of the sequence as a single image."),
     "act.seq_reveal": ("파인더·탐색기에서 이 프레임 보기", "Show This Frame in Finder / Explorer"),

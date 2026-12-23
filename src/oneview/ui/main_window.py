@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 import html
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, QUrl
 from PySide6.QtCore import QMimeData
-from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QDrag, QImage, QPalette, QPixmap
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QDrag, QGuiApplication, QImage, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QToolButton, QApplication, QFileDialog, QInputDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
     QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
@@ -23,7 +24,7 @@ from . import actions as AC
 from .actions import KM, Action, Sep, Sub
 from .controls import SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
-from . import i18n, timefmt
+from . import i18n, macfs, timefmt
 from .i18n import tr
 from .board import Board
 from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal
@@ -91,6 +92,9 @@ class MainWindow(QMainWindow):
         self._missing: list[int] = []
         self._ovl_key = None
         self._fs_hidden: list[QWidget] = []
+        self.mac_native_fs = False      # macOS: 네이티브 전체 화면(Space 애니메이션) 사용. 기본 끔 = 즉시 전체 화면(설정)
+        self._fs_manual = False         # 맥 즉시 전체 화면 중(테두리 없는 창을 화면 전체에 맞춘 상태)
+        self._fs_saved = None           # 즉시 전체 화면 직전의 창 상태(복원용)
         self._fs_on = False             # 전체 화면 UI 상태(영상·이미지만, 조작 막대는 겹쳐서 잠깐)
         self._fs_cursor = False         # 커서를 숨겨 둔 상태인가(override cursor 균형용)
         self._fs_gpos = None            # 마지막으로 마우스가 있던 전역 좌표
@@ -447,6 +451,7 @@ class MainWindow(QMainWindow):
         pol = str(q.value("seq_policy_v2", "") or q.value("seq_policy", "always"))   # 옛 기본값 ask 는 새 기본값 always 로 옮긴다
         self.set_policy("always" if pol == "ask" and not q.contains("seq_policy_v2") else pol)
         self.open_autoplay = as_bool(q.value("open_autoplay"), True)
+        self.mac_native_fs = as_bool(q.value("mac_native_fs"), False)
         self.set_time_format(str(q.value("time_fmt", timefmt.FORMATS[0])))
         self.set_remaining(as_bool(q.value("time_remaining")))
         self.set_slot_frame(as_bool(q.value("label_frame"), True))
@@ -526,11 +531,12 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         q = self.cfg
-        q.setValue("geometry", self.saveGeometry())
+        q.setValue("geometry", self._fs_saved["state"] if self._fs_manual else self.saveGeometry())
         q.setValue("volume", self.sync.volume)
         q.setValue("muted", self.sync.muted)
         q.setValue("seq_policy_v2", self._seq_policy)
         q.setValue("open_autoplay", self.open_autoplay)
+        q.setValue("mac_native_fs", self.mac_native_fs)
         q.setValue("time_fmt", self.controls.time_fmt)
         q.setValue("time_remaining", self.controls.remaining)
         q.setValue("label_frame", self.overlay.show_frames)
@@ -560,6 +566,10 @@ class MainWindow(QMainWindow):
 
     def set_open_autoplay(self, on: bool):
         self.open_autoplay = bool(on)
+
+    def set_mac_native_fs(self, on: bool):
+        """macOS 기본 전체 화면(Space 애니메이션) 사용 여부. 다음 전체 화면부터 적용."""
+        self.mac_native_fs = bool(on)
 
     # ================= 열기 =================
     def _start_dir(self) -> str:
@@ -1726,7 +1736,7 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)   # 어느 위젯 위에서 움직여도 마우스·Esc 를 본다
         self._fs_gpos = QCursor.pos()
         if not self.isFullScreen():
-            self.showFullScreen()
+            self._fs_window(True)
         self._fs_hide_cursor()                      # 처음에는 커서도 숨김(마우스를 움직이면 나타남)
         self._fs_place()
 
@@ -1735,7 +1745,7 @@ class MainWindow(QMainWindow):
         self._fs_timer.stop()
         QApplication.instance().removeEventFilter(self)
         self._fs_show_cursor()
-        self.showNormal()
+        self._fs_window(False)
         for w in self._fs_hidden:
             w.show()
         self._fs_hidden = []
@@ -1749,6 +1759,55 @@ class MainWindow(QMainWindow):
         self.overlay.update()
         self._layout_split(fullscreen=False)
         self.canvas.setFocus()
+
+    def isFullScreen(self) -> bool:  # noqa: N802
+        """맥 즉시 전체 화면(테두리 없는 창)도 전체 화면으로 본다(Qt 창 상태는 그대로 Normal 이라서)"""
+        return self._fs_manual or super().isFullScreen()
+
+    def _fs_window(self, enter: bool):
+        """창 자체를 전체 화면으로/되돌린다. 맥은 기본이 즉시 방식(Qt showFullScreen 은 항상 Space 전환 애니메이션이라 0.3~0.6초 걸리고 GUI 가 막힌다),
+        설정에서 mac_native_fs 를 켜면 네이티브. 그 밖의 OS 는 Qt 전체 화면. 창이 있던 화면에서 전체 화면이 된다."""
+        if (sys.platform != "darwin" or self.mac_native_fs) if enter else not self._fs_manual:
+            self.showFullScreen() if enter else self.showNormal()
+            return
+        h = self.windowHandle()
+        if enter:
+            scr = self.screen() or QApplication.primaryScreen()
+            was_max = self.isMaximized()
+            if was_max:
+                self.showNormal()      # 최대화 복원 크기를 geometry 로 기억하려고
+            self._fs_saved = {"state": self.saveGeometry(), "geo": self.geometry(), "max": was_max,
+                              "flags": h.flags(), "level": macfs.window_level(self)}
+            self.setUpdatesEnabled(False)
+            h.setFlags(h.flags() | Qt.FramelessWindowHint)
+            self._fs_manual = True
+            self.setGeometry(scr.geometry())
+            macfs.set_window_level(self, macfs.NS_MAIN_MENU_LEVEL + 1)
+            self.setUpdatesEnabled(True)
+            self.raise_()
+            self.activateWindow()
+            QGuiApplication.instance().applicationStateChanged.connect(self._fs_app_state)
+        else:
+            sv, self._fs_saved = self._fs_saved, None
+            self._fs_manual = False
+            try:
+                QGuiApplication.instance().applicationStateChanged.disconnect(self._fs_app_state)
+            except (RuntimeError, TypeError):
+                pass
+            if sv is None:
+                return
+            self.setUpdatesEnabled(False)
+            macfs.set_window_level(self, sv["level"] or 0)
+            h.setFlags(sv["flags"])
+            self.setGeometry(sv["geo"])
+            if sv["max"]:
+                self.showMaximized()
+            self.setUpdatesEnabled(True)
+
+    def _fs_app_state(self, state):
+        """즉시 전체 화면 중 다른 앱으로 전환(⌘Tab)하면 창 레벨을 내려 그 앱이 보이게, 돌아오면 다시 올린다"""
+        if self._fs_manual:
+            macfs.set_window_level(self, macfs.NS_MAIN_MENU_LEVEL + 1 if state == Qt.ApplicationActive else 0)
 
     def _fs_place(self):
         """조작 막대 위치: 화면 아래에 겹침(영상 영역은 그대로)"""

@@ -1,6 +1,8 @@
 """「설정…」 창: 언어, 시퀀스 처리, 기본 fps, 슬롯 라벨 표시, 단축키 설정 열기. 바꾸면 바로 적용된다."""
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
@@ -54,6 +56,10 @@ class SettingsDialog(QDialog):
         self.fps.setKeyboardTracking(False)
         self.fps.setToolTip(T(tr("set.fps"), tr("set.fps.d")))
 
+        self.mac_native_fs = QCheckBox(tr("set.mac_native_fs"))
+        self.mac_native_fs.setChecked(win.mac_native_fs)
+        self.mac_native_fs.setToolTip(T(tr("set.mac_native_fs"), tr("set.mac_native_fs.d")))
+
         self.labels = QCheckBox(AC.BY_ID["labels"].name)
         self.labels.setChecked(win.overlay.show_labels)
         self.labels.setToolTip(AC.tip("labels"))
@@ -77,6 +83,8 @@ class SettingsDialog(QDialog):
             l.setToolTip(T(text, tr(desc)))
             form.addRow(l, w)
         form.addRow("", self.autoplay)
+        if sys.platform == "darwin":
+            form.addRow("", self.mac_native_fs)
         form.addRow("", self.labels)
         form.addRow("", self.update_auto)
         bottom = QHBoxLayout()
@@ -92,6 +100,7 @@ class SettingsDialog(QDialog):
         self.policy.activated.connect(lambda _i: win.set_policy(self.policy.currentData()))
         self.folder_open.activated.connect(lambda _i: win.set_folder_open(self.folder_open.currentData()))
         self.autoplay.toggled.connect(win.set_open_autoplay)
+        self.mac_native_fs.toggled.connect(win.set_mac_native_fs)
         self.fps.editingFinished.connect(self._fps)
         self.labels.toggled.connect(win.toggle_labels)
         self.update_auto.toggled.connect(win.updater.set_auto)

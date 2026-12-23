@@ -338,6 +338,24 @@ key(Qt.Key_F11)
 check("F11 로 전체 화면 해제", wait(lambda: not win.isFullScreen(), 4))
 win.FS_IDLE_MS = type(win).FS_IDLE_MS
 pump(500)
+# 맥 즉시 전체 화면(기본): Qt 전체 화면(Space 애니메이션) 대신 테두리 없는 창을 창이 있던 화면 전체에 맞추고, Esc 로 창 위치·크기·플래그 복원
+if sys.platform == "darwin":
+    from PySide6.QtWidgets import QWidget  # noqa: E402
+    check("설정 mac_native_fs 기본 꺼짐", win.mac_native_fs is False)
+    g_pre, fl_pre, sb_pre = win.geometry(), win.windowHandle().flags(), win.browser.sidebar.isVisible()
+    win.toggle_fullscreen(); pump(400)
+    sg = win.screen().geometry()
+    check("맥 즉시 전체 화면: 창이 그 화면 전체(Space 전환 아님)", win._fs_manual and win.isFullScreen() and not QWidget.isFullScreen(win) and win.geometry() == sg, f"{win.geometry()} {sg}")
+    check("맥 즉시 전체 화면: 테두리 없음", bool(win.windowHandle().flags() & Qt.FramelessWindowHint))
+    win.toggle_fullscreen(); pump(400)
+    check("맥 즉시 전체 화면 해제: 창 위치·크기·플래그·사이드바 복원", not win._fs_manual and not win.isFullScreen() and win.geometry() == g_pre
+          and win.windowHandle().flags() == fl_pre and win.browser.sidebar.isVisible() == sb_pre, f"{win.geometry()} {g_pre}")
+    win.set_mac_native_fs(True)
+    win.toggle_fullscreen(); pump(300)
+    check("설정 mac_native_fs 켬: 네이티브 전체 화면 경로(즉시 방식 아님)", not win._fs_manual)
+    win.toggle_fullscreen(); wait(lambda: not win.isFullScreen(), 6); pump(400)
+    win.set_mac_native_fs(False)
+    check("네이티브 전체 화면 해제 뒤 일반 창", not win.isFullScreen() and win.geometry().size() == g_pre.size())
 
 # 파일 목록
 win.open_paths([str(MEDIA / "seq")])
