@@ -122,6 +122,7 @@ def test_go_path(env, monkeypatch):
     assert b.go_path(f'  "{root / "sub dir"}"  ') and b.folder == root / "sub dir"
     assert _wait(app, lambda: not b._loading)
     monkeypatch.setenv("HOME", str(root))
+    monkeypatch.setenv("USERPROFILE", str(root))   # 윈도우의 ~ 는 USERPROFILE
     assert b.go_path("~") and b.folder == root
     here = b.folder
     msgs = []

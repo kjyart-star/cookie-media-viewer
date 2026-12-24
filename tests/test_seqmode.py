@@ -3,6 +3,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("CMV_TEST_HIDE", "1")
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -94,6 +95,7 @@ def test_modebar_selection(mode, seq, want):
     assert MainWindow._modebar_active(SimpleNamespace(mode=mode, seq_mode=seq)) == want
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Finder 즐겨찾기는 맥 전용")
 def test_parse_finder_favorites(tmp_path):
     work, mine = tmp_path / "작업 폴더", tmp_path / "mine"
     for d in (work, mine, tmp_path / "q.cannedSearch", tmp_path / "App.app"):
