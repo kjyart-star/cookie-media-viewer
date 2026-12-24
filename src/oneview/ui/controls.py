@@ -285,6 +285,11 @@ class ControlBar(QWidget):
         self.b_link.setChecked(True)
         self.b_color = tool("color")
         self.b_full = tool("fullscreen")
+        self.b_cache = QToolButton()          # 「시퀀스」 모드에서만 보이는 캐시 재생 켜기/끄기
+        self.b_cache.setObjectName("modebtn")
+        self.b_cache.setCheckable(True)
+        self.b_cache.setFocusPolicy(Qt.NoFocus)
+        self.b_cache.setVisible(False)
 
         row = QHBoxLayout()
         row.setContentsMargins(8, 2, 8, 4)
@@ -302,6 +307,7 @@ class ControlBar(QWidget):
         row.addWidget(self.vol)
         row.addSpacing(8)
         row.addWidget(self.spin_fps)
+        row.addWidget(self.b_cache)
         row.addStretch(1)
         for key in LAYOUTS:
             b = tool(key, checkable=True)
@@ -361,6 +367,8 @@ class ControlBar(QWidget):
         self.b_mute.setToolTip(T("mute"))
         self.vol.setToolTip(T("volume", also=("vol_up", "vol_down")))
         self.spin_fps.setToolTip(T("seq_fps"))
+        self.b_cache.setText(tr("ctl.cache"))
+        self.b_cache.setToolTip(T("seq_cache"))
         self.timeline.setToolTip(T("timeline", also=("seek_b5", "seek_f5")))
         for l in (self.lbl_cur, self.lbl_tot):
             l.setToolTip(T("time_display"))
@@ -487,6 +495,9 @@ class ControlBar(QWidget):
         self.vol.blockSignals(True)
         self.vol.setValue(v)
         self.vol.blockSignals(False)
+
+    def set_seq_mode(self, on: bool):
+        self.b_cache.setVisible(on)
 
     def set_mode(self, still: bool, has_seq: bool):
         """이미지(정지 화상)면 재생 조작을 흐리게."""

@@ -149,9 +149,52 @@ def decode_still(path: Path, size: int = SIZE) -> QImage | None:
     return None
 
 
+# ---------------- mpv 로 파일 열기 ----------------
+class _Loader:
+    """mpv 에 파일을 열고 **그 파일의** 첫 화면이 준비될 때까지 기다린다.
+    갈아 끼우면 이전 파일의 end-file 이 먼저 오고, 그때 m.path 는 이미 새 파일일 수 있다 — path 로 판정하면
+    이전 파일의 화면을 새 파일 것으로 저장한다. 그래서 재생 목록 항목 id 로 맞춰 본다."""
+
+    def __init__(self, m):
+        self.m = m
+        self.ev = threading.Event()
+        self.cur = self.shown = self.ended = None     # 지금 읽는 / 화면이 준비된 / 끝난 항목 id
+        m.event_callback("start-file")(self._start)
+        m.event_callback("playback-restart")(self._restart)
+        m.event_callback("end-file")(self._end)
+
+    def _start(self, e):
+        self.cur = e.data.playlist_entry_id
+
+    def _restart(self, _e):
+        self.shown = self.cur
+        self.ev.set()
+
+    def _end(self, e):
+        self.ended = e.data.playlist_entry_id
+        self.ev.set()
+
+    def load(self, path: Path, start: str) -> bool:
+        self.ev.clear()
+        self.m.loadfile(str(path), start=start)
+        want = self.m.playlist[0]["id"]
+        end = time.time() + MPV_TIMEOUT
+        while time.time() < end:
+            if self.shown == want:
+                return True
+            if self.ended == want:
+                return False
+            self.ev.wait(0.1)
+            self.ev.clear()
+        return False
+
+
 # ---------------- 디스크 캐시 ----------------
+CACHE_VER = "-2"      # 2: 이전 파일의 화면이 저장됐을 수 있는 옛 캐시는 쓰지 않는다(용량 정리 때 지워진다)
+
+
 def _paths(req: Req) -> tuple[Path, Path, Path]:
-    base = thumb_dir() / decoders.cache_key(req.path, "")
+    base = thumb_dir() / decoders.cache_key(req.path, CACHE_VER)
     return base.with_suffix(".jpg"), base.with_suffix(".png"), base.with_suffix(".dur")
 
 
@@ -350,12 +393,10 @@ class ThumbManager(QObject):
         try:
             import mpv
 
-            ev = threading.Event()
             m = mpv.MPV(vo="null", ao="null", pause="yes", terminal="no", hwdec="no", keep_open="yes",
                         image_display_duration="inf", hr_seek="yes", aid="no", sid="no",
                         demuxer_max_bytes="16MiB", demuxer_max_back_bytes="1MiB")
-            m.event_callback("playback-restart")(lambda e: ev.set())
-            m.event_callback("end-file")(lambda e: ev.set())
+            loader = _Loader(m)
         except Exception:  # noqa: BLE001
             self._mpv_dead()
             return
@@ -371,7 +412,7 @@ class ThumbManager(QObject):
                         self._cond.wait(0.5)
                         continue
                 idle_since = time.time()
-                self._mpv_one(m, ev, req)
+                self._mpv_one(loader, req)
                 idle_since = time.time()
         finally:
             try:
@@ -395,27 +436,15 @@ class ThumbManager(QObject):
                     if r.mpv:
                         self._failed.add(r.key)
 
-    def _mpv_one(self, m, ev, req: Req):
+    def _mpv_one(self, loader: _Loader, req: Req):
         try:
             hit = _cache_read(req)
             if hit:
                 self.stats["cached"] += 1
                 return self._finish(req, hit[0], hit[1])
-            ev.clear()
             video = req.kind == "video"
-            m.loadfile(str(req.path), start="10%" if video else "0")
-            end = time.time() + MPV_TIMEOUT
-            ok = False
-            while time.time() < end:
-                if ev.wait(0.1):
-                    try:
-                        if str(m.path or "") == str(req.path):
-                            ok = True
-                            break
-                    except Exception:  # noqa: BLE001
-                        pass
-                    ev.clear()
-            if not ok:
+            m = loader.m
+            if not loader.load(req.path, "10%" if video else "0"):
                 return self._finish(req, None)
             dur = float(m.duration or 0.0) if video else 0.0
             r = m.command("screenshot-raw", "video")
@@ -454,8 +483,7 @@ def shared() -> ThumbManager:
 
 # ---------------- 원본 해상도 한 장 뽑기(보드용) ----------------
 _grab_lock = threading.Lock()
-_grab_mpv = None
-_grab_ev = threading.Event()
+_grab_loader: _Loader | None = None
 
 
 _grab_durs: dict[str, float] = {}   # grab_frame 이 영상을 열면서 알게 된 길이(경로 -> 초)
@@ -476,35 +504,20 @@ def cached_duration(path: Path) -> float:
 def grab_frame(path: Path, kind: str = "image", max_side: int = 4096) -> QImage | None:
     """mpv 헤드리스 인스턴스(보드 전용 1개, 호출은 직렬화)로 원본 해상도 한 장을 뽑는다.
     영상은 10% 지점, 그 밖(EXR·시퀀스 프레임 등)은 첫 장. 긴 변이 max_side 를 넘으면 줄인다. 실패하면 None."""
-    global _grab_mpv
+    global _grab_loader
     import locale
 
     with _grab_lock:
         try:
             locale.setlocale(locale.LC_NUMERIC, "C")
-            if _grab_mpv is None:
+            if _grab_loader is None:
                 import mpv
 
-                _grab_mpv = mpv.MPV(vo="null", ao="null", pause="yes", terminal="no", hwdec="no", keep_open="yes",
-                                    image_display_duration="inf", hr_seek="yes", aid="no", sid="no",
-                                    demuxer_max_bytes="64MiB", demuxer_max_back_bytes="1MiB")
-                _grab_mpv.event_callback("playback-restart")(lambda e: _grab_ev.set())
-                _grab_mpv.event_callback("end-file")(lambda e: _grab_ev.set())
-            m, ev = _grab_mpv, _grab_ev
-            ev.clear()
-            m.loadfile(str(path), start="10%" if kind == "video" else "0")
-            end = time.time() + MPV_TIMEOUT
-            ok = False
-            while time.time() < end:
-                if ev.wait(0.1):
-                    try:
-                        if str(m.path or "") == str(path):
-                            ok = True
-                            break
-                    except Exception:  # noqa: BLE001
-                        pass
-                    ev.clear()
-            if not ok:
+                _grab_loader = _Loader(mpv.MPV(vo="null", ao="null", pause="yes", terminal="no", hwdec="no", keep_open="yes",
+                                               image_display_duration="inf", hr_seek="yes", aid="no", sid="no",
+                                               demuxer_max_bytes="64MiB", demuxer_max_back_bytes="1MiB"))
+            m = _grab_loader.m
+            if not _grab_loader.load(path, "10%" if kind == "video" else "0"):
                 return None
             if kind == "video":
                 try:
@@ -520,14 +533,14 @@ def grab_frame(path: Path, kind: str = "image", max_side: int = 4096) -> QImage 
 
 
 def shutdown_grab():
-    global _grab_mpv
+    global _grab_loader
     with _grab_lock:
-        if _grab_mpv is not None:
+        if _grab_loader is not None:
             try:
-                _grab_mpv.terminate()
+                _grab_loader.m.terminate()
             except Exception:  # noqa: BLE001
                 pass
-            _grab_mpv = None
+            _grab_loader = None
 
 
 def encode_png(img: QImage) -> bytes:

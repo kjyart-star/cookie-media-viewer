@@ -180,9 +180,10 @@ ACTIONS: list = [
 
     # ---------------- 보기 ----------------
     A("browser_toggle", "view", lambda w: w.toggle_browser()),
-    A("mode_viewer", "view", lambda w: w.show_viewer()),
-    A("mode_browser", "view", lambda w: w.show_browser()),
+    A("mode_viewer", "view", lambda w: (w.set_seq_mode(False), w.show_viewer())),
+    A("mode_browser", "view", lambda w: (w.set_seq_mode(False), w.show_browser())),
     A("mode_board", "view", lambda w: w.toggle_board()),
+    A("mode_seq", "view", lambda w: w.show_seq()),
     Sep("view"),
     A("fit", "view", lambda w: w.canvas.fit()),
     A("actual", "view", lambda w: w.canvas.actual_size()),
