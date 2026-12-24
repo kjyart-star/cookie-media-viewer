@@ -183,27 +183,43 @@ class MainWindow(QMainWindow):
         h.addWidget(self.st_pix)
 
     def _build_modebar(self):
-        """위쪽 전환 줄: 「보드」 토글 하나만(보드 ↔ Finder). 뷰어/썸네일 전환은 화면 안에서(클릭 열기·더블클릭/Esc 복귀)"""
+        """위쪽 전환 줄: 「뷰어」(탐색·뷰어 화면) / 「보드」 두 버튼. 뷰어↔썸네일 전환은 화면 안에서(클릭 열기·더블클릭/Esc 복귀)"""
         self.modebar = QWidget()
         self.modebar.setObjectName("modebar")
-        self.modebar.setFixedHeight(30)
+        self.modebar.setFixedHeight(36)
         h = QHBoxLayout(self.modebar)
         h.setContentsMargins(8, 3, 8, 3)
         h.setSpacing(2)
         self.mode_btns: dict[str, QToolButton] = {}
-        b = QToolButton()
-        b.setObjectName("modebtn")
-        b.setCheckable(True)
-        b.setFocusPolicy(Qt.NoFocus)
-        b.setFixedHeight(22)
-        b.clicked.connect(lambda _c=False: self.toggle_board())
-        h.addWidget(b)
-        self.mode_btns["board"] = b
+        # (키, 문구 키, 전환 함수): 버튼을 더하려면 한 줄(+ _modebar_active 에 선택 조건)
+        self.MODEBAR = (("viewer", "mode.viewer", self.leave_board), ("board", "mode.board", self.show_board))
+        for key, _txt, fn in self.MODEBAR:
+            b = QToolButton()
+            b.setObjectName("modebtn")
+            b.setCheckable(True)
+            b.setAutoExclusive(True)   # 한 번에 하나만 선택: 있는 화면 쪽이 눌린 표시
+            b.setFocusPolicy(Qt.NoFocus)
+            b.setFixedHeight(26)
+            b.setMinimumWidth(72)
+            b.clicked.connect(lambda _c=False, fn=fn: fn())
+            h.addWidget(b)
+            self.mode_btns[key] = b
         h.addStretch(1)
         self._retranslate_modebar()
 
+    def _modebar_active(self) -> str:
+        """지금 화면에 해당하는 전환 단추 키(현재 모드 self.mode 하나에서 읽는다)"""
+        return "board" if self.mode == "board" else "viewer"
+
+    def _sync_modebar(self):
+        cur = self._modebar_active()
+        for k, b in self.mode_btns.items():
+            b.setChecked(k == cur)
+
     def _retranslate_modebar(self):
-        self.mode_btns["board"].setText(tr("mode.board"))
+        for key, txt, _fn in self.MODEBAR:
+            self.mode_btns[key].setText(tr(txt))
+        self.mode_btns["viewer"].setToolTip(AC._html(tr("mode.viewer"), tr("mode.viewer.d"), ""))
         self.mode_btns["board"].setToolTip(AC.tip("mode_board"))
 
     def _act(self, menu: QMenu, text: str, fn, keys: str = "", checkable=False, checked=False, group=None, tip=""):
@@ -365,6 +381,20 @@ class MainWindow(QMainWindow):
     def open_board_file(self, p):
         self.show_board()
         self.board.open_board(Path(p))
+
+    def _fill_language(self, m):
+        """도움말 > 언어 / Language: 각 언어는 항상 자기 글자로, 현재 설정에 체크. 설정 창의 콤보와 같은 상태."""
+        self.menu_lang = m
+        g = QActionGroup(m)
+        self.lang_acts = {}
+        for code in ("auto", "ko", "en", "ja", "zh"):
+            a = self._act(m, i18n.lang_name(code), lambda c=code: self._pick_language(c), checkable=True,
+                          checked=(code == i18n.setting()), group=g, tip=tr("sub.language.d"))
+            self.lang_acts[code] = a
+
+    def _pick_language(self, code: str):
+        if code != i18n.setting():
+            self.set_language(code)
 
     def _fill_speed(self, m):
         self.menu_speed = m
@@ -721,7 +751,7 @@ class MainWindow(QMainWindow):
 
     def _mode_changed(self):
         """화면 전환 뒤 공통 정리: 전환 줄 표시·메뉴 확인 표시·제목"""
-        self.mode_btns["board"].setChecked(self.mode == "board")
+        self._sync_modebar()
         self._layout_split()
         self._update_title()
         self._status()
@@ -812,6 +842,13 @@ class MainWindow(QMainWindow):
         self.browser.show_folder(folder, select)
         self.browser.view.setFocus()
         self._mode_changed()
+
+    def leave_board(self):
+        """전환 줄 「뷰어」 단추: 보드에 있으면 Finder(썸네일)로, 이미 탐색·뷰어 화면이면 그대로"""
+        if self.mode == "board":
+            self.show_browser(self.browser.folder)
+        else:
+            self._sync_modebar()
 
     def toggle_board(self):
         """위쪽 「보드」 단추: 보드로 갔다가, 보드에서 다시 누르면 Finder(썸네일)로 돌아온다"""

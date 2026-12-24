@@ -3,6 +3,8 @@
 문구 추가: STR 에 한 줄. 동작(act.<id>, act.<id>.d)은 actions.py 의 동작 표와 짝이다."""
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import QLocale
 
 _lang = "ko"
@@ -18,8 +20,53 @@ def lang_for_locale(name: str) -> str:
     return "en"
 
 
+def lang_for_ui_languages(langs) -> str:
+    """사용자 선호 언어 순서(uiLanguages)에서 앞에서부터 처음 맞는 언어. ko-KR / ja-JP / zh-Hans-CN / en-US ..."""
+    for n in langs:
+        n = str(n).lower().replace("_", "-")
+        for code in ("ko", "ja", "zh", "en"):
+            if n == code or n.startswith(code + "-"):
+                return code
+    return "en"
+
+
+def _mac_preferred_languages() -> list[str]:
+    """맥의 선호 언어 순서(CFLocaleCopyPreferredLanguages). Finder 로 연 앱은 LANG 이 없어 Qt 가 「C」를 돌려주므로 직접 읽는다."""
+    try:
+        import ctypes
+
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        cf.CFLocaleCopyPreferredLanguages.restype = ctypes.c_void_p
+        cf.CFArrayGetCount.argtypes, cf.CFArrayGetCount.restype = [ctypes.c_void_p], ctypes.c_long
+        cf.CFArrayGetValueAtIndex.argtypes, cf.CFArrayGetValueAtIndex.restype = [ctypes.c_void_p, ctypes.c_long], ctypes.c_void_p
+        cf.CFStringGetCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long, ctypes.c_uint32]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        arr = cf.CFLocaleCopyPreferredLanguages()
+        if not arr:
+            return []
+        out = []
+        for i in range(cf.CFArrayGetCount(arr)):
+            buf = ctypes.create_string_buffer(64)
+            if cf.CFStringGetCString(cf.CFArrayGetValueAtIndex(arr, i), buf, len(buf), 0x08000100):  # UTF-8
+                out.append(buf.value.decode())
+        cf.CFRelease(arr)
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def ui_languages() -> list[str]:
+    """사용자 선호 언어 순서. 맥은 CoreFoundation, 그 밖(윈도우)은 Qt uiLanguages."""
+    if sys.platform == "darwin":
+        langs = _mac_preferred_languages()
+        if langs:
+            return langs
+    return [u for u in QLocale.system().uiLanguages() if u and u != "C"]
+
+
 def system_lang() -> str:
-    return lang_for_locale(QLocale.system().name())
+    ui = ui_languages()
+    return lang_for_ui_languages(ui) if ui else lang_for_locale(QLocale.system().name())
 
 
 def set_language(setting: str) -> str:
@@ -89,6 +136,8 @@ STR: dict[str, tuple[str, str]] = {
     "sub.policy": ("낱장 열 때 시퀀스로", "Open Single Frame as Sequence"),
     "sub.policy.d": ("번호가 이어진 낱장 이미지를 열 때 시퀀스로 열지 정합니다.", "Choose whether a numbered image opens as a whole sequence."),
     "sub.speed": ("배속", "Speed"),
+    "sub.language": ("언어 / Language", "Language"),
+    "sub.language.d": ("화면 언어를 고릅니다. 바로 바뀌고 설정 창의 언어와 같습니다.", "Pick the display language. Applies immediately and matches the Settings window."),
     "sub.speed.d": ("재생 속도를 고릅니다.", "Pick a playback speed."),
     "sub.loop": ("반복", "Repeat"),
     "sub.loop.d": ("재생이 끝났을 때의 동작을 고릅니다.", "Choose what happens when playback ends."),
@@ -786,6 +835,7 @@ STR: dict[str, tuple[str, str]] = {
     "sub.boardbg": ("보드 배경색", "Board Background"),
     "sub.boardbg.d": ("보드 바탕색을 어두운 회색·검정·중간 회색 중에서 고릅니다.", "Pick the board background: dark gray, black or mid gray."),
     "mode.viewer": ("뷰어", "Viewer"),
+    "mode.viewer.d": ("썸네일·뷰어 화면으로 돌아갑니다.", "Go back to the thumbnail / viewer screens."),
     "mode.browser": ("썸네일", "Thumbnails"),
     "mode.board": ("보드", "Board"),
     "act.mode_viewer": ("뷰어 화면", "Viewer Screen"),

@@ -69,6 +69,10 @@ if IS_MAC:
             "CFBundleDisplayName": "쿠키미디어 뷰어",
             "CFBundleShortVersionString": VERSION,
             "CFBundleVersion": VERSION,
+            # 번들이 지원하는 언어 선언: 없으면 맥이 번들 안에서 시스템 언어를 en 으로 돌려준다
+            "CFBundleDevelopmentRegion": "ko",
+            "CFBundleLocalizations": ["ko", "en", "ja", "zh-Hans", "zh-Hant"],
+            "CFBundleAllowMixedLocalizations": True,
             "LSMinimumSystemVersion": "12.0",
             "NSHighResolutionCapable": True,
             "NSPrincipalClass": "NSApplication",

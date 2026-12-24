@@ -773,6 +773,8 @@ def hangul_report(extra=()):
             bad.append(f"{where}: {plain(t)[:40]}")
 
     for path, a, _m in all_menu_actions():
+        if path.startswith("Help/Language/"):   # 언어 메뉴의 언어 이름은 자기 언어로 표시(설계)
+            continue
         chk("메뉴 " + path, a.text())
         chk("메뉴 풍선 " + path, a.toolTip())
     ct.color_popup.show()
@@ -900,6 +902,17 @@ check("설정 창에서 한국어 선택 → 즉시 한국어", win.menuBar().ac
 del win.show_settings
 win.set_language("auto")
 check("자동(시스템 따라가기) 설정", i18n.setting() == "auto" and i18n.language() == i18n.system_lang())
+win.set_language("ko")
+_hm = win.menus["help"]
+_lm = win.menu_lang
+check("언어 메뉴: 도움말 안에 「언어 / Language」, 5개 항목(자기 글자)", _lm.menuAction().text().replace("&", "") == "언어 / Language"
+      and [a.text() for a in _lm.actions()] == ["시스템 따라가기", "한국어", "English", "日本語", "简体中文"], str([a.text() for a in _lm.actions()]))
+for _code in ("en", "ja", "zh", "ko"):
+    win.lang_acts[_code].trigger(); pump(100)
+    check(f"언어 메뉴: {_code} 선택 → 즉시 적용·체크 표시·설정 반영", i18n.language() == _code and win.lang_acts[_code].isChecked()
+          and str(win.cfg.value("lang")) == _code and "Language" in win.menu_lang.menuAction().text())
+win.lang_acts["auto"].trigger(); pump(100)
+check("언어 메뉴: 자동 체크", i18n.setting() == "auto" and win.lang_acts["auto"].isChecked())
 win.set_language("ko")
 
 # ================= 시간·프레임 표시 =================
@@ -1191,7 +1204,15 @@ check("열자마자 이어진 더블클릭(더블클릭 열기의 둘째 클릭)
 check("썸네일 한 번 클릭 → 같은 자리에서 뷰어(stack=canvas), 사이드바 그대로 보임",
       ready([0]) and win.mode == "viewer" and win.stack.currentWidget() is cv and win.browser.sidebar.isVisible()
       and cv.player(0).source.name == B.name and win.controls.isVisible(), f"{win.mode} {cv.player(0) and cv.player(0).source}")
-check("뷰어 화면의 위쪽 줄에는 「보드」 단추만(뷰어/썸네일 단추 없음)", set(win.mode_btns) == {"board"} and win.mode_btns["board"].isVisible())
+check("뷰어 화면의 위쪽 줄: 「뷰어」(선택)·「보드」 두 단추", set(win.mode_btns) == {"viewer", "board"} and win.mode_btns["viewer"].isVisible()
+      and win.mode_btns["viewer"].isChecked() and not win.mode_btns["board"].isChecked())
+win.grab().save(str(OUT / "modebar_viewer.png"))
+QTest.mouseClick(win.mode_btns["board"], Qt.LeftButton); pump(200)
+check("보드로 가면 「보드」만 선택", win.mode == "board" and win.mode_btns["board"].isChecked() and not win.mode_btns["viewer"].isChecked())
+win.grab().save(str(OUT / "modebar_board.png"))
+QTest.mouseClick(win.mode_btns["viewer"], Qt.LeftButton); pump(300)
+check("보드에서 「뷰어」 버튼 → 탐색 화면 복귀, 선택 상태 동기", win.mode == "browser" and win.mode_btns["viewer"].isChecked() and not win.mode_btns["board"].isChecked())
+click_row(B.name, wait_ms=0); pump(300)
 pump(700)
 QTest.mouseDClick(cv, Qt.LeftButton, Qt.NoModifier, cv.rect().center()); pump(300)
 cur = b.current_item()

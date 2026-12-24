@@ -67,6 +67,13 @@ def main() -> int:
     if args[:1] == ["--version"]:  # 숨은 옵션: Qt 를 띄우지 않고 버전만
         print(f"{APP_ID} {app_version()}")
         return 0
+    if args[:1] == ["--lang"]:  # 숨은 옵션: 창 없이 언어 판정만(설정값·실제 언어·시스템 선호 언어 앞 3개)
+        from .ui import i18n
+        from .ui.settings import make_settings
+
+        st = str(make_settings().value("lang", "auto"))
+        print(f"setting={st} lang={i18n.set_language(st)} ui={','.join(i18n.ui_languages()[:3])}")
+        return 0
     if args[:1] == ["--check-update"]:  # 숨은 옵션: Qt 없이 업데이트 확인 결과 한 줄만 출력(HTTPS·CA 확인용)
         from . import updater
 

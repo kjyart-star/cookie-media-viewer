@@ -40,11 +40,15 @@ QToolButton:hover {{ background: {BG3}; }}
 QToolButton:checked {{ background: {BG2}; }}
 QToolButton:pressed {{ background: {LINE}; }}
 QToolButton:disabled {{ background: transparent; }}
+QToolButton::menu-indicator {{ subcontrol-origin: padding; subcontrol-position: right center; right: 5px; width: 9px; height: 9px; }}
+QToolButton[popupMode="2"] {{ padding-right: 20px; }}
 QToolButton#textbtn {{ padding: 0 8px; color: {FG}; }}
+QToolButton#textbtn[popupMode="2"] {{ padding-right: 20px; }}
 QToolButton#textbtn:checked {{ color: {ACCENT}; }}
 #modebar {{ background: {BG1}; border-bottom: 1px solid {LINE}; }}
-QToolButton#modebtn {{ padding: 0 14px; color: {FG_DIM}; border: 1px solid transparent; }}
-QToolButton#modebtn:checked {{ background: {BG2}; color: {ACCENT}; border-color: {LINE}; }}
+QToolButton#modebtn {{ padding: 0 18px; color: {FG_DIM}; font-size: 13px; border: 1px solid {LINE}; border-radius: 4px; }}
+QToolButton#modebtn:hover {{ background: {BG3}; color: {FG}; }}
+QToolButton#modebtn:checked {{ background: {ACCENT}; color: #1a1a1a; font-weight: 600; border-color: {ACCENT}; }}
 QToolButton#textbtn:disabled {{ color: {FG_OFF}; }}
 QToolButton#textbtn[ready="true"]:enabled {{ background: {ACCENT}; color: #1a1a1a; font-weight: 600; }}
 QToolButton#textbtn[ready="true"]:enabled:hover {{ background: #f0b559; }}
