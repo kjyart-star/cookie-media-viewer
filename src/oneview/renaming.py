@@ -210,7 +210,7 @@ class Result:
 
 def execute(pairs: list[tuple[Path, Path]], move=exclusive_rename) -> Result:
     """2단계(원래 → 임시 → 새 이름)로 바꾼다. 하나라도 실패하면 거꾸로 되돌린다."""
-    pairs = [(Path(a), Path(b)) for a, b in pairs if Path(a) != Path(b)]
+    pairs = [(Path(a), Path(b)) for a, b in pairs if str(a) != str(b)]   # 글자로 비교: 윈도우의 Path 는 대소문자만 다르면 같다고 본다
     token = secrets.token_hex(3)
     tmps = [a.with_name(f"{a.stem[:50]}~tmp{token}-{i}{a.suffix[:16]}") for i, (a, _b) in enumerate(pairs)]
     where = [a for a, _b in pairs]      # 각 파일이 지금 있는 곳
