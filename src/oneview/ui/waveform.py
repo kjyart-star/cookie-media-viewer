@@ -64,7 +64,8 @@ def _render(path: Path, rate: int, cancelled) -> Wave | None:
         import mpv
 
         m = mpv.MPV(vo="null", ao="null", pause="yes", terminal="no", hwdec="no", keep_open="yes",
-                    aid="no", sid="no", audio_display="no", lavfi_complex=GRAPH.format(rate=rate))
+                    aid="no", sid="no", audio_display="no", lavfi_complex=GRAPH.format(rate=rate),
+                    **decoders.MPV_NO_SCRIPTS)
     except Exception:  # noqa: BLE001
         return None
     try:

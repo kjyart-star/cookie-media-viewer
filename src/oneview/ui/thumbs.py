@@ -396,7 +396,7 @@ class ThumbManager(QObject):
 
             m = mpv.MPV(vo="null", ao="null", pause="yes", terminal="no", hwdec="no", keep_open="yes",
                         image_display_duration="inf", hr_seek="yes", aid="no", sid="no",
-                        demuxer_max_bytes="16MiB", demuxer_max_back_bytes="1MiB")
+                        demuxer_max_bytes="16MiB", demuxer_max_back_bytes="1MiB", **decoders.MPV_NO_SCRIPTS)
             loader = _Loader(m)
         except Exception:  # noqa: BLE001
             self._mpv_dead()
@@ -527,7 +527,8 @@ def grab_frame(path: Path, kind: str = "image", max_side: int = 4096) -> QImage 
 
                 _grab_loader = _Loader(mpv.MPV(vo="null", ao="null", pause="yes", terminal="no", hwdec="no", keep_open="yes",
                                                image_display_duration="inf", hr_seek="yes", aid="no", sid="no",
-                                               demuxer_max_bytes="64MiB", demuxer_max_back_bytes="1MiB"))
+                                               demuxer_max_bytes="64MiB", demuxer_max_back_bytes="1MiB",
+                                               **decoders.MPV_NO_SCRIPTS))
             m = _grab_loader.m
             if not _grab_loader.load(path, "10%" if kind == "video" else "0"):
                 return None

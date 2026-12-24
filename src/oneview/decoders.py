@@ -44,6 +44,12 @@ SVG_EXT = frozenset(["svg"])
 MAX_CACHE_BYTES = 500 * 1024 * 1024
 SVG_MAX_SIDE = 8192
 
+# libmpv 가 인스턴스마다 띄우는 내장 Lua 스크립트를 모두 끈다(뷰어·썸네일·파형 어디서도 안 쓴다).
+# 윈도우의 LuaJIT 은 Lua 오류를 구조적 예외(0xe24c4a02)로 던지는데, faulthandler(pytest 가 켠다)는 그때마다
+# 잠금 없이 모든 스레드의 스택을 훑다가 access violation 으로 프로세스를 죽일 수 있다.
+MPV_NO_SCRIPTS = dict.fromkeys(("osc", "ytdl", "load_stats_overlay", "load_console", "load_commands",
+                                "load_auto_profiles", "load_select", "load_positioning", "load_context_menu"), "no")
+
 
 def _ext(path) -> str:
     return Path(path).suffix.lower().lstrip(".")

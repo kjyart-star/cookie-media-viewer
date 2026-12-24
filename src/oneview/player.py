@@ -164,8 +164,8 @@ class Player:
         locale.setlocale(locale.LC_NUMERIC, "C")
         opts = dict(
             vo="libmpv", hwdec="auto-safe", hr_seek="yes", keep_open="yes",
-            image_display_duration="inf", osc="no", input_default_bindings="no",
-            input_vo_keyboard="no", pause="yes", terminal="no",
+            image_display_duration="inf", input_default_bindings="no",
+            input_vo_keyboard="no", pause="yes", terminal="no", **decoders.MPV_NO_SCRIPTS,
         )
         if headless:  # 창·GL 없이 속성만 읽는 점검용(scripts/pathcheck.py)
             opts["vo"] = "null"
