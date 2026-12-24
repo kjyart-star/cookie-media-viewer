@@ -362,6 +362,72 @@ if sys.platform == "darwin":
     win.set_mac_native_fs(False)
     check("네이티브 전체 화면 해제 뒤 일반 창", not win.isFullScreen() and win.geometry().size() == g_pre.size())
 
+# 오디오: 파형 화면·클릭/끌기 탐색·탐색 화면 항목
+import math  # noqa: E402
+import struct  # noqa: E402
+import wave  # noqa: E402
+
+from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
+
+from oneview.ui import waveform  # noqa: E402
+
+AUD = Path(tempfile.mkdtemp(prefix="oneview-audio-"))
+with wave.open(str(AUD / "효과음.wav"), "wb") as wf:
+    wf.setnchannels(1)
+    wf.setsampwidth(2)
+    wf.setframerate(8000)
+    wf.writeframes(b"".join(struct.pack("<h", int(26000 * math.sin(i / 3) * abs(math.sin(i / 4000)))) for i in range(6 * 8000)))
+win.open_paths([str(AUD / "효과음.wav")])
+cv.set_layout("single")
+cv.set_active_slot(0)
+ov = win.overlay
+check("오디오 열기: 영상 없는 소스로 판정", wait(lambda: cv.player(0) and cv.player(0).audio_only and cv.player(0).duration > 5))
+check("오디오 파형 준비", wait(lambda: ov.waves.get(cv.player(0).source) is not None, 20))
+sync.pause_all()
+wr = waveform.layout(ov.audio_cells()[0][1])["wave"]
+
+
+def wave_pt(f):
+    return QPoint(round(wr.left() + wr.width() * f), round(wr.center().y()))
+
+
+QTest.mouseClick(cv, Qt.LeftButton, Qt.NoModifier, wave_pt(0.5))
+check("파형 클릭 → 가운데로 이동", wait(lambda: abs(cv.player(0).time_pos - 3.0) < 0.2), f"{cv.player(0).time_pos:.2f}")
+QTest.mousePress(cv, Qt.LeftButton, Qt.NoModifier, wave_pt(0.2))
+to = QPointF(wave_pt(0.75))
+app.sendEvent(cv, QMouseEvent(QEvent.MouseMove, to, cv.mapToGlobal(to), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+QTest.mouseRelease(cv, Qt.LeftButton, Qt.NoModifier, wave_pt(0.75))
+check("파형 끌기 → 75%", wait(lambda: abs(cv.player(0).time_pos - 4.5) < 0.2), f"{cv.player(0).time_pos:.2f}")
+pump(100)
+x0 = ov.wave_positions()[0][1]
+QTest.mouseClick(ct.timeline, Qt.LeftButton, Qt.NoModifier, QPoint(ct.timeline.width() // 4, ct.timeline.height() // 2))
+check("타임라인 탐색에 파형 재생 머리가 따라감", wait(lambda: ov.wave_positions()[0][1] < x0 - wr.width() * 0.2), f"{x0}->{ov.wave_positions()}")
+shot("20_audio")
+cv.set_layout("quad")
+pump(300)
+check("2x2 에서 오디오 칸만 파형", [i for i, _r in ov.audio_cells()] == [0])
+shot("21_audio_quad")
+cv.set_layout("single")
+win.toggle_fullscreen()
+wait(lambda: win.isFullScreen(), 6)
+pump(500)
+check("전체 화면에서도 파형", bool(ov.audio_cells()) and waveform.layout(ov.audio_cells()[0][1]).get("wave") is not None)
+win.toggle_fullscreen()
+wait(lambda: not win.isFullScreen(), 6)
+pump(500)
+win.open_paths([str(A)])
+check("영상으로 바꾸면 파형 없음", ready([0]) and ov.audio_cells() == [])
+win.show_browser(AUD)
+bm = win.browser.model
+check("탐색 화면 오디오 항목", wait(lambda: not win.browser._loading and len(bm.items) == 1 and bm.items[0].kind == "audio"))
+aud_item = bm.items[0]
+check("탐색 화면 오디오 파형 썸네일·길이", wait(lambda: win.browser.mgr.pixmap(aud_item.req.key) is not None, 20)
+      and abs(win.browser.mgr.durations.get(aud_item.req.key, 0) - 6) < 0.2)
+win.show_viewer()
+win.open_paths([str(A)])
+ready([0])
+
 # 파일 목록
 win.open_paths([str(MEDIA / "seq")])
 pump(300)

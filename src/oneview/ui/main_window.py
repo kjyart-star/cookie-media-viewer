@@ -71,6 +71,8 @@ class MainWindow(QMainWindow):
         self.overlay = SlotOverlay(self.canvas, self.sync, self.canvas)
         self.seqcache = SeqCacheController(self.canvas, self.sync, self.cfg, self)   # 시퀀스 프레임 캐시(설정은 cfg 에서)
         self.overlay.cache_badge = self.seqcache.badge
+        self.canvas.wave_hit = self.overlay.wave_hit
+        self.canvas.wave_seek = self._seek_wave
         self.panel = FilePanel()
         self.browser = Browser(external_sidebar=True)   # 폴더 사이드바는 아래 가로 스플리터 맨 왼쪽에 놓는다
         self.board = Board(self.cfg)
@@ -601,6 +603,7 @@ class MainWindow(QMainWindow):
         self.panel.save(q)
         self.browser.save(q)
         q.sync()
+        self.overlay.waves.shutdown()
         self.browser.shutdown()
         self.board.shutdown()
         thumbs.shared().shutdown()
@@ -1268,6 +1271,13 @@ class MainWindow(QMainWindow):
         """시간·프레임 표시의 기준 플레이어(불러온 첫 슬롯)"""
         return next((p for p in self.canvas.players() if p is not None and p.source is not None), None)
 
+    def _seek_wave(self, slot: int, frac: float):
+        """파형의 frac(0~1) 지점으로 — 타임라인과 같은 공통 시계 탐색"""
+        p = self.canvas.player(slot)
+        if p is not None and p.duration > 0:
+            self.sync.seek_time(frac * p.duration - self.sync.offsets[slot] / p.fps)
+            self.overlay.update()
+
     def _pixel(self, info):
         self._pix = info
         self._status()
@@ -1308,7 +1318,7 @@ class MainWindow(QMainWindow):
         key = (self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
                tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), tuple(self.seqcache.badge(i) for i in range(MAX_SLOTS)),
                self.overlay.show_labels,
-               self.overlay.show_frames)
+               self.overlay.show_frames, self.overlay.wave_positions())
         if key != self._ovl_key:
             self._ovl_key = key
             self.overlay.update()

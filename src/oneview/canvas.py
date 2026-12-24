@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from pathlib import Path
 
 import OpenGL
 
@@ -15,7 +14,6 @@ from PySide6.QtGui import QOpenGLContext  # noqa: E402
 from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from .media import classify  # noqa: E402
 from .player import DEFAULT_FPS, Player  # noqa: E402
 
 MAX_SLOTS = 4
@@ -196,6 +194,9 @@ class Canvas(QOpenGLWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAcceptDrops(False)  # 끌어다 놓기는 메인 창이 받는다
+        # 파형 클릭·끌기(메인 창이 연결): wave_hit(위치) -> (슬롯, 파형 사각형) | None, wave_seek(슬롯, 0~1)
+        self.wave_hit = None
+        self.wave_seek = None
         self.wheel_volume = None  # callable(dy) -> bool: 휠을 음량으로 쓰면 True(메인 창이 연결). Ctrl+휠 = 항상 확대
         self.setContextMenuPolicy(Qt.CustomContextMenu)
 
@@ -352,7 +353,7 @@ class Canvas(QOpenGLWidget):
                 s.wait += 1
                 QTimer.singleShot(10, self.update)
             # 영상이 없는 소스(오디오)를 새로 열면 이전 그림이 남지 않게 한다
-            if s.w and isinstance(s.player.source, Path) and classify(s.player.source) == "audio":
+            if s.w and s.player.audio_only:
                 s.w = s.h = s.ow = s.oh = 0
             return
         if max(size) > self.gl_limit and s.player.cap_size(self.gl_limit):
@@ -906,6 +907,11 @@ class Canvas(QOpenGLWidget):
         if self._wipe_hit(e.position()):
             self._drag = ("wipe",)
             return
+        wave = self.wave_hit(e.position()) if self.wave_hit is not None else None
+        if wave:
+            self._drag = ("wave", *wave)
+            self._seek_wave(e.position())
+            return
         d = self._dpr()
         hit = self._hit(QPointF(e.position().x() * d, e.position().y() * d))
         if hit:
@@ -935,7 +941,9 @@ class Canvas(QOpenGLWidget):
                     self._drag = None
                     self._start_window_move()
                 return
-            if self._drag[0] == "wipe":
+            if self._drag[0] == "wave":
+                self._seek_wave(pos)
+            elif self._drag[0] == "wipe":
                 tot = self.width() if self._wipe_vertical else self.height()
                 self.set_wipe((pos.x() if self._wipe_vertical else pos.y()) / tot)
             else:
@@ -949,6 +957,10 @@ class Canvas(QOpenGLWidget):
         else:
             self.unsetCursor()
         self.pixelHovered.emit(self.pixel_at(pos))
+
+    def _seek_wave(self, pos: QPointF):
+        _kind, slot, r = self._drag
+        self.wave_seek(slot, min(1.0, max(0.0, (pos.x() - r.left()) / r.width())))
 
     def mouseReleaseEvent(self, e):
         self._drag = None
