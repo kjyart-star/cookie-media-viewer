@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QTimer, Signal
 from PySide6.QtGui import QIcon, QSurfaceFormat
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import APP_ID, __version__, app_version
 
@@ -20,6 +20,12 @@ class CookieApp(QApplication):
                 self.fileOpened.emit(path)
             return True
         return super().event(e)
+
+    def eventFilter(self, obj, e):
+        # 알림 창(QMessageBox)의 기본 「!」·「?」 그림 대신 앱(쿠키) 아이콘을 보여준다
+        if e.type() == QEvent.Polish and isinstance(obj, QMessageBox) and not self.windowIcon().isNull():
+            obj.setIconPixmap(self.windowIcon().pixmap(64, 64))
+        return False
 
 
 def make_app(argv=None) -> CookieApp:
@@ -41,6 +47,7 @@ def make_app(argv=None) -> CookieApp:
     icon = Path(__file__).parent / "assets" / "app_icon.png"   # 창·작업 표시줄 아이콘(번들에서는 spec datas 로 같은 위치에 들어간다)
     if icon.exists():
         app.setWindowIcon(QIcon(str(icon)))
+    app.installEventFilter(app)
     locale.setlocale(locale.LC_NUMERIC, "C")
     return app
 
