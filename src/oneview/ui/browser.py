@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from ..media import Sequence, classify, disp, natural_key
 from . import actions as AC
-from . import fileops, places, theme, thumbs
+from . import fileops, places, theme, thumbs, waveform
 from .icons import icon
 from .entries import Entry, FolderPrefs, folder_prefs, seq_id, seq_label, split_sequences
 from .i18n import language, tr
@@ -99,13 +99,6 @@ def _human(n: int) -> str:
             return f"{v:.0f} {u}" if u == "B" else f"{v:.1f} {u}"
         v /= 1024
     return str(n)
-
-
-def _clock(sec: float) -> str:
-    s = int(round(sec))
-    h, rem = divmod(s, 3600)
-    m, s = divmod(rem, 60)
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
 def _image_size(path) -> tuple | None:
@@ -336,7 +329,7 @@ def badge_icon(kind: str):
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    c = QColor(theme.ACCENT if kind == "seq" else theme.FG_DIM)
+    c = QColor(theme.ACCENT if kind in ("seq", "audio") else theme.FG_DIM)
     p.setPen(c)
     p.setBrush(Qt.NoBrush)
     if kind == "video":
@@ -519,6 +512,12 @@ class ThumbDelegate(QStyledItemDelegate):
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(QColor(theme.LINE), 1))
             p.drawRect(fr)
+        elif it.kind == "audio":   # 목록에서도 또렷하게(벡터로 바로 그린다)
+            p.setPen(QPen(QColor(theme.ACCENT), 2.0, Qt.SolidLine, Qt.RoundCap))
+            c = QRectF(ir).center()
+            for k, h in enumerate((5, 11, 15, 9, 6)):
+                x = c.x() + (k - 2) * 3.6
+                p.drawLine(QPointF(x, c.y() - h / 2), QPointF(x, c.y() + h / 2))
         else:
             badge_cached(it.kind).paint(p, ir.adjusted(1, 1, -1, -1))
         f = QFont(p.font())
@@ -529,7 +528,10 @@ class ThumbDelegate(QStyledItemDelegate):
         nx = r.x() + TCHK + 18 + 8
         nw = r.x() + w0 - 8 - nx
         tail = ""
-        if it.kind == "seq" and it.seq:
+        if it.kind == "audio" and self.mgr.durations.get(it.req.key):   # 길이
+            tail = "  " + waveform.clock(self.mgr.durations[it.req.key])
+            nw -= min(fm.horizontalAdvance(tail), nw // 3)
+        elif it.kind == "seq" and it.seq:
             tail = "  " + tr("br.seq.frames", n=it.seq.count)
             nw -= min(fm.horizontalAdvance(tail), nw // 3)
         p.setPen(QColor(theme.ACCENT if (sel or it.is_open) else theme.FG))
@@ -580,7 +582,7 @@ class ThumbDelegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(theme.BG2))
             p.drawRoundedRect(QRectF(r).adjusted(3, 3, -3, -3), 8, 8)
-        pm = None if it.kind in ("folder", "audio") else self.mgr.pixmap(it.req.key)
+        pm = None if it.kind == "folder" else self.mgr.pixmap(it.req.key)
         if pm is not None and pm.isNull():
             pm = None
         fit = box   # 그림이 차지하는 사각형(상자 안에서 비율 맞춤)
@@ -599,7 +601,7 @@ class ThumbDelegate(QStyledItemDelegate):
         img_rect = box
         if it.kind == "folder":
             draw_folder(p, box)
-        elif it.kind == "audio":
+        elif it.kind == "audio" and pm is None:   # 파형을 만들기 전·만들 수 없음: 소리 아이콘
             draw_audio(p, box)
         else:
             if pm is not None:
@@ -634,17 +636,17 @@ class ThumbDelegate(QStyledItemDelegate):
             p.drawRoundedRect(img_rect, 5, 5)
         # 칩(영상 길이·시퀀스 범위)
         chip = ""
-        if it.kind == "video":
+        if it.kind in ("video", "audio"):
             d = self.mgr.durations.get(it.req.key)
-            chip = _clock(d) if d else ""
+            chip = waveform.clock(d) if d else ""
         elif it.kind == "seq" and it.seq:
             chip = tr("br.chip.seq", a=it.seq.first, b=it.seq.last, n=it.seq.count)
-        if it.kind in ("video", "seq"):
+        if it.kind in ("video", "seq") or (it.kind == "audio" and chip):
             f = QFont(p.font())
             f.setPixelSize(10)
             p.setFont(f)
             fm = QFontMetrics(f)
-            tag = "▶" if it.kind == "video" else "▤"
+            tag = {"video": "▶", "audio": "♪"}.get(it.kind, "▤")
             text = f"{tag} {chip}".strip()
             cw = min(img_rect.width() - 8, fm.horizontalAdvance(text) + 10)
             cr = QRectF(img_rect.right() - cw - 4, img_rect.bottom() - 17, cw, 14)
@@ -702,7 +704,6 @@ class ThumbDelegate(QStyledItemDelegate):
 # ================= 보기 =================
 class GridView(QListView):
     activatedItem = Signal(object)
-    itemClicked = Signal(object)    # 수정키 없이 왼쪽 버튼으로 한 번 눌렀다 뗀 항목(= 열기). Cmd/Ctrl/Shift 클릭은 선택용이라 보내지 않는다.
     upRequested = Signal()
     backRequested = Signal()
     forwardRequested = Signal()
@@ -732,12 +733,10 @@ class GridView(QListView):
         self.setMouseTracking(True)
         self.setFrameShape(QListView.NoFrame)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self._press_ix = QModelIndex()
-        self._press_mods = Qt.NoModifier
         self._anchor = -1           # Shift+클릭 범위의 기준(마지막으로 일반·Cmd/Ctrl 클릭한 행)
         self.circles = False        # 체크 동그라미(브라우저만 켠다)
         self.circle_tip = ""
-        self.select_mode = False    # 사용자가 직접 고르는 중(동그라미·Cmd/Ctrl/Shift 클릭·사각형 끌기): 일반 클릭은 열지 않고 선택 토글
+        self.select_mode = False    # 사용자가 직접 고르는 중(동그라미·Cmd/Ctrl/Shift 클릭·사각형 끌기): 일반 클릭도 선택 토글
         self._circle_hot = -1       # 마우스가 올라가 있는 체크 동그라미의 행
         self._hover_row = -1        # 마우스가 올라가 있는 칸의 행(Qt 의 호버 상태가 안 오는 환경에서도 동그라미를 보이려고 직접 추적)
         self._press_multi = False   # 이번 누름이 선택용(수식 키·빈 곳에서 시작한 사각형 끌기)이었나
@@ -770,7 +769,6 @@ class GridView(QListView):
         pos = e.position().toPoint()
         ix = self.indexAt(pos)
         if e.button() == Qt.LeftButton:
-            self._press_ix, self._press_mods = ix, mods
             self._press_multi = bool(mods & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier)) or not ix.isValid()
             if not ix.isValid():
                 if not mods:
@@ -781,7 +779,6 @@ class GridView(QListView):
                 super().mousePressEvent(e)
                 return
             if self._on_circle(ix, pos):        # 체크 동그라미: 열지 않고 선택/해제(수식 키 없이도 여러 개)
-                self._press_ix = QModelIndex()
                 self._press_multi = False
                 self.toggle_row(ix)
                 e.accept()
@@ -798,8 +795,7 @@ class GridView(QListView):
                 e.accept()
                 return
             if self.select_mode and not mods and self.circles:
-                self._press_ix = QModelIndex()          # 선택 모드: 일반 클릭도 열지 않고 토글
-                self._press_multi = False
+                self._press_multi = False             # 선택 모드: 일반 클릭은 토글
                 self._sel_press = True
                 if self.model().items[ix.row()].kind == "folder":
                     self._sel_press = False
@@ -846,10 +842,6 @@ class GridView(QListView):
                 self.select_mode = self.selectionModel().hasSelection()
                 self.viewport().update()
             self._press_multi = False
-        if e.button() == Qt.LeftButton and not self._press_mods and self._press_ix.isValid() \
-                and self.indexAt(e.position().toPoint()) == self._press_ix:
-            ix, self._press_ix = self._press_ix, QModelIndex()
-            self.itemClicked.emit(ix)
 
     def keyPressEvent(self, e):
         k, m = e.key(), e.modifiers()
@@ -1063,7 +1055,7 @@ class Browser(QWidget):
 
     def __init__(self, parent=None, compact: bool = False, external_sidebar: bool = False):
         """compact=True 는 뷰어 왼쪽 파일 패널용 축소판: 같은 모델·나열·썸네일·시퀀스 묶기를 쓰고,
-        머리(이동·즐겨찾기·경로·검색·정렬·보기 방식)와 한 번 클릭 열기만 다르다."""
+        머리(이동·즐겨찾기·경로·검색·정렬·보기 방식)와 한 번 클릭 열기만 다르다(전체 화면은 더블클릭·Enter)."""
         super().__init__(parent)
         self.setObjectName("panelbrowser" if compact else "browser")
         self.compact = compact
@@ -1238,8 +1230,6 @@ class Browser(QWidget):
         self.view.resized.connect(self._apply_cell)
         self.view.activatedItem.connect(self._activate)
         self.view.enterPressed.connect(self._enter)
-        if not compact:
-            self.view.itemClicked.connect(self._open_clicked)   # 한 번 클릭 = 열기(폴더는 더블클릭·Enter)
         self.view.upRequested.connect(self.go_up)
         self.view.backRequested.connect(self.go_back)
         self.view.forwardRequested.connect(self.go_forward)
@@ -1978,10 +1968,6 @@ class Browser(QWidget):
             self.view.select_mode = False
         self._update_state()
 
-    def _open_clicked(self, ix):
-        if ix.isValid() and ix.row() < len(self.model.items) and self.model.items[ix.row()].kind != "folder":
-            self._activate(ix)
-
     def selected_items(self) -> list[Item]:
         rows = sorted(i.row() for i in self.view.selectionModel().selectedIndexes())
         return [self.model.items[r] for r in rows]
@@ -2324,13 +2310,14 @@ class Browser(QWidget):
         self._want_soon()
 
     def _want_visible(self):
-        if not self.view.isVisible() or self.delegate.mode == "table" or (self.compact and self.delegate.mode == "list"):
+        if not self.view.isVisible() or (self.compact and self.delegate.mode == "list"):
             self.mgr.want(self, [], priority=1 if self.compact else 0)   # 안 보이거나 이름만 보는 중이면 썸네일을 요청하지 않는다
             return
         a, b, cols = self.visible_range()
         its = self.model.items
         order = list(range(a, b)) + list(range(b, min(len(its), b + cols * 2))) + list(range(max(0, a - cols * 2), a))
-        self.mgr.want(self, [its[i].req for i in order if its[i].kind not in ("folder", "audio")],
+        table = self.delegate.mode == "table"   # 목록 보기는 길이를 알아야 하는 오디오만 만든다
+        self.mgr.want(self, [its[i].req for i in order if (its[i].kind == "audio" if table else its[i].kind != "folder")],
                      priority=1 if self.compact else 0)
 
     def _on_thumb(self, key, img, dur):

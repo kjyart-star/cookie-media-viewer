@@ -13,7 +13,7 @@ from collections import deque
 from pathlib import Path
 
 from . import decoders
-from .media import Sequence, disp
+from .media import Sequence, classify, disp
 
 locale.setlocale(locale.LC_NUMERIC, "C")  # mpv 요구. Qt 초기화 뒤에도 canvas 에서 다시 호출한다.
 import mpv  # noqa: E402
@@ -398,15 +398,33 @@ class Player:
     def speed(self, v: float):
         self.m.speed = max(0.1, min(8.0, float(v)))
 
+    @property
+    def seekable(self) -> bool:
+        """그림이 있거나(has_media), 그림 없이 소리만이라도 길이를 아는 상태"""
+        return self.has_media or (self.source is not None and self.duration > 0)
+
+    @property
+    def audio_only(self) -> bool:
+        """영상 트랙이 없는 소스(표지 그림이 든 음악 파일은 아님). 트랙 목록이 오기 전에는 확장자로 판단한다."""
+        if not isinstance(self.source, Path) or self.size != (0, 0):
+            return False
+        try:
+            kinds = {t.get("type") for t in (self.m.track_list or [])}
+        except Exception:  # noqa: BLE001
+            kinds = set()
+        if kinds:
+            return "audio" in kinds and "video" not in kinds
+        return classify(self.source) == "audio"
+
     def seek(self, seconds: float):
         """절대 위치(초)로 정확히 이동."""
-        if self.has_media:
+        if self.seekable:
             self._seeking = time.monotonic()
             self.m.command_async("seek", max(0.0, float(seconds)), "absolute+exact")
 
     def seek_fast(self, seconds: float):
         """키프레임 탐색(부정확하지만 빠름) — 타임라인을 끄는 동안 쓴다."""
-        if self.has_media:
+        if self.seekable:
             self._seeking = time.monotonic()
             self.m.command_async("seek", max(0.0, float(seconds)), "absolute+keyframes")
 

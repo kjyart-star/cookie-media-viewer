@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QWidget
 from ..media import Sequence
 from . import actions as AC
 from .actions import KM
-from . import theme
+from . import theme, waveform
 from .entries import seq_label
 from .i18n import tr
 
@@ -33,6 +33,8 @@ class SlotOverlay(QWidget):
         self.cache_badge = lambda slot: ""   # 슬롯 -> 「캐시 1/2」 같은 표시(없으면 빈 글). 메인 창이 연결
         self.pills: list[tuple[int, QRectF]] = []  # 마지막으로 그린 슬롯 라벨(풍선용)
         self._new: list[tuple[int, QRectF]] = []
+        self.waves = waveform.WaveStore(self)
+        self.waves.ready.connect(self.update)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setAutoFillBackground(False)
@@ -88,10 +90,10 @@ class SlotOverlay(QWidget):
         self.update()
 
     @staticmethod
-    def _osd_icon(p: QPainter, kind: str, r: QRectF, level: float):
-        """r 안에 흰색 단순 아이콘(벡터)"""
+    def _osd_icon(p: QPainter, kind: str, r: QRectF, level: float, color=None):
+        """r 안에 단순 아이콘(벡터, 기본 흰색)"""
         x, y, w, h = r.x(), r.y(), r.width(), r.height()
-        col = QColor(255, 255, 255)
+        col = QColor(color or "#ffffff")
         p.setPen(Qt.NoPen)
         p.setBrush(col)
         pt = lambda a, b: QPointF(x + a * w, y + b * h)  # noqa: E731
@@ -191,6 +193,8 @@ class SlotOverlay(QWidget):
         f = QFont(self.font())
         f.setPixelSize(11)
         p.setFont(f)
+        self._paint_audio(p)                                  # 파형은 화면 내용이라 전체 화면에서도 그린다
+        p.setFont(f)
         cells = [] if self.fullscreen else cv.cell_rects()    # 전체 화면은 영상·이미지와 OSD 만
         multi = len(cells) > 1 or cv.layout in ("wipe", "diff")
         empty_all = cv.slot_count == 0
@@ -219,6 +223,91 @@ class SlotOverlay(QWidget):
         self._paint_osd(p)
         p.end()
         self.pills = self._new
+
+    # ---- 오디오(파형) ----
+    def audio_cells(self) -> list[tuple[int, QRectF]]:
+        """파형을 그릴 (슬롯, 영역). 와이프는 나뉜 쪽마다, 차이는 두 슬롯이 다 오디오일 때 선택 슬롯만."""
+        cv = self.canvas
+        out = []
+        for a, b, rect in cv.cell_rects():
+            if b < 0:
+                out.append((a, rect))
+            elif cv.layout == "diff":
+                if all(cv.player(i) is None or cv.player(i).audio_only for i in (a, b)):
+                    out.append((cv.active_slot if cv.active_slot in (a, b) else a, rect))
+            else:
+                k = cv.wipe_pos
+                if cv.wipe_vertical:
+                    cut = rect.width() * k
+                    out += [(a, QRectF(rect.left(), rect.top(), cut, rect.height())),
+                            (b, QRectF(rect.left() + cut, rect.top(), rect.width() - cut, rect.height()))]
+                else:
+                    cut = rect.height() * k
+                    out += [(a, QRectF(rect.left(), rect.top(), rect.width(), cut)),
+                            (b, QRectF(rect.left(), rect.top() + cut, rect.width(), rect.height() - cut))]
+        return [(i, r) for i, r in out if cv.player(i) is not None and cv.player(i).audio_only]
+
+    def wave_hit(self, pos):
+        """위젯 좌표가 그려진 파형 위면 (슬롯, 파형 사각형)"""
+        for i, cell in self.audio_cells():
+            r = waveform.layout(cell).get("wave")
+            if r is not None and r.contains(pos) and self.waves.get(self.canvas.player(i).source) is not None:
+                return i, r
+        return None
+
+    def wave_positions(self) -> tuple:
+        """재생 머리의 화면 위치들(바뀌면 다시 그린다)"""
+        out = []
+        for i, cell in self.audio_cells():
+            r, pl = waveform.layout(cell).get("wave"), self.canvas.player(i)
+            out.append((i, round(waveform.pos_to_x(pl.time_pos, pl.duration, r)) if r is not None else 0, round(pl.duration, 2)))
+        return tuple(out)
+
+    @staticmethod
+    def audio_info(duration: float, w) -> str:
+        parts = [waveform.clock(duration)] if duration > 0 else []
+        if w is not None:
+            if w.codec:
+                parts.append(w.codec.split("_")[0].upper())
+            if w.rate:
+                parts.append(f"{w.rate / 1000:g} kHz")
+            if w.channels:
+                parts.append(tr("audio.mono") if w.channels == 1 else tr("audio.stereo") if w.channels == 2
+                             else tr("audio.channels", n=w.channels))
+        return "  ·  ".join(parts)
+
+    def _paint_audio(self, p: QPainter):
+        for i, cell in self.audio_cells():
+            pl = self.canvas.player(i)
+            wave = self.waves.get(pl.source)
+            at = waveform.layout(cell)
+            icon = at["icon"]
+            p.save()
+            r = at.get("wave")
+            if r is None or wave is None:   # 작은 칸, 또는 파형을 아직(영영) 못 만듦: 큰 소리 아이콘
+                if r is not None:
+                    s = min(96.0, r.height() * 0.6)
+                    icon = QRectF(r.center().x() - s / 2, r.center().y() - s / 2, s, s)
+                self._osd_icon(p, "volume", icon, 1.0, theme.ACCENT)
+            else:
+                self._osd_icon(p, "volume", icon, 1.0, theme.FG_DIM)
+                x = waveform.pos_to_x(pl.time_pos, pl.duration or wave.duration, r)
+                waveform.draw_wave(p, r, wave.peaks, x)
+                p.fillRect(QRectF(x - 1, r.top() - 6, 2, r.height() + 12), QColor("#f2f2f4"))
+            if r is not None:
+                f = QFont(self.font())
+                f.setPixelSize(15)
+                f.setBold(True)
+                p.setFont(f)
+                p.setPen(QColor(theme.FG))
+                p.drawText(at["name"], Qt.AlignCenter,
+                           QFontMetrics(f).elidedText(pl.title, Qt.ElideMiddle, int(at["name"].width())))
+                f.setPixelSize(12)
+                f.setBold(False)
+                p.setFont(f)
+                p.setPen(QColor(theme.FG_DIM))
+                p.drawText(at["info"], Qt.AlignCenter, self.audio_info(pl.duration, wave))
+            p.restore()
 
     def _paint_badges(self, p: QPainter):
         """캐시(줄였거나 EXR)를 보는 슬롯 칸 오른쪽 위에 「캐시 1/2」 — 화면이 원본과 같지 않다는 표시(전체 화면에서도)"""

@@ -18,13 +18,14 @@ from PySide6.QtCore import QBuffer, QByteArray, QObject, QRunnable, QSize, Qt, Q
 from PySide6.QtGui import QImage, QImageReader, QPixmap
 
 from .. import decoders
+from . import waveform
 from ..media import AUDIO_EXT
 
 SIZE = 256
 MEM_MAX = 700               # 메모리에 두는 썸네일 수
 DISK_MAX = 400 * 1024 * 1024
 MPV_TIMEOUT = 12.0
-_NO_THUMB = ("folder", "audio")
+_NO_THUMB = ("folder",)
 
 
 def thumb_dir() -> Path:
@@ -47,7 +48,7 @@ def req_for(path: Path, kind: str, mtime_ns: int = 0, size: int = 0) -> Req:
             mtime_ns, size = st.st_mtime_ns, st.st_size
         except OSError:
             pass
-    return Req((str(path), mtime_ns, size), path, kind, kind == "video")
+    return Req((str(path), mtime_ns, size), path, kind, kind in ("video", "audio"))
 
 
 # ---------------- 이미지 디코드 ----------------
@@ -174,12 +175,12 @@ class _Loader:
         self.ended = e.data.playlist_entry_id
         self.ev.set()
 
-    def load(self, path: Path, start: str) -> bool:
+    def load(self, path: Path, start: str, timeout: float = MPV_TIMEOUT, cancelled=lambda: False) -> bool:
         self.ev.clear()
         self.m.loadfile(str(path), start=start)
         want = self.m.playlist[0]["id"]
-        end = time.time() + MPV_TIMEOUT
-        while time.time() < end:
+        end = time.time() + timeout
+        while time.time() < end and not cancelled():
             if self.shown == want:
                 return True
             if self.ended == want:
@@ -436,8 +437,19 @@ class ThumbManager(QObject):
                     if r.mpv:
                         self._failed.add(r.key)
 
+    def _do_audio(self, req: Req):
+        """파형 썸네일. 그림은 캐시하지 않고 파형 값(.wave)에서 그때 그린다."""
+        hit = waveform.cache_read(req.path)
+        w = hit or waveform.load(req.path, lambda: self._stop)
+        if w is None:
+            return self._finish(req, None)
+        self.stats["cached" if hit else "made"] += 1
+        self._finish(req, waveform.thumb_image(w), w.duration)
+
     def _mpv_one(self, loader: _Loader, req: Req):
         try:
+            if req.kind == "audio":
+                return self._do_audio(req)
             hit = _cache_read(req)
             if hit:
                 self.stats["cached"] += 1

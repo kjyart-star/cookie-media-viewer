@@ -362,6 +362,72 @@ if sys.platform == "darwin":
     win.set_mac_native_fs(False)
     check("네이티브 전체 화면 해제 뒤 일반 창", not win.isFullScreen() and win.geometry().size() == g_pre.size())
 
+# 오디오: 파형 화면·클릭/끌기 탐색·탐색 화면 항목
+import math  # noqa: E402
+import struct  # noqa: E402
+import wave  # noqa: E402
+
+from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
+
+from oneview.ui import waveform  # noqa: E402
+
+AUD = Path(tempfile.mkdtemp(prefix="oneview-audio-"))
+with wave.open(str(AUD / "효과음.wav"), "wb") as wf:
+    wf.setnchannels(1)
+    wf.setsampwidth(2)
+    wf.setframerate(8000)
+    wf.writeframes(b"".join(struct.pack("<h", int(26000 * math.sin(i / 3) * abs(math.sin(i / 4000)))) for i in range(6 * 8000)))
+win.open_paths([str(AUD / "효과음.wav")])
+cv.set_layout("single")
+cv.set_active_slot(0)
+ov = win.overlay
+check("오디오 열기: 영상 없는 소스로 판정", wait(lambda: cv.player(0) and cv.player(0).audio_only and cv.player(0).duration > 5))
+check("오디오 파형 준비", wait(lambda: ov.waves.get(cv.player(0).source) is not None, 20))
+sync.pause_all()
+wr = waveform.layout(ov.audio_cells()[0][1])["wave"]
+
+
+def wave_pt(f):
+    return QPoint(round(wr.left() + wr.width() * f), round(wr.center().y()))
+
+
+QTest.mouseClick(cv, Qt.LeftButton, Qt.NoModifier, wave_pt(0.5))
+check("파형 클릭 → 가운데로 이동", wait(lambda: abs(cv.player(0).time_pos - 3.0) < 0.2), f"{cv.player(0).time_pos:.2f}")
+QTest.mousePress(cv, Qt.LeftButton, Qt.NoModifier, wave_pt(0.2))
+to = QPointF(wave_pt(0.75))
+app.sendEvent(cv, QMouseEvent(QEvent.MouseMove, to, cv.mapToGlobal(to), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+QTest.mouseRelease(cv, Qt.LeftButton, Qt.NoModifier, wave_pt(0.75))
+check("파형 끌기 → 75%", wait(lambda: abs(cv.player(0).time_pos - 4.5) < 0.2), f"{cv.player(0).time_pos:.2f}")
+pump(100)
+x0 = ov.wave_positions()[0][1]
+QTest.mouseClick(ct.timeline, Qt.LeftButton, Qt.NoModifier, QPoint(ct.timeline.width() // 4, ct.timeline.height() // 2))
+check("타임라인 탐색에 파형 재생 머리가 따라감", wait(lambda: ov.wave_positions()[0][1] < x0 - wr.width() * 0.2), f"{x0}->{ov.wave_positions()}")
+shot("20_audio")
+cv.set_layout("quad")
+pump(300)
+check("2x2 에서 오디오 칸만 파형", [i for i, _r in ov.audio_cells()] == [0])
+shot("21_audio_quad")
+cv.set_layout("single")
+win.toggle_fullscreen()
+wait(lambda: win.isFullScreen(), 6)
+pump(500)
+check("전체 화면에서도 파형", bool(ov.audio_cells()) and waveform.layout(ov.audio_cells()[0][1]).get("wave") is not None)
+win.toggle_fullscreen()
+wait(lambda: not win.isFullScreen(), 6)
+pump(500)
+win.open_paths([str(A)])
+check("영상으로 바꾸면 파형 없음", ready([0]) and ov.audio_cells() == [])
+win.show_browser(AUD)
+bm = win.browser.model
+check("탐색 화면 오디오 항목", wait(lambda: not win.browser._loading and len(bm.items) == 1 and bm.items[0].kind == "audio"))
+aud_item = bm.items[0]
+check("탐색 화면 오디오 파형 썸네일·길이", wait(lambda: win.browser.mgr.pixmap(aud_item.req.key) is not None, 20)
+      and abs(win.browser.mgr.durations.get(aud_item.req.key, 0) - 6) < 0.2)
+win.show_viewer()
+win.open_paths([str(A)])
+ready([0])
+
 # 파일 목록
 win.open_paths([str(MEDIA / "seq")])
 pump(300)
@@ -1184,11 +1250,18 @@ key(Qt.Key_B); pump(150)
 key(Qt.Key_Space); pump(100)
 check("브라우저에서 Space 가 재생을 시작하지 않음", not win.sync.playing)
 
-# ---- 통합 화면(Finder + 플레이어): 클릭 열기·더블클릭/Esc 복귀·사이드바·다중 선택 ----
+# ---- 통합 화면(Finder + 플레이어): 더블클릭 열기·더블클릭/Esc 복귀·사이드바·다중 선택 ----
 def click_row(name, mods=Qt.NoModifier, wait_ms=200):
     ix = b.model.index(index_of(name))
     b.view.scrollTo(ix); pump(60)
     QTest.mouseClick(b.view.viewport(), Qt.LeftButton, mods, b.view.visualRect(ix).center()); pump(wait_ms)
+
+
+def open_row(name, wait_ms=200):
+    """탐색 화면에서 열기 = 더블클릭(실제처럼 한 번 클릭 뒤 더블클릭)"""
+    click_row(name, wait_ms=0)
+    ix = b.model.index(index_of(name))
+    QTest.mouseDClick(b.view.viewport(), Qt.LeftButton, Qt.NoModifier, b.view.visualRect(ix).center()); pump(wait_ms)
 
 
 win.set_panel(False); win.set_sidebar(True); win.show_browser(BR); pump(200)
@@ -1198,10 +1271,15 @@ win.cfg.setValue("last_dir", str(BR))
 win.show_viewer(); win.show_start(); pump(300)
 check("시작 화면: 마지막 폴더(last_dir)의 Finder 화면", win.mode == "browser" and wait(lambda: b.folder == BR) and win.browser.sidebar.isVisible()
       and not win.controls.isVisible())
-click_row(B.name, wait_ms=0)
+click_row(B.name, wait_ms=400)
+check("썸네일 한 번 클릭 = 선택만(열지 않음)", win.mode == "browser" and [i.name for i in b.selected_items()] == [B.name] and not b.view.select_mode,
+      f"{win.mode} {[i.name for i in b.selected_items()]}")
+QTest.keyClick(b.view, Qt.Key_Left); pump(300)
+check("탐색 화면 방향키 = 선택만 이동(열지 않음)", win.mode == "browser" and b.current_item().name != B.name, f"{win.mode} {b.current_item().name}")
+open_row(B.name, wait_ms=0)
 QTest.mouseDClick(cv, Qt.LeftButton, Qt.NoModifier, cv.rect().center()); pump(100)
 check("열자마자 이어진 더블클릭(더블클릭 열기의 둘째 클릭)은 뷰어를 닫지 않음", win.mode == "viewer")
-check("썸네일 한 번 클릭 → 같은 자리에서 뷰어(stack=canvas), 사이드바 그대로 보임",
+check("썸네일 더블클릭 → 같은 자리에서 뷰어(stack=canvas), 사이드바 그대로 보임",
       ready([0]) and win.mode == "viewer" and win.stack.currentWidget() is cv and win.browser.sidebar.isVisible()
       and cv.player(0).source.name == B.name and win.controls.isVisible(), f"{win.mode} {cv.player(0) and cv.player(0).source}")
 check("뷰어 화면의 위쪽 줄: 「뷰어」(선택)·「보드」·「시퀀스」 세 단추", set(win.mode_btns) == {"viewer", "board", "seq"} and win.mode_btns["viewer"].isVisible()
@@ -1212,7 +1290,7 @@ check("보드로 가면 「보드」만 선택", win.mode == "board" and win.mod
 win.grab().save(str(OUT / "modebar_board.png"))
 QTest.mouseClick(win.mode_btns["viewer"], Qt.LeftButton); pump(300)
 check("보드에서 「뷰어」 버튼 → 탐색 화면 복귀, 선택 상태 동기", win.mode == "browser" and win.mode_btns["viewer"].isChecked() and not win.mode_btns["board"].isChecked())
-click_row(B.name, wait_ms=0); pump(300)
+open_row(B.name, wait_ms=0); pump(300)
 pump(700)
 QTest.mouseDClick(cv, Qt.LeftButton, Qt.NoModifier, cv.rect().center()); pump(300)
 cur = b.current_item()
@@ -1220,8 +1298,8 @@ check("뷰어 더블클릭 → 썸네일 복귀, 보던 파일 선택·사이드
       and [i.name for i in b.selected_items()] == [B.name] and win.browser.sidebar.isVisible(), f"{win.mode} {cur and cur.name}")
 b.slider.setValue(256); pump(300)   # 칸을 키워 스크롤이 생기게 한 뒤, 맨 아래 파일을 열고 복귀해도 화면에 보이는지
 last_name = [i.name for i in b.model.items][-1]
-click_row(last_name); ready([0])
-check("(큰 썸네일) 맨 아래 파일 클릭 → 뷰어", win.mode == "viewer")
+open_row(last_name); ready([0])
+check("(큰 썸네일) 맨 아래 파일 더블클릭 → 뷰어", win.mode == "viewer")
 key(Qt.Key_Escape); pump(300)
 vix = b.model.index(index_of(last_name))
 check("Esc → 썸네일 복귀: 보던 파일이 선택되고 스크롤 위치에 보임",
@@ -1229,7 +1307,7 @@ check("Esc → 썸네일 복귀: 보던 파일이 선택되고 스크롤 위치�
       and b.view.viewport().rect().intersects(b.view.visualRect(vix)) and b.view.verticalScrollBar().maximum() > 0,
       f"{win.mode} {b.view.visualRect(vix)} {b.view.viewport().rect()} max={b.view.verticalScrollBar().maximum()}")
 b.slider.setValue(160); pump(200)
-click_row("still.exr"); ready([0])
+open_row("still.exr"); ready([0])
 key(Qt.Key_Return); wait(lambda: win.isFullScreen(), 6); pump(1200)
 check("Enter = 전체 화면(뷰어 중, 사이드바 숨김)", win.isFullScreen() and win.mode == "viewer" and not win.browser.sidebar.isVisible())
 key(Qt.Key_Escape); wait(lambda: not win.isFullScreen(), 6); pump(1200)
@@ -1348,7 +1426,10 @@ check("선택 모드: 선택된 항목을 일반 클릭하면 해제", win.mode 
 circle_click(0)
 check("체크 동그라미를 다시 누르면 해제 → 선택 모드 끝", win.mode == "browser" and not sel_names() and not b.view.select_mode)
 cell_click(2)
-check("선택이 없을 때 일반 클릭 = 열기(기존 동작 유지)", win.mode == "viewer", win.mode)
+check("선택이 없을 때 일반 클릭 = 그 항목만 선택(열지 않음)", win.mode == "browser" and sel_names() == [b.model.items[2].name] and not b.view.select_mode,
+      f"{win.mode} {sel_names()}")
+QTest.mouseDClick(vp_, Qt.LeftButton, Qt.NoModifier, b.view.visualRect(b.model.index(2)).center() + QPoint(10, 10)); pump(300)
+check("더블클릭 = 열기", win.mode == "viewer", win.mode)
 win.show_browser(BRV); pump(300); b.clear_selection()
 circle_click(0); circle_click(1)
 check("2개 선택 → 비교로 보내기 활성·개수 표시·강조", b.b_compare.isEnabled() and "(2)" in b.b_compare.text() and b.b_compare.property("ready") is True, b.b_compare.text())
@@ -1874,12 +1955,12 @@ def reset_view():
 
 reset_view()
 win.show_browser(MEDIA); wait(lambda: b.folder == MEDIA and not b._loading); pump(300)
-click_row(A.name, wait_ms=0)
-advancing("썸네일 클릭(영상)")
+open_row(A.name, wait_ms=0)
+advancing("썸네일 더블클릭(영상)")
 key(Qt.Key_PageDown); advancing("PgDn 다음 파일(영상 -> 영상)")
 key(Qt.Key_PageUp); advancing("PgUp 이전 파일")
 key(Qt.Key_Escape); pump(300)
-click_row(A.name, wait_ms=0); pump(300)
+open_row(A.name, wait_ms=0); pump(300)
 sync.pause(); pump(500)
 tp = sync.time; pump(600)
 check("사용자 정지는 열린 뒤에도 유지", not sync.playing and abs(sync.time - tp) < 0.05)
@@ -1887,11 +1968,11 @@ key(Qt.Key_Escape); pump(300)
 win.show_browser(AP_SEQ); wait(lambda: b.folder == AP_SEQ and not b._loading); pump(300)
 seq_items = [i for i in b.model.items if i.kind == "seq"]
 check("시퀀스 폴더는 한 묶음으로 나열", len(seq_items) == 1, str(names()))
-click_row(seq_items[0].name, wait_ms=0)
-advancing("썸네일 클릭(시퀀스)", short=True)
+open_row(seq_items[0].name, wait_ms=0)
+advancing("썸네일 더블클릭(시퀀스)", short=True)
 key(Qt.Key_Escape); pump(300)
 win.show_browser(MEDIA); wait(lambda: b.folder == MEDIA and not b._loading); pump(300)
-click_row("big_6000x4000.jpg", wait_ms=0); ready([0]); pump(800)
+open_row("big_6000x4000.jpg", wait_ms=0); ready([0]); pump(800)
 check("이미지 한 장은 재생 개념 없음(일시정지 유지)", not sync.playing and cv.player(0).paused)
 key(Qt.Key_Escape); pump(300)
 

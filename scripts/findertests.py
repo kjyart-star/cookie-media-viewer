@@ -76,7 +76,7 @@ def run(ctx: dict):
     b._set_sec(1, before[1])
     b._push_cols(vp.width())
 
-    # 행 동작: 클릭 = 열기, 더블클릭 폴더, 선택, 키 이동
+    # 행 동작: 클릭 = 선택, 더블클릭 = 열기, 더블클릭 폴더, 선택, 키 이동
     opened = []
     b.openRequested.connect(opened.append)
     rows = {it.name: n for n, it in enumerate(b.model.items)}
@@ -85,7 +85,10 @@ def run(ctx: dict):
     ctr = view.visualRect(b.model.index(n)).center()
     QTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, ctr)
     pump(150)
-    check("목록: 파일 한 번 클릭 = 열기(보기)", len(opened) == 1 and opened[0].path == fn.path)
+    check("목록: 파일 한 번 클릭 = 선택만(열지 않음)", not opened and [i.path for i in b.selected_items()] == [fn.path])
+    QTest.mouseDClick(vp, Qt.LeftButton, Qt.NoModifier, ctr)
+    pump(150)
+    check("목록: 파일 더블클릭 = 열기(보기)", len(opened) == 1 and opened[0].path == fn.path)
     win.show_browser(MEDIA)
     pump(300)
     # 다중 선택: Cmd/Ctrl 클릭 + Shift 클릭
