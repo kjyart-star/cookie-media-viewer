@@ -350,7 +350,7 @@ if sys.platform == "darwin":
     check("맥 즉시 전체 화면: 테두리 없음", bool(win.windowHandle().flags() & Qt.FramelessWindowHint))
     _px, _m = win.grab().toImage(), win.contentsMargins()   # 노치 화면은 Qt 가 창 위쪽에 안전 영역 여백(약 38px)을 둔다 -> 그 여백도 검정이어야
     check("맥 즉시 전체 화면: 창 배경 검정(안전 영역 여백 포함)", "background: #000" in win.styleSheet() and all(
-          sum(_px.pixelColor(x, y).getRgb()[:3]) < 12 for x in (2, _px.width() // 2) for y in range(0, max(1, _m.top()), 6)), f"margin top {_m.top()}")
+          sum(_px.pixelColor(x, y).getRgb()[:3]) < 12 for x in (2, _px.width() // 2) for y in range(0, _m.top(), 6)), f"margin top {_m.top()}")   # 여백이 없으면(숨김 창) 맨 윗줄은 미디어라 픽셀은 보지 않는다
     win.toggle_fullscreen(); pump(400)
     check("전체 화면 해제 뒤 창 배경 스타일 복원", "background: #000" not in win.styleSheet())
     check("맥 즉시 전체 화면 해제: 창 위치·크기·플래그·사이드바 복원", not win._fs_manual and not win.isFullScreen() and win.geometry() == g_pre
