@@ -704,7 +704,6 @@ class ThumbDelegate(QStyledItemDelegate):
 # ================= 보기 =================
 class GridView(QListView):
     activatedItem = Signal(object)
-    itemClicked = Signal(object)    # 수정키 없이 왼쪽 버튼으로 한 번 눌렀다 뗀 항목(= 열기). Cmd/Ctrl/Shift 클릭은 선택용이라 보내지 않는다.
     upRequested = Signal()
     backRequested = Signal()
     forwardRequested = Signal()
@@ -734,12 +733,10 @@ class GridView(QListView):
         self.setMouseTracking(True)
         self.setFrameShape(QListView.NoFrame)
         self.setContextMenuPolicy(Qt.CustomContextMenu)
-        self._press_ix = QModelIndex()
-        self._press_mods = Qt.NoModifier
         self._anchor = -1           # Shift+클릭 범위의 기준(마지막으로 일반·Cmd/Ctrl 클릭한 행)
         self.circles = False        # 체크 동그라미(브라우저만 켠다)
         self.circle_tip = ""
-        self.select_mode = False    # 사용자가 직접 고르는 중(동그라미·Cmd/Ctrl/Shift 클릭·사각형 끌기): 일반 클릭은 열지 않고 선택 토글
+        self.select_mode = False    # 사용자가 직접 고르는 중(동그라미·Cmd/Ctrl/Shift 클릭·사각형 끌기): 일반 클릭도 선택 토글
         self._circle_hot = -1       # 마우스가 올라가 있는 체크 동그라미의 행
         self._hover_row = -1        # 마우스가 올라가 있는 칸의 행(Qt 의 호버 상태가 안 오는 환경에서도 동그라미를 보이려고 직접 추적)
         self._press_multi = False   # 이번 누름이 선택용(수식 키·빈 곳에서 시작한 사각형 끌기)이었나
@@ -772,7 +769,6 @@ class GridView(QListView):
         pos = e.position().toPoint()
         ix = self.indexAt(pos)
         if e.button() == Qt.LeftButton:
-            self._press_ix, self._press_mods = ix, mods
             self._press_multi = bool(mods & (Qt.ControlModifier | Qt.ShiftModifier | Qt.MetaModifier)) or not ix.isValid()
             if not ix.isValid():
                 if not mods:
@@ -783,7 +779,6 @@ class GridView(QListView):
                 super().mousePressEvent(e)
                 return
             if self._on_circle(ix, pos):        # 체크 동그라미: 열지 않고 선택/해제(수식 키 없이도 여러 개)
-                self._press_ix = QModelIndex()
                 self._press_multi = False
                 self.toggle_row(ix)
                 e.accept()
@@ -800,8 +795,7 @@ class GridView(QListView):
                 e.accept()
                 return
             if self.select_mode and not mods and self.circles:
-                self._press_ix = QModelIndex()          # 선택 모드: 일반 클릭도 열지 않고 토글
-                self._press_multi = False
+                self._press_multi = False             # 선택 모드: 일반 클릭은 토글
                 self._sel_press = True
                 if self.model().items[ix.row()].kind == "folder":
                     self._sel_press = False
@@ -848,10 +842,6 @@ class GridView(QListView):
                 self.select_mode = self.selectionModel().hasSelection()
                 self.viewport().update()
             self._press_multi = False
-        if e.button() == Qt.LeftButton and not self._press_mods and self._press_ix.isValid() \
-                and self.indexAt(e.position().toPoint()) == self._press_ix:
-            ix, self._press_ix = self._press_ix, QModelIndex()
-            self.itemClicked.emit(ix)
 
     def keyPressEvent(self, e):
         k, m = e.key(), e.modifiers()
@@ -1064,7 +1054,7 @@ class Browser(QWidget):
 
     def __init__(self, parent=None, compact: bool = False, external_sidebar: bool = False):
         """compact=True 는 뷰어 왼쪽 파일 패널용 축소판: 같은 모델·나열·썸네일·시퀀스 묶기를 쓰고,
-        머리(이동·즐겨찾기·경로·검색·정렬·보기 방식)와 한 번 클릭 열기만 다르다."""
+        머리(이동·즐겨찾기·경로·검색·정렬·보기 방식)와 한 번 클릭 열기만 다르다(전체 화면은 더블클릭·Enter)."""
         super().__init__(parent)
         self.setObjectName("panelbrowser" if compact else "browser")
         self.compact = compact
@@ -1239,8 +1229,6 @@ class Browser(QWidget):
         self.view.resized.connect(self._apply_cell)
         self.view.activatedItem.connect(self._activate)
         self.view.enterPressed.connect(self._enter)
-        if not compact:
-            self.view.itemClicked.connect(self._open_clicked)   # 한 번 클릭 = 열기(폴더는 더블클릭·Enter)
         self.view.upRequested.connect(self.go_up)
         self.view.backRequested.connect(self.go_back)
         self.view.forwardRequested.connect(self.go_forward)
@@ -1978,10 +1966,6 @@ class Browser(QWidget):
         if not self.view.selectionModel().hasSelection():
             self.view.select_mode = False
         self._update_state()
-
-    def _open_clicked(self, ix):
-        if ix.isValid() and ix.row() < len(self.model.items) and self.model.items[ix.row()].kind != "folder":
-            self._activate(ix)
 
     def selected_items(self) -> list[Item]:
         rows = sorted(i.row() for i in self.view.selectionModel().selectedIndexes())
