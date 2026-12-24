@@ -13,6 +13,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from ..media import disp
+from ..renaming import has_bad_chars
 from . import places
 from .i18n import tr
 
@@ -47,7 +48,7 @@ def warn(parent, text: str):
 # ---------- 이름 ----------
 def name_error(folder: Path, old: Path, new: str) -> str | None:
     """새 이름을 쓸 수 없으면 사유 문구, 괜찮으면 None"""
-    if not new.strip() or new in (".", "..") or any(c in new for c in "/\\\0") or (os.name == "nt" and any(c in new for c in ':*?"<>|')):
+    if not new.strip() or new in (".", "..") or has_bad_chars(new, os.name == "nt"):
         return tr("fo.err.invalid")
     dst = folder / new
     if new != old.name and (dst.exists() or dst.is_symlink()):

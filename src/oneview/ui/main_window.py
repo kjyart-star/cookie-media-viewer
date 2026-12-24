@@ -24,7 +24,7 @@ from . import actions as AC
 from .actions import KM, Action, Sep, Sub
 from .controls import SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
-from . import i18n, macfs, timefmt
+from . import batchrename, i18n, macfs, timefmt
 from .i18n import tr
 from .board import Board
 from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal
@@ -206,6 +206,14 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda _c=False, fn=fn: fn())
             h.addWidget(b)
             self.mode_btns[key] = b
+        # 도구 단추(모드가 아니라 눌린 상태가 없다)
+        self.btn_rename = QToolButton()
+        self.btn_rename.setObjectName("modebtn")
+        self.btn_rename.setFocusPolicy(Qt.NoFocus)
+        self.btn_rename.setFixedHeight(26)
+        self.btn_rename.clicked.connect(lambda _c=False: self.batch_rename())
+        h.addSpacing(18)
+        h.addWidget(self.btn_rename)
         h.addStretch(1)
         self._retranslate_modebar()
 
@@ -226,6 +234,8 @@ class MainWindow(QMainWindow):
         self.mode_btns["viewer"].setToolTip(AC._html(tr("mode.viewer"), tr("mode.viewer.d"), ""))
         self.mode_btns["board"].setToolTip(AC.tip("mode_board"))
         self.mode_btns["seq"].setToolTip(AC.tip("mode_seq"))
+        self.btn_rename.setText(tr("mode.rename"))
+        self.btn_rename.setToolTip(AC.tip("batch_rename"))
 
     def _act(self, menu: QMenu, text: str, fn, keys: str = "", checkable=False, checked=False, group=None, tip=""):
         """동적 메뉴 항목(최근 파일·트랙 등). 표에 있는 동작은 _build_menus 가 만든다."""
@@ -331,6 +341,7 @@ class MainWindow(QMainWindow):
         self.aspect_acts = {k: q[v] for k, v in ASPECT_IDS.items()}
         self.crop_acts = {k: q[v] for k, v in CROP_IDS.items()}
         self.bg_acts = {k: q[f"board_bg_{k}"] for k in ("dark", "black", "gray")}
+        batchrename.sync_undo(self)
 
     def _sync_menu_state(self):
         c = self.canvas
@@ -467,6 +478,7 @@ class MainWindow(QMainWindow):
         b.folderPicked.connect(self.show_browser)       # 사이드바 폴더 → 썸네일 화면(뷰어 중이면 돌아간다)
         b.compareRequested.connect(self.send_compare)
         b.notice.connect(self.say)
+        b.batchRenameRequested.connect(self.batch_rename)
         b.pathsGone.connect(self._paths_gone)
         self.panel.br.pathsGone.connect(self._paths_gone)
         self.panel.br.notice.connect(self.say)
@@ -654,6 +666,13 @@ class MainWindow(QMainWindow):
             self.sync.start()          # 「열고 재생」: 열기 자동 재생이 꺼져 있어도 이 메뉴는 재생한다
         self._add_recent(e.path)
         return True
+
+    # ---- 일괄 이름 바꾸기 ----
+    def batch_rename(self):
+        batchrename.open_dialog(self)
+
+    def undo_batch_rename(self):
+        batchrename.undo(self)
 
     # ---- 썸네일 화면의 파일 작업(이름 바꾸기·휴지통) ----
     def browser_rename(self):

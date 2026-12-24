@@ -1046,6 +1046,7 @@ class _Tab:
 
 # ================= 브라우저 =================
 class Browser(QWidget):
+    batchRenameRequested = Signal()
     openRequested = Signal(object)       # Entry
     compareRequested = Signal(list)      # [Entry]
     viewerRequested = Signal()
@@ -2134,6 +2135,8 @@ class Browser(QWidget):
         a = m.addAction(tr("br.menu.rename"), self.rename_selected)
         a.setEnabled(len(sel) == 1 and sel[0].kind != "seq")     # 시퀀스 묶음은 파일 여러 개라 이름 바꾸기 없음(낱장으로 펼치면 가능)
         a.setToolTip(T("browser_rename"))
+        if not self.compact and (len(sel) > 1 or its_seq):
+            m.addAction(tr("br.menu.batch_rename"), self.batchRenameRequested.emit).setToolTip(T("batch_rename"))
         a = m.addAction(tr("br.menu.trash"), self.trash_selected)
         a.setToolTip(T("browser_trash"))
         self._menu_obj = m
