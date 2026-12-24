@@ -458,6 +458,21 @@ _grab_mpv = None
 _grab_ev = threading.Event()
 
 
+_grab_durs: dict[str, float] = {}   # grab_frame 이 영상을 열면서 알게 된 길이(경로 -> 초)
+
+
+def cached_duration(path: Path) -> float:
+    """이미 아는 영상 길이(썸네일 디스크 캐시 → 보드 읽기에서 알게 된 값). 모르면 0 — 디코드하지 않는다."""
+    d = _grab_durs.get(str(path), 0.0)
+    if d:
+        return d
+    try:
+        dur = _paths(req_for(path, "video"))[2]
+        return float(dur.read_text()) if dur.is_file() else 0.0
+    except (OSError, ValueError):
+        return 0.0
+
+
 def grab_frame(path: Path, kind: str = "image", max_side: int = 4096) -> QImage | None:
     """mpv 헤드리스 인스턴스(보드 전용 1개, 호출은 직렬화)로 원본 해상도 한 장을 뽑는다.
     영상은 10% 지점, 그 밖(EXR·시퀀스 프레임 등)은 첫 장. 긴 변이 max_side 를 넘으면 줄인다. 실패하면 None."""
@@ -491,6 +506,11 @@ def grab_frame(path: Path, kind: str = "image", max_side: int = 4096) -> QImage 
                     ev.clear()
             if not ok:
                 return None
+            if kind == "video":
+                try:
+                    _grab_durs[str(path)] = float(m.duration or 0.0)
+                except Exception:  # noqa: BLE001
+                    pass
             r = m.command("screenshot-raw", "video")
             w, h, stride = int(r["w"]), int(r["h"]), int(r["stride"])
             img = QImage(bytes(r["data"]), w, h, stride, QImage.Format_RGB32).copy()

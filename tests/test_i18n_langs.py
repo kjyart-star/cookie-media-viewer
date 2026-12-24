@@ -65,3 +65,33 @@ def _dup_keys(path):
 @pytest.mark.parametrize("mod", [i18n, __import__("oneview.ui.i18n_ja", fromlist=["x"]), __import__("oneview.ui.i18n_zh", fromlist=["x"])])
 def test_no_duplicate_keys_in_literals(mod):
     assert not _dup_keys(mod.__file__), _dup_keys(mod.__file__)
+
+
+def test_lang_for_ui_languages():
+    f = i18n.lang_for_ui_languages
+    assert f(["ko-KR", "en-US"]) == "ko"
+    assert f(["en-KR", "ko-KR"]) == "en"
+    assert f(["ja-JP"]) == "ja"
+    assert f(["zh-Hans-CN"]) == "zh" and f(["zh_TW"]) == "zh"
+    assert f(["fr-FR", "ko"]) == "ko"
+    assert f([]) == "en" and f(["de"]) == "en"
+
+
+def test_system_lang_uses_preferred_order(monkeypatch):
+    monkeypatch.setattr(i18n, "ui_languages", lambda: ["ja-JP", "ko-KR"])
+    assert i18n.system_lang() == "ja"
+
+
+def test_lang_option(tmp_path):
+    """LANG 이 없는 환경(Finder 로 연 앱과 같음)에서도 맥은 시스템 선호 언어를 읽는다."""
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k != "LANG" and not k.startswith("LC_")}
+    env.update(ONEVIEW_SETTINGS_DIR=str(tmp_path), QT_QPA_PLATFORM="offscreen")
+    r = subprocess.run([sys.executable, "-m", "oneview", "--lang"], env=env, capture_output=True, text=True, timeout=60)
+    assert r.stdout.startswith("setting=auto lang="), r.stdout + r.stderr
+    if sys.platform == "darwin":
+        ui = i18n._mac_preferred_languages()
+        assert ui and f"lang={i18n.lang_for_ui_languages(ui)} " in r.stdout, r.stdout

@@ -218,6 +218,7 @@ class BoardLoader(QObject):
     """백그라운드 이미지 읽기. request(src, level) → done(key, level, QImage|None, (원본 w, h)|None) 신호."""
 
     done = Signal(str, int, object, object)
+    duration = Signal(str, float)      # 영상 읽기에서 알게 된 길이(경로, 초)
 
     def __init__(self):
         super().__init__()
@@ -291,6 +292,10 @@ class BoardLoader(QObject):
             if img is None:
                 self.stats["mpv"] += 1
                 img = thumbs.grab_frame(q, "video" if src.kind == "video" else "image", CAP)
+                if src.kind == "video":
+                    d = thumbs.cached_duration(p)
+                    if d:
+                        self.duration.emit(str(p), d)
             if img is None and q is p:
                 img = thumbs.decode_still(p, CAP)
             if img is None:
@@ -339,6 +344,13 @@ def probe_size(path: Path) -> tuple[int, int] | None:
     return None
 
 
+def fmt_dur(sec: float) -> str:
+    """길이 표시: 0:12 / 1:05:09"""
+    s = int(round(sec))
+    h, m = divmod(s // 60, 60)
+    return f"{h}:{m:02d}:{s % 60:02d}" if h else f"{m}:{s % 60:02d}"
+
+
 # ================= 항목 =================
 class BoardItem(QGraphicsItem):
     """보드의 그림 하나. 중심이 (0,0) 인 국소 좌표, pos = 중심, sc = 원본 대비 배율, 회전은 중심 기준."""
@@ -355,6 +367,7 @@ class BoardItem(QGraphicsItem):
         self.fy = False
         self.missing = False
         self.kind = "image"                  # image | video | seq (seq 는 대표 프레임 한 장)
+        self.dur = 0.0                       # 영상 길이(초). 0 = 아직 모름 → 배지만. 파일에 "dur" 로 덤(없어도 열린다)
         self.saved_path: str | None = None   # 없어진 파일의 원래 경로(저장 때 그대로 보존)
         self.asset: str | None = None        # 보드 옆 assets 폴더 안의 파일 이름(메모리 이미지·불러온 에셋)
         self.text = ""                       # 메모 항목(kind == "memo")의 글
@@ -442,6 +455,40 @@ class BoardItem(QGraphicsItem):
         if self.fx or self.fy:
             p.scale(-1.0 if self.fx else 1.0, -1.0 if self.fy else 1.0)
         p.drawPixmap(r, pm, QRectF(pm.rect()))
+        p.restore()
+        if self.kind == "video":
+            self._paint_badge(p, r, lod)
+
+    def _paint_badge(self, p: QPainter, r: QRectF, lod: float):
+        """영상 표식: 왼쪽 아래(핸들과 겹치지 않게 안쪽)에 ▶ 와 길이. 화면 크기는 확대·축소와 무관하게 일정,
+        항목이 작으면 배지만, 더 작으면 생략."""
+        lod = max(lod, 1e-6)
+        side = min(r.width(), r.height()) * lod        # 화면에서 보이는 짧은 변(px)
+        if side < 34:
+            return
+        show_time = self.dur > 0 and side >= 90 and r.width() * lod >= 110
+        h = 20.0
+        txt = fmt_dur(self.dur) if show_time else ""
+        p.save()
+        p.translate(r.left() + 14 / lod, r.bottom() - 14 / lod)
+        p.scale(1 / lod, 1 / lod)
+        f = QFont(p.font())
+        f.setPixelSize(12)
+        f.setBold(True)
+        p.setFont(f)
+        tw = p.fontMetrics().horizontalAdvance(txt) if txt else 0
+        w = 26.0 + (tw + 6 if txt else 0)
+        box = QRectF(0, -h, w, h)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 175))
+        p.drawRoundedRect(box, 5, 5)
+        p.setBrush(QColor(255, 255, 255, 235))
+        cx, cy = 12.0, -h / 2
+        p.drawPolygon(QPolygonF([QPointF(cx - 3.5, cy - 5), QPointF(cx - 3.5, cy + 5), QPointF(cx + 5, cy)]))
+        if txt:
+            p.setPen(QColor(255, 255, 255, 240))
+            p.drawText(QRectF(22, -h, tw + 6, h), Qt.AlignVCenter | Qt.AlignLeft, txt)
         p.restore()
 
     def _paint_memo(self, p: QPainter, r: QRectF):
@@ -860,6 +907,7 @@ class Board(QWidget):
         self._gray_cache: OrderedDict = OrderedDict()
         self.ask_save = self._ask_save
         self.loader.done.connect(self._on_loaded)
+        self.loader.duration.connect(self._on_duration)
         self.scene.selectionChanged.connect(self._sel_changed)
         self.undo.cleanChanged.connect(lambda _c: self.changed.emit())
         self.undo.indexChanged.connect(lambda _i: self._after_change())
@@ -983,6 +1031,13 @@ class Board(QWidget):
     def _failed(self, key) -> bool:
         return key in Board._bad
 
+    def _on_duration(self, path: str, dur: float):
+        """백그라운드 읽기에서 영상 길이를 알게 됨 → 같은 영상 항목에 채워 다시 그린다"""
+        for it in self.items():
+            if it.kind == "video" and it.src.path is not None and str(it.src.path) == path and it.dur != dur:
+                it.dur = dur
+                it.update()
+
     def _on_loaded(self, key, level, img, nat):
         its = [i for i in self.scene.items() if isinstance(i, BoardItem) and i.src.key == key]
         if img is None or (isinstance(img, QImage) and img.isNull()):
@@ -1103,6 +1158,8 @@ class Board(QWidget):
         nat = probe_size(path) if kind != "video" else None
         it = BoardItem(self, src, nat or (1600, 900), disp(path.name), known=nat is not None)
         it.kind = kind
+        if kind == "video":
+            it.dur = thumbs.cached_duration(path)   # 아는 값만(없으면 배지만, 읽기가 끝나면 채워진다)
         return it
 
     def add_image(self, img: QImage, name: str | None = None, at: QPointF | None = None) -> BoardItem | None:
@@ -1672,6 +1729,8 @@ class Board(QWidget):
                 d = {"kind": getattr(it, "kind", "image"), "x": it.pos().x(), "y": it.pos().y(), "scale": it.sc,
                      "rot": it.rotation(), "fx": it.fx, "fy": it.fy, "z": it.zValue(), "nat": list(it.nat),
                      "name": it.name}
+                if it.kind == "video" and it.dur > 0:
+                    d["dur"] = round(it.dur, 3)
                 if it.kind == "memo":
                     d["text"] = it.text
                 elif it.src.mem is not None or it.asset:
@@ -1789,6 +1848,11 @@ class Board(QWidget):
         src = file_src(found, "video" if kind == "video" else "image") if found else Src(f"missing:{uuid.uuid4().hex}", None, "image")
         it = BoardItem(self, src, nat, name, known=True)
         it.kind = kind
+        if kind == "video":
+            try:
+                it.dur = float(d.get("dur") or 0.0) or (thumbs.cached_duration(found) if found else 0.0)
+            except (TypeError, ValueError):
+                it.dur = 0.0
         it.sc = float(d.get("scale", 1.0))
         it.fx, it.fy = bool(d.get("fx")), bool(d.get("fy"))
         it.setRotation(float(d.get("rot", 0.0)))

@@ -106,11 +106,11 @@ def run(ctx: dict):
     pump(150)
     check("보드: 전환 줄 [보드] 버튼 → 보드 화면(사이드바 숨김)", win.mode == "board" and win.stack.currentWidget() is b
           and win.mode_btns["board"].isChecked() and not win.controls.isVisible() and not win.panel.isVisible()
-          and not win.browser.sidebar.isVisible() and set(win.mode_btns) == {"board"})
-    QTest.mouseClick(win.mode_btns["board"], Qt.LeftButton)
+          and not win.browser.sidebar.isVisible() and set(win.mode_btns) == {"viewer", "board"} and not win.mode_btns["viewer"].isChecked())
+    QTest.mouseClick(win.mode_btns["viewer"], Qt.LeftButton)
     pump(200)
-    check("보드: [보드] 버튼을 다시 누르면 Finder(썸네일)로 돌아옴(사이드바 보임)", win.mode == "browser" and not win.mode_btns["board"].isChecked()
-          and win.browser.sidebar.isVisible())
+    check("보드: [뷰어] 버튼 → Finder(썸네일)로 돌아옴(사이드바 보임, 선택 표시 동기)", win.mode == "browser" and not win.mode_btns["board"].isChecked()
+          and win.mode_btns["viewer"].isChecked() and win.browser.sidebar.isVisible())
     win.show_viewer()
     pump(150)
     check("보드: 뷰어 화면에서도 모드 줄 단추는 [보드] 하나", win.mode == "viewer" and win.controls.isVisible())
@@ -1014,6 +1014,69 @@ def run(ctx: dict):
           and any(x.get("kind") == "memo" and "text" in x for x in jd["items"]) and loaded() and b.loading() == 0)
     # -- 시퀀스 폴더 · 썸네일에서 보내기는 위 구역에서 확인, 여기서는 복제·삭제·Esc 키 경로
     b.new_board()
+
+    # ================= 영상 표식(▶ 배지·길이) =================
+    b.new_board()
+    win.show_board()
+    drop([MEDIA / "a_1280x720.mp4", files[0]], pos=(300, 300))
+    loaded(60)
+    b.arrange_grid()
+    vi = [i for i in b.items() if i.kind == "video"]
+    ii = [i for i in b.items() if i.kind == "image"]
+    check("영상 표식: 영상 1·이미지 1 항목", len(vi) == 1 and len(ii) == 1)
+    wait(lambda: vi[0].dur > 0, 15)
+    check("영상 표식: 길이를 백그라운드로 알게 됨(0 이상)", vi[0].dur > 0, f"{vi[0].dur}")
+    check("영상 표식: 길이 문구 m:ss / h:mm:ss", BD.fmt_dur(12) == "0:12" and BD.fmt_dur(65.4) == "1:05" and BD.fmt_dur(3729) == "1:02:09")
+    b.fit_all()
+    pump(300)
+    def corner_img(it):
+        img = b.view.viewport().grab().toImage()
+        r = b.view.viewportTransform().map(it.mapToScene(it.frame_rect())).boundingRect().toRect()
+        k = img.devicePixelRatio()
+        return img.copy(int(r.left() * k), int((r.bottom() - 40) * k), int(min(110, r.width()) * k), int(40 * k))
+
+    def diff_px(a, c):
+        n = 0
+        for y in range(a.height()):
+            for x in range(a.width()):
+                if a.pixel(x, y) != c.pixel(x, y):
+                    n += 1
+        return n
+    with_badge = corner_img(vi[0])
+    vi[0].kind = "image"; b.view.viewport().update(); pump(150)
+    without = corner_img(vi[0])
+    vi[0].kind = "video"; b.view.viewport().update(); pump(150)
+    check("영상 표식: 영상 항목 왼쪽 아래에 배지가 그려짐(배지 유무 화소 차이)", diff_px(with_badge, without) > 80, str(diff_px(with_badge, without)))
+    ci0 = [i for i in b.items() if i.kind == "image"][0]
+    a1 = corner_img(ci0)
+    ci0.update(); b.view.viewport().update(); pump(100)
+    check("영상 표식: 이미지 항목은 그대로(배지 없음)", diff_px(a1, corner_img(ci0)) == 0)
+    # 저장 형식: "dur" 는 영상에만 덤으로, 없는 옛 파일도 열림
+    bf = tmp / "영상 배지.cmvboard"
+    b.save_to(bf)
+    jd2 = json.loads(bf.read_text(encoding="utf-8"))
+    rows = jd2["items"]
+    check("영상 표식: 저장에 영상만 dur", any(x.get("kind") == "video" and x.get("dur", 0) > 0 for x in rows)
+          and not any(x.get("kind") == "image" and "dur" in x for x in rows))
+    for x in rows:
+        x.pop("dur", None)
+    bf.write_text(json.dumps(jd2, ensure_ascii=False), encoding="utf-8")
+    b.new_board()
+    check("영상 표식: dur 없는 옛 보드 파일도 열림(길이는 알아서 채움)", b.load_from(bf) and loaded(60) and len(b.items()) == 2)
+    # 크기 정책: 작은 항목은 배지만, 더 작으면 생략 — 같은 항목을 크게/작게 두고 배지 폭(화면 px)을 잰다
+    vv = [i for i in b.items() if i.kind == "video"][0]
+    b.fit_all()
+    pump(200)
+    b.view.viewport().grab().save(str(OUT / "board_badge_fit.png"))
+    wait(lambda: vv.dur > 0, 15)
+    b.new_board()
+    drop([MEDIA / "a_1280x720.mp4", files[0]], pos=(300, 300))
+    loaded(60)
+    wait(lambda: any(i.kind == "video" and i.dur > 0 for i in b.items()), 15)
+    b.arrange_grid()
+    b.fit_all()
+    pump(400)
+    win.grab().save(str(OUT / "board.png"))
 
     # ================= 정리 =================
     b.new_board()
