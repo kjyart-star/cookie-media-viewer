@@ -87,10 +87,10 @@ def install(app) -> str:
                 if m == "1":
                     obj.setAttribute(Qt.WA_DontShowOnScreen, True)
                 else:
-                    obj.winId()  # 네이티브 창을 만들어 screen 을 정한다
-                    wh = obj.windowHandle()
-                    if wh is not None:
-                        wh.setScreen(target)
+                    # winId() 로 네이티브 창을 미리 만들면 안 된다: 레이아웃에 넣기 전 sizeHint 등으로 Polish 된 부모 없는 위젯
+                    # (버튼·라벨 등)이 네이티브 창이 되고, 나중에 메인 창에 들어가면 형제·조상까지 네이티브로 번져(60여 개)
+                    # 그릴 때마다 네이티브 자식마다 따로 합성한다 -> 실제 실행과 다른 숫자가 나온다. 화면만 정해 둔다(창은 안 만듦).
+                    obj.setScreen(target)
             elif t == QEvent.Show and m == "screen" and not obj.testAttribute(Qt.WA_DontShowOnScreen):
                 g = target.geometry()
                 fg = obj.frameGeometry()

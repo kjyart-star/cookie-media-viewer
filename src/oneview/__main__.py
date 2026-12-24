@@ -26,6 +26,11 @@ def make_app(argv=None) -> CookieApp:
     fmt = QSurfaceFormat()
     fmt.setVersion(4, 1)
     fmt.setProfile(QSurfaceFormat.CoreProfile)
+    if sys.platform == "darwin":
+        # 맥: 캔버스(QOpenGLWidget) 때문에 창 전체를 GL 로 합성하는데, 스왑 간격 1 이면 [NSOpenGLContext flushBuffer] 가
+        # 화면 주기를 기다리며(NSWaitUntilHostTime) GUI 스레드를 막는다 — 재생 중 창 크기 조절 때 합성이 겹쳐 프레임이 밀린다.
+        # 레이어 기반 GL 은 Core Animation 이 화면에 올리므로 0 이어도 찢어지지 않는다(scripts/resizeperf.py 로 잼).
+        fmt.setSwapInterval(0)
     QSurfaceFormat.setDefaultFormat(fmt)
     app = CookieApp(argv if argv is not None else sys.argv)
     from . import testmode
