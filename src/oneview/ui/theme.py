@@ -114,6 +114,18 @@ QLabel#slotdrop[hot="true"] {{ border: 1px solid {ACCENT}; color: {ACCENT}; }}
 QSlider::groove:horizontal {{ background: {LINE}; height: 3px; border-radius: 1px; }}
 QSlider::handle:horizontal {{ background: {FG}; width: 12px; height: 12px; margin: -5px 0; border-radius: 6px; }}
 QSlider::sub-page:horizontal {{ background: {FG_DIM}; border-radius: 1px; }}
+#brstatus {{ border-top: 1px solid {LINE}; }}
+#brtabs {{ background: transparent; }}
+QTabBar#brtabbar {{ background: transparent; }}
+QTabBar#brtabbar::tab {{ background: {BG2}; color: {FG_DIM}; padding: 0 8px; height: 24px; min-width: 90px; max-width: 220px;
+  border-radius: 5px; margin: 0 3px 0 0; }}
+QTabBar#brtabbar::tab:hover {{ background: {BG3}; }}
+QTabBar#brtabbar::tab:selected {{ background: rgba(232,163,61,56); color: {ACCENT}; }}
+QToolButton#tabclose {{ color: {FG_DIM}; font-size: 13px; border-radius: 8px; }}
+QToolButton#tabclose:hover {{ background: {BG3}; color: {FG}; }}
+#brhdr QHeaderView::section {{ background: {BG0}; color: {FG_DIM}; border: none; border-bottom: 1px solid {LINE};
+  border-right: 1px solid {LINE}; padding: 0 8px; font-size: 11px; }}
+QLineEdit#pathedit[bad="true"] {{ border-color: #e0675a; }}
 QFrame#popup {{ background: {BG1}; border: 1px solid {LINE}; }}
 """
 

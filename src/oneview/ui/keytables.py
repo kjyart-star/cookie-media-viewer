@@ -119,6 +119,13 @@ WIN = {
     "board_compare": "C",
     "browser_rename": "F2",
     "browser_trash": "Delete",
+    "browser_refresh": "F5",
+    "browser_hidden": "Ctrl+H",
+    "browser_path_edit": "Ctrl+L",
+    "browser_new_tab": "Ctrl+Shift+T",
+    "browser_close_tab": "Ctrl+W",
+    "browser_next_tab": "Ctrl+Alt+Right",
+    "browser_prev_tab": "Ctrl+Alt+Left",
 }
 WIN_FRAME = {
     "play_rev": "J",
@@ -244,6 +251,12 @@ MAC = {
     "board_open_viewer": "Ctrl+Return Ctrl+Enter",
     "board_compare": "C",
     "browser_trash": "Ctrl+Backspace",   # ⌘⌫ (이름 바꾸기는 Return 이 뷰어 전체화면 키와 겹쳐 키 없음: 우클릭 메뉴로)
+    "browser_hidden": "Ctrl+Shift+.",
+    "browser_path_edit": "Ctrl+L",
+    "browser_new_tab": "Ctrl+T",
+    "browser_close_tab": "Ctrl+W",
+    "browser_next_tab": "Ctrl+Alt+]",
+    "browser_prev_tab": "Ctrl+Alt+[",
 }
 MAC_FRAME = {
     "play_rev": "J",

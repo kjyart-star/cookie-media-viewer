@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -23,11 +24,11 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QImageReader, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap,
-    QShortcut,
+    QShortcut, QStandardItem, QStandardItemModel,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListView, QMenu, QSlider,
-    QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolButton, QToolTip, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QSlider,
+    QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QTabBar, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from ..media import Sequence, classify, disp, natural_key
@@ -35,7 +36,7 @@ from . import actions as AC
 from . import fileops, places, theme, thumbs
 from .icons import icon
 from .entries import Entry, FolderPrefs, folder_prefs, seq_id, seq_label, split_sequences
-from .i18n import tr
+from .i18n import language, tr
 from .sidebar import Sidebar
 
 ITEMS_MIME = "application/x-oneview-items"
@@ -49,6 +50,10 @@ MAX_COMPARE = 4                          # 비교 슬롯 수
 LIST_ROW, LIST_COL = 26, 190             # 패널 목록 보기: 줄 높이, 한 열의 최소 폭(넓히면 여러 열)
 VIEW_MODES = ("list", "small", "large")
 VIEW_THUMB = {"small": 64, "large": 128}  # 패널 격자 보기의 썸네일 크기
+TABLE_ROW, TCHK = 28, 30                  # 목록(표) 보기: 줄 높이, 왼쪽 체크 동그라미 자리
+COLS = ("name", "mtime", "kind", "size")  # 표의 열 = 정렬 기준과 같은 이름
+COL_DEFAULT = [300, 150, 120, 80]
+COL_MIN = [120, 90, 60, 64]               # 마지막(크기) 열은 남는 폭을 채운다
 
 
 # ================= 항목 =================
@@ -116,18 +121,68 @@ def _image_size(path) -> tuple | None:
         return None
 
 
+def fmt_date(ts: float) -> str:
+    """수정한 날짜 열의 글: 한국어는 파인더식(2026. 11. 11. 오후 2:53), 그 밖은 2026-11-11 14:53"""
+    if not ts:
+        return ""
+    d = datetime.fromtimestamp(ts)
+    if language() == "ko":
+        return f"{d.year}. {d.month}. {d.day}. {tr('br.am' if d.hour < 12 else 'br.pm')} {d.hour % 12 or 12}:{d.minute:02d}"
+    return d.strftime("%Y-%m-%d %H:%M")
+
+
+def fmt_free(n: int) -> str:
+    """여유 공간(OS 표기와 같은 10진 단위): 27.19 GB"""
+    if n >= 10 ** 9:
+        return f"{n / 10 ** 9:.2f} GB" if n < 10 ** 12 else f"{n / 10 ** 12:.2f} TB"
+    return f"{n / 10 ** 6:.1f} MB" if n >= 10 ** 6 else f"{n / 10 ** 3:.0f} KB"
+
+
+def kind_text(it) -> str:
+    if it.kind in ("folder", "seq", "audio") or not it.path.suffix:
+        return tr(f"badge.{it.kind}")
+    return f"{it.path.suffix[1:].upper()} {tr(f'badge.{it.kind}')}"
+
+
+def size_text(it) -> str:
+    return "--" if it.kind == "folder" else _human(it.size)
+
+
+def elide_name(fm, name: str, width: int) -> str:
+    """긴 이름을 가운데 줄이되 확장자는 끝에 남긴다(앞부분…끝부분.확장자)"""
+    if fm.horizontalAdvance(name) <= width:
+        return name
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem or len(ext) > 8:
+        return fm.elidedText(name, Qt.ElideMiddle, width)
+    tail = "." + ext
+    best, lo, hi = "", 2, len(stem) - 1          # 남길 글자 수를 이분 탐색(그릴 때마다 불리므로 빠르게)
+    while lo <= hi:
+        k = (lo + hi) // 2
+        t = min(k - 1, max(3, k * 2 // 5))
+        cand = stem[:k - t] + "…" + stem[len(stem) - t:] + tail
+        if fm.horizontalAdvance(cand) <= width:
+            best, lo = cand, k + 1
+        else:
+            hi = k - 1
+    if best:
+        return best
+    return fm.elidedText(name, Qt.ElideMiddle, width)
+
+
 # ================= 폴더 나열(스레드) =================
 class _ScanSignals(QObject):
     progress = Signal(int, int)    # 세대, 지금까지 찾은 수
     batch = Signal(int, list)
     done = Signal(int, bool)
+    space = Signal(int, object)    # 세대, 이 폴더가 있는 볼륨의 여유 바이트(모르면 -1)
 
 
 class _Scan(QRunnable):
-    def __init__(self, gen: int, folder: Path, holder, group: bool = True, expand=()):
+    def __init__(self, gen: int, folder: Path, holder, group: bool = True, expand=(), hidden: bool = False):
         super().__init__()
         self.gen, self.folder, self.holder = gen, folder, holder
-        self.group, self.expand = group, frozenset(expand)
+        self.group, self.expand, self.hidden = group, frozenset(expand), hidden
         self.sig = _ScanSignals()
         self.setAutoDelete(False)
 
@@ -149,7 +204,7 @@ class _Scan(QRunnable):
                 if not self.alive():
                     return
                 name = e.name
-                if name.startswith("."):
+                if name.startswith(".") and not self.hidden:
                     continue
                 try:
                     if e.is_dir():
@@ -184,6 +239,11 @@ class _Scan(QRunnable):
             if not self.alive():
                 return
             sig.batch.emit(gen, out[i:i + BATCH])
+        try:
+            free = shutil.disk_usage(self.folder).free
+        except OSError:
+            free = -1
+        sig.space.emit(gen, free)
         sig.done.emit(gen, True)
 
 
@@ -298,6 +358,15 @@ def badge_icon(kind: str):
     return QIcon(pm)
 
 
+_badges: dict = {}
+
+
+def badge_cached(kind: str):
+    if kind not in _badges:
+        _badges[kind] = badge_icon(kind)
+    return _badges[kind]
+
+
 _checker: QPixmap | None = None
 
 
@@ -352,9 +421,12 @@ class ThumbDelegate(QStyledItemDelegate):
         self.mode = "grid"   # grid(썸네일 격자) | list(이름만, 폭에 맞춰 여러 열)
         self.seq_line = False  # 이 폴더에 시퀀스가 있어 이름 아래 정보 줄(장수·해상도·빠짐)을 한 줄 더 둔다
         self.checks = False  # 왼쪽 위 체크 동그라미(브라우저만 켠다. 패널은 한 번 클릭 = 열기 그대로)
+        self.cols = list(COL_DEFAULT)   # mode == "table" 일 때 열 너비(이름·수정한 날짜·종류·크기)
 
     def check_rect(self, r: QRect) -> QRect:
         """칸 r 안에서 체크 동그라미를 누를 수 있는 범위(그림 상자의 왼쪽 위 모서리)"""
+        if self.mode == "table":
+            return QRect(r.x() + 1, r.y() + (r.height() - 28) // 2, 28, 28)
         tw = min(self.thumb, r.width() - 2 * PAD)
         return QRect(r.x() + (r.width() - tw) // 2 + 2, r.y() + PAD + 2, 28, 28)
 
@@ -374,6 +446,8 @@ class ThumbDelegate(QStyledItemDelegate):
             p.drawEllipse(cr)
 
     def cell(self) -> QSize:
+        if self.mode == "table":
+            return QSize(max(self.cellw, 300), TABLE_ROW)
         if self.mode == "list":
             return QSize(max(self.cellw, 120), LIST_ROW)
         w = max(self.thumb + 2 * PAD, self.cellw)
@@ -412,7 +486,78 @@ class ThumbDelegate(QStyledItemDelegate):
         p.drawText(nr, Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(it.name, Qt.ElideMiddle, nr.width()))
         p.restore()
 
+    def _paint_table(self, p: QPainter, option, index):
+        it: Item = index.data(Qt.UserRole)
+        r = option.rect
+        sel = bool(option.state & QStyle.State_Selected)
+        hot = bool(option.state & QStyle.State_MouseOver)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        if sel or hot:
+            c = QColor(theme.ACCENT if sel else theme.BG2)
+            if sel:
+                c.setAlpha(34)
+            p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawRoundedRect(QRectF(r).adjusted(2, 1, -2, -1), 5, 5)
+        elif index.row() & 1:
+            p.fillRect(r, QColor(255, 255, 255, 8))
+        w0, w1, w2, w3 = self.cols
+        ir = QRect(r.x() + TCHK, r.y() + (r.height() - 18) // 2, 18, 18)
+        pm = None
+        if it.kind in ("video", "image", "seq"):   # 이미 만들어 둔 썸네일이 있을 때만 쓴다(목록 보기는 새로 만들지 않는다)
+            pm = self.mgr.pixmap(it.req.key)
+            if pm is not None and pm.isNull():
+                pm = None
+        if it.kind == "folder":
+            draw_folder(p, QRectF(ir).adjusted(-10, -10, 10, 10))
+        elif pm is not None:
+            s = min(ir.width() / pm.width(), ir.height() / pm.height())
+            fr = QRectF(ir.center().x() - pm.width() * s / 2, ir.center().y() - pm.height() * s / 2, pm.width() * s, pm.height() * s)
+            p.drawPixmap(fr, pm, QRectF(pm.rect()))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(theme.LINE), 1))
+            p.drawRect(fr)
+        else:
+            badge_cached(it.kind).paint(p, ir.adjusted(1, 1, -1, -1))
+        f = QFont(p.font())
+        f.setPixelSize(12)
+        f.setBold(it.is_open)
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        nx = r.x() + TCHK + 18 + 8
+        nw = r.x() + w0 - 8 - nx
+        tail = ""
+        if it.kind == "seq" and it.seq:
+            tail = "  " + tr("br.seq.frames", n=it.seq.count)
+            nw -= min(fm.horizontalAdvance(tail), nw // 3)
+        p.setPen(QColor(theme.ACCENT if (sel or it.is_open) else theme.FG))
+        name = elide_name(fm, it.name, max(20, nw))
+        nr = QRect(nx, r.y(), max(20, nw), r.height())
+        p.drawText(nr, Qt.AlignLeft | Qt.AlignVCenter, name)
+        if tail:
+            p.setPen(QColor(theme.FG_DIM))
+            p.drawText(QRect(nx + fm.horizontalAdvance(name), r.y(), r.x() + w0 - 8 - nx - fm.horizontalAdvance(name), r.height()),
+                       Qt.AlignLeft | Qt.AlignVCenter, fm.elidedText(tail, Qt.ElideRight, max(0, r.x() + w0 - 8 - nx - fm.horizontalAdvance(name))))
+        f.setBold(False)
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        p.setPen(QColor(theme.FG_DIM))
+        x1 = r.x() + w0
+        x2 = x1 + w1
+        x3 = x2 + w2
+        for x, w, text, al in ((x1, w1, fmt_date(it.mtime), Qt.AlignLeft), (x2, w2, kind_text(it), Qt.AlignLeft),
+                               (x3, w3, size_text(it), Qt.AlignRight)):
+            rr = QRect(x + 8, r.y(), max(0, w - 16), r.height())
+            p.drawText(rr, al | Qt.AlignVCenter, fm.elidedText(text, Qt.ElideRight, rr.width()))
+        if self.checks and it.kind != "folder" and (sel or hot or self.view._hover_row == index.row() or self.view.select_mode):
+            self._paint_check(p, r, sel, self.view._circle_hot == index.row())
+        p.restore()
+
     def paint(self, p: QPainter, option, index):
+        if self.mode == "table":
+            return self._paint_table(p, option, index)
         if self.mode == "list":
             return self._paint_list(p, option, index)
         it: Item = index.data(Qt.UserRole)
@@ -530,7 +675,7 @@ class ThumbDelegate(QStyledItemDelegate):
             fm = QFontMetrics(f)
             nr = QRect(round(box.left()), round(box.bottom()) + 5, tw, 16)
             p.setPen(QColor(theme.ACCENT if (sel or it.is_open) else theme.FG))
-            p.drawText(nr, Qt.AlignHCenter | Qt.AlignVCenter, fm.elidedText(it.name, Qt.ElideMiddle, tw))
+            p.drawText(nr, Qt.AlignHCenter | Qt.AlignVCenter, elide_name(fm, it.name, tw))
             if it.kind == "seq" and it.seq:   # 장수 · 해상도(첫 프레임) · 빠진 장수(있을 때만)
                 f2 = QFont(p.font())
                 f2.setPixelSize(10)
@@ -867,6 +1012,38 @@ class Crumbs(QWidget):
         self.h.addStretch(1)
 
 
+class _PathEdit(QLineEdit):
+    """경로 칸: Enter = 이동 요청(returnPressed), Esc = 취소(escaped), 포커스를 잃으면 lost"""
+    escaped = Signal()
+    lost = Signal()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.escaped.emit()
+            e.accept()
+            return
+        super().keyPressEvent(e)
+
+    def focusOutEvent(self, e):
+        super().focusOutEvent(e)
+        self.lost.emit()
+
+
+@dataclass(eq=False)
+class _Tab:
+    """탭 하나의 상태: 폴더·뒤로/앞으로 기록·스크롤·선택. items 는 떠날 때 나열이 끝나 있던 목록(바로 되살리려고)."""
+    folder: Path | None = None
+    back: list = field(default_factory=list)
+    fwd: list = field(default_factory=list)
+    sel: list = field(default_factory=list)
+    cur: Path | None = None
+    scroll: int = 0
+    select_mode: bool = False
+    items: list | None = None
+    at: float = 0.0
+    free: int = -1
+
+
 # ================= 브라우저 =================
 class Browser(QWidget):
     openRequested = Signal(object)       # Entry
@@ -903,8 +1080,18 @@ class Browser(QWidget):
         self._scan: _Scan | None = None
         self._loading = False
         self._scanned_at = 0.0
-        self._back: list[Path] = []
-        self._fwd: list[Path] = []
+        self.tabs: list[_Tab] = [_Tab()]
+        self.tab_i = 0
+        self._back: list[Path] = self.tabs[0].back     # 지금 탭의 기록(탭을 바꾸면 그 탭 것으로 바뀐다)
+        self._fwd: list[Path] = self.tabs[0].fwd
+        self.tabbar = None
+        self.show_hidden = False
+        self.view_kind = "grid"          # 썸네일 화면의 보기: grid(아이콘) | table(목록)
+        self._free = -1                  # 이 폴더가 있는 볼륨의 여유 바이트
+        self._tab_restore = None
+        self._cols_ready = False
+        self._cols_vw = 0
+        self._hdr_guard = False
         self._select_src = None
         self._kept: list[Path] = []      # 방금 비교로 보낸 항목들: 뷰어에서 돌아오면 이 선택을 되살린다
         self.sort_key, self.sort_desc = "name", False
@@ -924,6 +1111,38 @@ class Browser(QWidget):
         self.b_compare = _tb()
         self.b_board = _tb()
         self.b_viewer = _tb()
+        self.b_refresh, self.b_computer = _tb(obj="navbtn"), _tb(obj="navbtn")
+        self.b_refresh.setIcon(icon("refresh"))
+        self.b_computer.setIcon(icon("computer"))
+        self.b_hidden, self.b_vlist, self.b_vgrid = _tb(obj="navbtn"), _tb(obj="navbtn"), _tb(obj="navbtn")
+        self.b_hidden.setIcon(icon("eye"))
+        self.b_vlist.setIcon(icon("vm_list"))
+        self.b_vgrid.setIcon(icon("vm_small"))
+        for b in (self.b_hidden, self.b_vlist, self.b_vgrid):
+            b.setCheckable(True)
+        for b in (self.b_refresh, self.b_computer, self.b_hidden, self.b_vlist, self.b_vgrid):
+            b.setFixedSize(28, 26)
+        self.path_edit = _PathEdit()
+        self.path_edit.setObjectName("pathedit")
+        self.path_edit.setFixedHeight(26)
+        self.path_icon = QLabel()
+        self.path_icon.setPixmap(icon("folder").pixmap(16, 16))
+        self.pathbar = QWidget()
+        pbl = QHBoxLayout(self.pathbar)
+        pbl.setContentsMargins(0, 0, 0, 0)
+        pbl.setSpacing(6)
+        pbl.addWidget(self.path_icon)
+        pbl.addWidget(self.path_edit, 1)
+        self.pathbar.setMinimumWidth(60)
+        self.b_refresh.clicked.connect(self.reload)
+        self.b_computer.clicked.connect(self.show_computer_menu)
+        self.b_hidden.clicked.connect(lambda _c=False: self.set_show_hidden(self.b_hidden.isChecked()))
+        self.b_vlist.clicked.connect(lambda _c=False: self.set_view_kind("table"))
+        self.b_vgrid.clicked.connect(lambda _c=False: self.set_view_kind("grid"))
+        self.path_edit.returnPressed.connect(lambda: self.go_path(self.path_edit.text()))
+        self.path_edit.escaped.connect(self._path_escape)
+        self.path_edit.lost.connect(self._show_path)
+        self.path_edit.textEdited.connect(lambda _t: self._path_bad(False))
         self.b_back.clicked.connect(self.go_back)
         self.b_fwd.clicked.connect(self.go_forward)
         self.b_up.clicked.connect(self.go_up)
@@ -939,9 +1158,16 @@ class Browser(QWidget):
             top.addSpacing(6)
         for w in (self.b_back, self.b_fwd, self.b_up):
             top.addWidget(w)
+        if not compact:
+            top.addWidget(self.b_refresh)
+            top.addWidget(self.b_computer)
         top.addSpacing(8)
-        top.addWidget(self.crumbs, 1)
+        top.addWidget(self.crumbs if compact else self.pathbar, 1)
         top.addSpacing(8)
+        if not compact:
+            for w in (self.b_hidden, self.b_vlist, self.b_vgrid):
+                top.addWidget(w)
+            top.addSpacing(8)
         top.addWidget(self.b_compare)
         top.addWidget(self.b_board)
         top.addWidget(self.b_viewer)
@@ -986,8 +1212,11 @@ class Browser(QWidget):
         bar.addWidget(self.chk_names)
         if not compact:
             bar.addWidget(self.chk_seq)
-        bar.addWidget(self.search)
-        bar.addWidget(self.lbl_count)
+        if compact:
+            bar.addWidget(self.search)
+            bar.addWidget(self.lbl_count)
+        else:
+            bar.addStretch(1)
         if not compact:
             self.barw = QWidget()    # 폭이 모자라면 위 줄에서 아래 줄로 옮겨 가는 도구 묶음(_relayout_bar)
             self.barw.setLayout(bar)
@@ -1060,9 +1289,13 @@ class Browser(QWidget):
             self._row_h = top.sizeHint().height()
             topw.setFixedHeight(self._row_h)
             self.crumbs.setMinimumWidth(60)
+            self._build_finder_parts()
             rv.addWidget(topw)
+            rv.addWidget(self.tabw)
+            rv.addWidget(self.hdr_wrap)
             rv.addWidget(self.view, 1)
             rv.addWidget(self.tray)
+            rv.addWidget(self.statusw)
             self.tray.setVisible(False)   # 썸네일을 끌고 있을 때만 보인다(비교 슬롯에 놓으려고 끌 때)
             self.view.dragState.connect(self.tray.setVisible)
             self.sidebar = Sidebar()
@@ -1087,6 +1320,11 @@ class Browser(QWidget):
         else:
             self._build_compact(v)
 
+        self._ct = QTimer(self)
+        self._ct.setSingleShot(True)
+        self._ct.setInterval(0)
+        self._ct.timeout.connect(self._apply_cell)
+        self.view.verticalScrollBar().rangeChanged.connect(lambda *_: self._ct.start() if self.delegate.mode == "table" else None)
         self._wt = QTimer(self)
         self._wt.setSingleShot(True)
         self._wt.setInterval(40)
@@ -1107,6 +1345,65 @@ class Browser(QWidget):
         if compact:
             self.set_view_mode(self.mode, save=False)
         self._apply_cell()
+
+    def _build_finder_parts(self):
+        """파인더식 부품: 폴더 탭 줄, 목록 보기의 열 머리, 아래 상태 줄(항목 수·여유 공간 + 이름 필터)"""
+        self.tabbar = QTabBar()
+        self.tabbar.setObjectName("brtabbar")
+        self.tabbar.setExpanding(False)
+        self.tabbar.setMovable(False)
+        self.tabbar.setDrawBase(False)
+        self.tabbar.setElideMode(Qt.ElideRight)
+        self.tabbar.setFocusPolicy(Qt.NoFocus)
+        self.tabbar.addTab("")
+        self.tabbar.currentChanged.connect(self._tab_clicked)
+        self.b_newtab = _tb("+", obj="navbtn")
+        self.b_newtab.setFixedSize(26, 24)
+        self.b_newtab.clicked.connect(lambda _c=False: self.new_tab())
+        tl = QHBoxLayout()
+        tl.setContentsMargins(10, 0, 10, 4)
+        tl.setSpacing(2)
+        tl.addWidget(self.tabbar)
+        tl.addWidget(self.b_newtab)
+        tl.addStretch(1)
+        self.tabw = QWidget()
+        self.tabw.setObjectName("brtabs")
+        self.tabw.setLayout(tl)
+        self.tabw.setFixedHeight(28)
+        self.hdr_model = QStandardItemModel(0, 4)
+        self.header = QHeaderView(Qt.Horizontal)
+        self.header.setObjectName("brhdr")
+        self.header.setModel(self.hdr_model)
+        self.header.setSectionsClickable(True)
+        self.header.setSectionsMovable(False)
+        self.header.setHighlightSections(False)
+        self.header.setSortIndicatorShown(False)
+        self.header.setStretchLastSection(True)
+        self.header.setMinimumSectionSize(40)
+        self.header.setSectionResizeMode(QHeaderView.Interactive)
+        self.header.setFixedHeight(24)
+        self.header.setFocusPolicy(Qt.NoFocus)
+        self.header.sectionClicked.connect(self._hdr_click)
+        self.header.sectionResized.connect(self._hdr_resized)
+        self.hdr_wrap = QWidget()
+        self.hdr_wrap.setObjectName("brhdr")
+        hl = QHBoxLayout(self.hdr_wrap)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(self.header, 0, Qt.AlignLeft)
+        hl.addStretch(1)
+        self.hdr_wrap.setFixedHeight(24)
+        self.hdr_wrap.setVisible(False)
+        self.search.setMinimumWidth(140)
+        self.search.setMaximumWidth(220)
+        self.lbl_count.setContentsMargins(0, 0, 0, 0)
+        sl = QHBoxLayout()
+        sl.setContentsMargins(12, 4, 10, 4)
+        sl.addWidget(self.lbl_count)
+        sl.addStretch(1)
+        sl.addWidget(self.search)
+        self.statusw = QWidget()
+        self.statusw.setObjectName("brstatus")
+        self.statusw.setLayout(sl)
 
     def _build_compact(self, v: QVBoxLayout):
         """패널 머리: 이동·즐겨찾기·보기 방식 / 경로 / 검색·정렬, 아래에 목록, 맨 아래에 개수"""
@@ -1365,8 +1662,23 @@ class Browser(QWidget):
         self.chk_seq.setMinimumWidth(self.chk_seq.sizeHint().width() + 8)
         self.chk_seq.setToolTip(AC.plain_tip(tr("br.seq.group"), tr("br.seq.group.d")))
         self.chk_names.setToolTip(T("browser_names"))
-        self.search.setPlaceholderText(tr("br.search"))
+        self.search.setPlaceholderText(tr("br.search" if self.compact else "br.filter"))
         self.search.setToolTip(T("browser_search"))
+        if not self.compact:
+            self.b_refresh.setToolTip(T("browser_refresh"))
+            self.b_computer.setToolTip(T("browser_computer"))
+            self.b_hidden.setToolTip(T("browser_hidden"))
+            self.b_vlist.setToolTip(T("browser_view_list"))
+            self.b_vgrid.setToolTip(T("browser_view_grid"))
+            self.path_edit.setPlaceholderText(tr("br.path.ph"))
+            self.path_edit.setToolTip(T("browser_path"))
+            self.b_newtab.setToolTip(T("browser_new_tab"))
+            self.tabbar.setToolTip(tr("br.tab.title"))
+            self.header.setToolTip(tr("br.col.more"))
+            for btn in self.tabbar.findChildren(QToolButton):   # 탭이 많을 때 나타나는 좌우 이동 단추
+                btn.setToolTip(AC.tip("browser_prev_tab" if btn.arrowType() == Qt.LeftArrow else "browser_next_tab"))
+            self._sync_hdr()
+            self._refresh_tab_buttons()
         for b in self.search.findChildren(QToolButton):  # 입력칸의 지우기 단추
             b.setToolTip(T("browser_search"))
         self.lbl_tray.setText(tr("br.tray"))
@@ -1411,6 +1723,12 @@ class Browser(QWidget):
         if self.sort_key not in SORTS:
             self.sort_key = "name"
         self.sort_desc = as_bool(cfg.value("br_desc"), False)
+        try:
+            w = [int(x) for x in json.loads(str(cfg.value("br_cols", "") or "[]"))]
+            if len(w) == 3 and all(a >= b for a, b in zip(w, COL_MIN[1:])):
+                self._saved_cols = w
+        except (ValueError, TypeError):
+            pass
         self.slider.blockSignals(True)
         self.slider.setValue(max(THUMB_MIN, min(THUMB_MAX, as_int(cfg.value("br_size"), THUMB_DEFAULT))))
         self.slider.blockSignals(False)
@@ -1422,7 +1740,10 @@ class Browser(QWidget):
         self.sidebar_w = max(140, min(480, as_int(cfg.value("sb_width"), 220)))
         self.sidebar.load(cfg)
         self.set_sidebar(as_bool(cfg.value("sb_on"), True), save=False)
+        self.show_hidden = as_bool(cfg.value("br_hidden"), False)
+        self.b_hidden.setChecked(self.show_hidden)
         self.retranslate()
+        self.set_view_kind(str(cfg.value("br_view", "grid")), save=False)
         self._apply_cell()
 
     def save(self, cfg):
@@ -1435,6 +1756,10 @@ class Browser(QWidget):
         cfg.setValue("br_desc", self.sort_desc)
         cfg.setValue("br_size", self.slider.value())
         cfg.setValue("br_names", self.chk_names.isChecked())
+        cfg.setValue("br_hidden", self.show_hidden)
+        cfg.setValue("br_view", self.view_kind)
+        if self._cols_ready:
+            cfg.setValue("br_cols", json.dumps([self.header.sectionSize(i) for i in (1, 2, 3)]))
         cfg.setValue("sb_on", self.sidebar_on)
         cfg.setValue("sb_width", self.sidebar_w)
         self.sidebar.save(cfg)
@@ -1457,14 +1782,18 @@ class Browser(QWidget):
         self._select_src = select
         self._loading = True
         self.model.set_items([])
+        self._free = -1
         self.crumbs.set_path(folder)
+        self._tab_touch(folder)
+        self._show_path()
         self.search.blockSignals(True)
         self.search.clear()
         self.query = ""
         self.search.blockSignals(False)
         self._sync_seq_check()
-        sc = _Scan(self._gen, folder, self, self.prefs.group(folder), self.prefs.expand(folder))
+        sc = _Scan(self._gen, folder, self, self.prefs.group(folder), self.prefs.expand(folder), self.show_hidden)
         sc.sig.progress.connect(self._on_progress)
+        sc.sig.space.connect(self._on_space)
         sc.sig.batch.connect(self._on_batch)
         sc.sig.done.connect(self._on_done)
         self._scan = sc
@@ -1516,6 +1845,11 @@ class Browser(QWidget):
         if not self._rt.isActive():
             self._rt.start()
 
+    def _on_space(self, gen, free):
+        if gen == self._gen:
+            self._free = free
+            self._update_state()
+
     def _on_done(self, gen, ok):
         if gen != self._gen:
             return
@@ -1527,6 +1861,7 @@ class Browser(QWidget):
             self.empty.setText(tr("br.empty"))
         self._rt.stop()
         self._rebuild()
+        self._apply_tab_restore()
 
     # ---------- 정렬·필터 ----------
     def set_sort(self, key: str, desc: bool):
@@ -1535,6 +1870,8 @@ class Browser(QWidget):
         self.combo_sort.setCurrentIndex(SORTS.index(self.sort_key))
         self.combo_sort.blockSignals(False)
         self._order_text()
+        if not self.compact:
+            self._sync_hdr()
         self._rebuild()
 
     def set_filter(self, text: str):
@@ -1916,12 +2253,15 @@ class Browser(QWidget):
         self._apply_cell()
 
     def _apply_cell(self):
+        tbl = self.delegate.mode == "table"
         base = LIST_COL if self.delegate.mode == "list" else self.delegate.thumb + 2 * PAD
         vw = self.view.viewport().width()
         if self.compact:   # 세로 스크롤바가 나중에 생겨 폭을 줄여도 칸이 한 줄 덜 들어가 어긋나지 않게 스크롤바 폭을 미리 뺀다
             vw = self.view.width() - self.view.verticalScrollBar().sizeHint().width() - 2
-        cols = max(1, vw // base)
+        cols = 1 if tbl else max(1, vw // base)
         self.delegate.cellw = vw // cols if vw > 0 else 0
+        if tbl:
+            self._sync_cols()
         c = self.delegate.cell()
         if c == self.view.gridSize():
             self._want_soon()
@@ -1951,7 +2291,7 @@ class Browser(QWidget):
         self._want_soon()
 
     def _want_visible(self):
-        if not self.view.isVisible() or (self.compact and self.delegate.mode == "list"):
+        if not self.view.isVisible() or self.delegate.mode == "table" or (self.compact and self.delegate.mode == "list"):
             self.mgr.want(self, [], priority=1 if self.compact else 0)   # 안 보이거나 이름만 보는 중이면 썸네일을 요청하지 않는다
             return
         a, b, cols = self.visible_range()
@@ -1970,10 +2310,11 @@ class Browser(QWidget):
         sel = len(self.selected_items()) if self.model.items else 0
         if self._loading:
             self.lbl_count.setText(tr("br.loading", n=len(self._all)))
-        elif sel:
-            self.lbl_count.setText(tr("br.count_sel", n=n, m=sel))
         else:
-            self.lbl_count.setText(tr("br.count", n=n))
+            txt = tr("br.count_sel", n=n, m=sel) if sel else tr("br.count" if self.compact else "br.items", n=n)
+            if not self.compact and self._free >= 0:
+                txt += " · " + tr("br.free", x=fmt_free(self._free))
+            self.lbl_count.setText(txt)
         self.b_back.setEnabled(bool(self._back))
         self.b_fwd.setEnabled(bool(self._fwd))
         self.b_up.setEnabled(self.folder is not None and self.folder.parent != self.folder)
@@ -1990,8 +2331,9 @@ class Browser(QWidget):
         if self.compact or not hasattr(self, "barw"):
             return
         top = self.top_row
-        fixed = sum(w.sizeHint().width() for w in (self.b_sidebar, self.b_back, self.b_fwd, self.b_up, self.b_compare, self.b_board, self.b_viewer))
-        need = fixed + 20 + 6 + 8 + 8 + 8 + 12 + 150 + self.barw.sizeHint().width()   # 여백·간격 + 경로 최소 150
+        fixed = sum(w.sizeHint().width() for w in (self.b_sidebar, self.b_back, self.b_fwd, self.b_up, self.b_refresh, self.b_computer,
+                                                  self.b_hidden, self.b_vlist, self.b_vgrid, self.b_compare, self.b_board, self.b_viewer))
+        need = fixed + 20 + 6 + 8 + 8 + 8 + 12 + 320 + self.barw.sizeHint().width()   # 여백·간격 + 경로 최소 150
         two = self.topw.width() < need
         if two == self._bar_two and self.row2.count() == (1 if two else 0):
             return
@@ -2006,6 +2348,345 @@ class Browser(QWidget):
             top.setContentsMargins(10, 8, 10, 6)
         self.topw.setFixedHeight(self._row_h + (self.barw.sizeHint().height() + 6 if two else 0))
         self.crumbs._build()
+
+    # ---------- 경로 칸 ----------
+    def _path_bad(self, bad: bool):
+        if bool(self.path_edit.property("bad")) != bad:
+            self.path_edit.setProperty("bad", bad)
+            self.path_edit.style().polish(self.path_edit)
+
+    def _show_path(self):
+        """경로 칸에 지금 폴더의 전체 경로를 보인다(고치던 글은 버린다)"""
+        if self.compact:
+            return
+        self._path_bad(False)
+        self.path_edit.setText(disp(self.folder) if self.folder is not None else "")
+        self.path_edit.setCursorPosition(0)
+
+    def _path_escape(self):
+        self._show_path()
+        self.view.setFocus()
+
+    def edit_path(self):
+        """경로 칸으로 가서 전체 경로를 골라 둔다(직접 입력·붙여넣기)"""
+        if not self.compact:
+            self.path_edit.setFocus()
+            self.path_edit.selectAll()
+
+    def go_path(self, text: str) -> bool:
+        """입력한 경로로 이동. ~ 와 따옴표·공백·한글 경로 처리. 폴더면 들어가고, 파일이면 그 폴더에서 그 파일을 고른다.
+        없는 경로면 이동하지 않고 칸을 빨갛게 하며 알린다(False)."""
+        t = text.strip()
+        if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'":
+            t = t[1:-1].strip()
+        if t.startswith("file://"):
+            from urllib.parse import unquote
+            t = unquote(t[7:])
+        if not t:
+            return False
+        p = Path(os.path.expanduser(t))
+        if not p.is_absolute():
+            p = (self.folder or Path.home()) / p
+        p = Path(os.path.normpath(str(p)))
+        try:
+            is_dir, is_file = p.is_dir(), p.is_file()
+        except OSError:
+            is_dir = is_file = False
+        if not (is_dir or is_file):
+            self._path_bad(True)
+            self.notice.emit(tr("br.path.none", p=disp(p)))
+            return False
+        if is_dir:
+            self.navigate(p)
+        else:
+            self.navigate(p.parent, select=p)
+        self.view.setFocus()
+        return True
+
+    def show_computer_menu(self):
+        """컴퓨터 단추: 홈·바로가기 폴더·연결된 볼륨"""
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        for name, p in self.places() + self.volumes():
+            m.addAction(name, lambda p=p: self.navigate(p)).setToolTip(disp(p))
+        self._menu_obj = m
+        m.exec(self.b_computer.mapToGlobal(QPoint(0, self.b_computer.height())))
+
+    # ---------- 숨김 파일·보기 방식·열 ----------
+    def set_show_hidden(self, on: bool, save: bool = True):
+        self.show_hidden = bool(on)
+        self.b_hidden.blockSignals(True)
+        self.b_hidden.setChecked(self.show_hidden)
+        self.b_hidden.blockSignals(False)
+        for t in self.tabs:
+            t.items = None
+        if self.cfg is not None and save:
+            self.cfg.setValue("br_hidden", self.show_hidden)
+        if self.folder is not None:
+            self.reload()
+
+    def toggle_hidden(self):
+        self.set_show_hidden(not self.show_hidden)
+
+    def set_view_kind(self, kind: str, save: bool = True):
+        """아이콘(썸네일 격자) / 목록(열 표) 전환. 같은 모델·선택을 쓰므로 선택·열린 항목은 그대로다."""
+        if self.compact:
+            return
+        kind = "table" if kind == "table" else "grid"
+        anchor = self.view.indexAt(QPoint(5, 5)).row()
+        self.view_kind = kind
+        self.delegate.mode = kind
+        for b, k in ((self.b_vlist, "table"), (self.b_vgrid, "grid")):
+            b.blockSignals(True)
+            b.setChecked(kind == k)
+            b.blockSignals(False)
+        self.hdr_wrap.setVisible(kind == "table")
+        for w in (self.lbl_size, self.slider, self.chk_names):
+            w.setVisible(kind == "grid")
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff if kind == "table" else Qt.ScrollBarAsNeeded)
+        self._apply_cell()
+        self.view.doItemsLayout()
+        rows = [i.row() for i in self.view.selectionModel().selectedIndexes()]
+        target = min(rows) if rows else anchor
+        if 0 <= target < len(self.model.items):
+            self.view.scrollTo(self.model.index(target), QAbstractItemView.PositionAtCenter if rows else QAbstractItemView.PositionAtTop)
+        if self.cfg is not None and save:
+            self.cfg.setValue("br_view", kind)
+        self._relayout_bar()
+        self.view.viewport().update()
+        self._want_soon()
+
+    def _sync_hdr(self):
+        names = (tr("br.sort.name"), tr("br.sort.mtime"), tr("br.sort.kind"), tr("br.size"))
+        for i, t in enumerate(names):
+            if COLS[i] == self.sort_key:
+                t += " ↓" if self.sort_desc else " ↑"
+            self.hdr_model.setHeaderData(i, Qt.Horizontal, t)
+        self.hdr_model.setHeaderData(3, Qt.Horizontal, int(Qt.AlignRight | Qt.AlignVCenter), Qt.TextAlignmentRole)
+        for i in (0, 1, 2):
+            self.hdr_model.setHeaderData(i, Qt.Horizontal, int(Qt.AlignLeft | Qt.AlignVCenter), Qt.TextAlignmentRole)
+        self.header.viewport().update()
+
+    def _hdr_click(self, col: int):
+        key = COLS[col]
+        self.set_sort(key, (not self.sort_desc) if key == self.sort_key else False)
+
+    def _set_sec(self, i: int, w: int):
+        self._hdr_guard = True
+        try:
+            self.header.resizeSection(i, max(COL_MIN[i], int(w)))
+        finally:
+            self._hdr_guard = False
+
+    def _clamp_cols(self, vw: int):
+        sz = [self.header.sectionSize(i) for i in range(3)]
+        over = sum(sz) + COL_MIN[3] - vw
+        for i in (0, 1, 2):
+            if over <= 0:
+                break
+            cut = min(over, sz[i] - COL_MIN[i])
+            if cut > 0:
+                self._set_sec(i, sz[i] - cut)
+                over -= cut
+
+    def _push_cols(self, vw: int):
+        sz = [self.header.sectionSize(i) for i in range(3)]
+        self.delegate.cols = sz + [max(COL_MIN[3], vw - sum(sz))]
+        if self.header.sectionSize(3) != self.delegate.cols[3]:
+            self._set_sec(3, self.delegate.cols[3])
+        self.view.viewport().update()
+
+    def _sync_cols(self):
+        """열 머리의 너비를 보기 폭에 맞추고 델리게이트에 알린다. 창 폭이 바뀌면 이름 열이 늘고 줄며, 나머지 열은 사용자가 정한 폭을 지킨다."""
+        if self.compact or self.delegate.mode != "table":
+            return
+        vw = self.view.viewport().width()
+        if vw <= 0:
+            return
+        if self.header.width() != vw:
+            self.header.setFixedWidth(vw)
+            self.header.resize(vw, self.header.height())
+        if not self._cols_ready:
+            w = [COL_DEFAULT[0]] + getattr(self, "_saved_cols", COL_DEFAULT[1:])
+            if vw >= 420:
+                self._set_sec(0, vw - sum(w[1:]))
+                for i in (1, 2):
+                    self._set_sec(i, w[i])
+                self._cols_ready = True
+                self._cols_vw = vw
+        elif vw != self._cols_vw:
+            self._set_sec(0, self.header.sectionSize(0) + vw - self._cols_vw)
+            self._cols_vw = vw
+        self._clamp_cols(vw)
+        self._push_cols(vw)
+
+    def _hdr_resized(self, i: int, _old: int, new: int):
+        if self._hdr_guard or self.delegate.mode != "table":
+            return
+        vw = self.view.viewport().width()
+        if i < 3:
+            others = sum(self.header.sectionSize(k) for k in range(3) if k != i)
+            over = new + others + COL_MIN[3] - vw
+            if i > 0 and over > 0:       # 날짜·종류 열을 넓히면 먼저 이름 열이 양보한다
+                self._set_sec(0, self.header.sectionSize(0) - over)
+                others = sum(self.header.sectionSize(k) for k in range(3) if k != i)
+            allowed = vw - COL_MIN[3] - others
+            if new > allowed or new < COL_MIN[i]:
+                self._set_sec(i, max(COL_MIN[i], min(new, allowed)))
+        self._push_cols(vw)
+
+    # ---------- 탭 ----------
+    @staticmethod
+    def _tab_title(folder) -> str:
+        return disp(folder.name or str(folder)) if folder is not None else ""
+
+    def _tab_touch(self, folder: Path):
+        """지금 탭이 가리키는 폴더(= 이름)를 갱신"""
+        t = self.tabs[self.tab_i]
+        t.folder = folder
+        if self.tabbar is not None:
+            self.tabbar.setTabText(self.tab_i, self._tab_title(folder))
+            self.tabbar.setTabToolTip(self.tab_i, disp(folder))
+
+    def _tab_capture(self):
+        t = self.tabs[self.tab_i]
+        sel = self.selected_items()
+        cur = self.current_item()
+        t.folder = self.folder
+        t.sel = [i.path for i in sel]
+        t.cur = cur.path if cur else None
+        t.scroll = self.view.verticalScrollBar().value()
+        t.select_mode = self.view.select_mode
+        t.items = None if self._loading else self._all
+        t.at = self._scanned_at
+        t.free = self._free
+
+    def _refresh_tab_buttons(self):
+        """탭이 2개 이상일 때만 각 탭에 × 닫기 단추를 단다"""
+        if self.tabbar is None:
+            return
+        for i, t in enumerate(self.tabs):
+            if len(self.tabs) > 1:
+                b = _tb("×", obj="tabclose")
+                b.setFixedSize(16, 16)
+                b.setToolTip(AC.tip("browser_close_tab"))
+                b.clicked.connect(lambda _c=False, t=t: self.close_tab(self.tabs.index(t)))
+                self.tabbar.setTabButton(i, QTabBar.RightSide, b)
+            else:
+                self.tabbar.setTabButton(i, QTabBar.RightSide, None)
+
+    def _tab_clicked(self, i: int):
+        if 0 <= i < len(self.tabs) and i != self.tab_i:
+            self._switch_tab(i)
+
+    def new_tab(self, folder=None):
+        """지금 폴더(또는 folder)로 새 탭을 만들어 그리로 간다"""
+        if self.compact or self.tabbar is None:
+            return
+        self._tab_capture()
+        src = self.tabs[self.tab_i]
+        f = Path(folder) if folder is not None else self.folder
+        t = _Tab(folder=f)
+        if f is not None and f == src.folder and src.items is not None:
+            t.items, t.at, t.free = src.items, src.at, src.free
+        self.tabs.append(t)
+        self.tabbar.blockSignals(True)
+        self.tabbar.addTab(self._tab_title(f))
+        self.tabbar.setTabToolTip(len(self.tabs) - 1, disp(f) if f else "")
+        self.tabbar.blockSignals(False)
+        self._switch_tab(len(self.tabs) - 1)
+
+    def close_tab(self, i: int | None = None) -> bool:
+        if self.compact or self.tabbar is None or len(self.tabs) < 2:
+            return False
+        i = self.tab_i if i is None else i
+        if not 0 <= i < len(self.tabs):
+            return False
+        was = i == self.tab_i
+        self.tabbar.blockSignals(True)
+        self.tabbar.removeTab(i)
+        self.tabbar.blockSignals(False)
+        self.tabs.pop(i)
+        if was:
+            self.tab_i = -1
+            self._switch_tab(min(i, len(self.tabs) - 1))
+        else:
+            if i < self.tab_i:
+                self.tab_i -= 1
+            self._refresh_tab_buttons()
+        return True
+
+    def next_tab(self):
+        if len(self.tabs) > 1:
+            self._switch_tab((self.tab_i + 1) % len(self.tabs))
+
+    def prev_tab(self):
+        if len(self.tabs) > 1:
+            self._switch_tab((self.tab_i - 1) % len(self.tabs))
+
+    def _switch_tab(self, i: int):
+        """i 번 탭으로: 떠나는 탭의 폴더·기록·스크롤·선택을 맡겨 두고, 가는 탭의 것을 되살린다.
+        떠날 때 나열이 끝나 있었고 5초 안이면 다시 나열하지 않고 바로 보인다(느려지지 않게)."""
+        if i == self.tab_i or not 0 <= i < len(self.tabs):
+            return
+        if self.tab_i >= 0:
+            self._tab_capture()
+        self.tab_i = i
+        t = self.tabs[i]
+        self._back, self._fwd = t.back, t.fwd
+        self.tabbar.blockSignals(True)
+        self.tabbar.setCurrentIndex(i)
+        self.tabbar.blockSignals(False)
+        self._refresh_tab_buttons()
+        if t.folder is None:
+            return
+        if not t.folder.is_dir():        # 그사이 지워졌거나 이름이 바뀐 폴더: 남아 있는 위 폴더를 보인다
+            t.folder = next((p for p in t.folder.parents if p.is_dir()), Path.home())
+            t.items = None
+            self.tabbar.setTabText(i, self._tab_title(t.folder))
+        if t.items is not None and time.time() - t.at < 5.0:
+            self._show_cached(t)
+        else:
+            self._start(t.folder, None)
+            self._tab_restore = (list(t.sel), t.cur, t.scroll, t.select_mode)
+
+    def _show_cached(self, t: _Tab):
+        self._gen += 1                      # 진행 중이던 나열은 버린다
+        self.folder = t.folder
+        self._all = t.items
+        self._select_src = None
+        self._loading = False
+        self._scanned_at = t.at
+        self._free = t.free
+        self._kept = []
+        self.model.set_items([])
+        self.crumbs.set_path(t.folder)
+        self._show_path()
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.query = ""
+        self.search.blockSignals(False)
+        self._sync_seq_check()
+        self.folderChanged.emit(t.folder)
+        self.sidebar.set_current(t.folder)
+        self._rebuild()
+        self._tab_restore = (list(t.sel), t.cur, t.scroll, t.select_mode)
+        self._apply_tab_restore()
+
+    def _apply_tab_restore(self):
+        """탭을 바꾼 뒤 그 탭의 선택·현재 항목·스크롤을 되살린다(나열이 끝났을 때)"""
+        r, self._tab_restore = self._tab_restore, None
+        if r is None or self._loading:
+            if r is not None:
+                self._tab_restore = r
+            return
+        sel, cur, scroll, mode = r
+        self.view.selectionModel().clearSelection()
+        self.view.doItemsLayout()
+        self._restore(sel, cur, scroll)
+        self.view.select_mode = mode and bool(self.selected_items())
+        self._update_state()
+        self.view.viewport().update()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
