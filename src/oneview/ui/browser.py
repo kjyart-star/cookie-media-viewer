@@ -1079,7 +1079,9 @@ class Browser(QWidget):
         self._gen = 0
         self._scan: _Scan | None = None
         self._loading = False
+        self._scan_ok = True
         self._scanned_at = 0.0
+        self.seq_only = False            # 「시퀀스」 모드: 폴더와 시퀀스 묶음만 보인다(표시 필터, 폴더별 저장 설정은 그대로)
         self.tabs: list[_Tab] = [_Tab()]
         self.tab_i = 0
         self._back: list[Path] = self.tabs[0].back     # 지금 탭의 기록(탭을 바꾸면 그 탭 것으로 바뀐다)
@@ -1246,6 +1248,8 @@ class Browser(QWidget):
         self.empty = QLabel()
         self.empty.setObjectName("brempty")
         self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setWordWrap(True)
+        self.empty.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.empty.setParent(self.view.viewport())
         self.empty.hide()
 
@@ -1686,7 +1690,7 @@ class Browser(QWidget):
         for s in self.slots:
             s.setToolTip(T("browser_slots"))
         self.set_slot_text(None)
-        self.empty.setText(tr("br.empty"))
+        self.empty.setText(self._empty_text())
         self._update_state()
         self.view.viewport().update()
 
@@ -1791,7 +1795,8 @@ class Browser(QWidget):
         self.query = ""
         self.search.blockSignals(False)
         self._sync_seq_check()
-        sc = _Scan(self._gen, folder, self, self.prefs.group(folder), self.prefs.expand(folder), self.show_hidden)
+        group, expand = (True, ()) if self.seq_only else (self.prefs.group(folder), self.prefs.expand(folder))
+        sc = _Scan(self._gen, folder, self, group, expand, self.show_hidden)
         sc.sig.progress.connect(self._on_progress)
         sc.sig.space.connect(self._on_space)
         sc.sig.batch.connect(self._on_batch)
@@ -1855,13 +1860,33 @@ class Browser(QWidget):
             return
         self._loading = False
         self._scanned_at = time.time()
-        if not ok:
-            self.empty.setText(tr("br.err"))
-        else:
-            self.empty.setText(tr("br.empty"))
+        self._scan_ok = ok
+        self.empty.setText(self._empty_text())
         self._rt.stop()
         self._rebuild()
         self._apply_tab_restore()
+
+    def _empty_text(self) -> str:
+        if not self._scan_ok:
+            return tr("br.err")
+        return tr("br.empty_seq" if self.seq_only else "br.empty")
+
+    def set_seq_only(self, on: bool):
+        """「시퀀스」 모드 켜기/끄기: 모든 탭의 나열을 버리고 지금 폴더를 다시 나열한다(이름 필터·선택은 유지)."""
+        on = bool(on)
+        if on == self.seq_only:
+            return
+        self.seq_only = on
+        for t in self.tabs:
+            t.items = None
+        if not self.compact:
+            self.chk_seq.setVisible(not on)      # 이 모드에서는 묶기가 항상 켜짐
+            self._relayout_bar()
+        self.empty.setText(self._empty_text())
+        if self.folder is not None:
+            cur, text = self.current_item(), self.search.text()
+            self._start(self.folder, cur.source if cur else None)
+            self.search.setText(text)
 
     # ---------- 정렬·필터 ----------
     def set_sort(self, key: str, desc: bool):
@@ -1899,6 +1924,8 @@ class Browser(QWidget):
         if had != self.delegate.seq_line:
             self._apply_cell()
         items = [i for i in self._all if not q or q in i.name.lower()]
+        if self.seq_only:
+            items = [i for i in items if i.kind in ("folder", "seq")]
         fol = sorted([i for i in items if i.kind == "folder"], key=self._sort_key(), reverse=self.sort_desc)
         fil = sorted([i for i in items if i.kind != "folder"], key=self._sort_key(), reverse=self.sort_desc)
         self.model.set_items(fol + fil)
@@ -1906,7 +1933,8 @@ class Browser(QWidget):
         self.view.select_mode = mode and bool(self.selected_items())
         if self._open_srcs:
             self._apply_open()
-        self.empty.setVisible(not self.model.items and not self._loading)
+        no_seq = self.seq_only and not any(i.kind == "seq" for i in self._all)   # 폴더만 있어도 안내를 띄운다
+        self.empty.setVisible((not self.model.items or no_seq) and not self._loading)
         self._place_empty()
         self._apply_pending_select()
         self._update_state()
@@ -1926,7 +1954,9 @@ class Browser(QWidget):
         self.view.verticalScrollBar().setValue(scroll)
 
     def _place_empty(self):
-        self.empty.setGeometry(0, 0, self.view.viewport().width(), 80)
+        vp = self.view.viewport()
+        below = self.seq_only and bool(self.model.items)     # 폴더 칸을 가리지 않게 아래쪽에
+        self.empty.setGeometry(0, max(0, vp.height() - 80) if below else 0, vp.width(), 80)
 
     # ---------- 선택 ----------
     def clear_selection(self):
@@ -2067,14 +2097,14 @@ class Browser(QWidget):
         a.setToolTip(tr("menu.open_single.d"))
         its_seq = [i for i in sel if i.kind == "seq"]
         its_open = [i for i in sel if i.grp is not None]
-        if its_seq:
+        if its_seq and not self.seq_only:
             a = m.addAction(tr("br.menu.seq_expand"), lambda: self.expand_seqs(its_seq))
             a.setToolTip(tr("br.menu.seq_expand.d"))
-        if its_open:
+        if its_open and not self.seq_only:
             a = m.addAction(tr("br.menu.seq_regroup"), lambda: self.regroup_seqs(its_open))
             a.setToolTip(tr("br.menu.seq_regroup.d"))
         targets = [i.path for i in sel if i.kind == "folder"] or ([self.folder] if self.folder is not None else [])
-        if targets:
+        if targets and not self.seq_only:
             a = m.addAction(tr("br.menu.seq_off" if self.prefs.group(targets[0]) else "br.menu.seq_on"),
                             lambda: self.toggle_folder_group(targets))
             a.setToolTip(tr("br.menu.seq_off.d"))

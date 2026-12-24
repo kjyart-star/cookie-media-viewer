@@ -230,7 +230,14 @@ def _eye(p):
     p.drawEllipse(QPointF(9, 9), 2.3, 2.3)
 
 
+def _trash(p):
+    p.drawLine(QPointF(3, 5), QPointF(15, 5))
+    p.drawLine(QPointF(7, 3), QPointF(11, 3))
+    p.drawPolyline([QPointF(4.5, 5), QPointF(5.5, 15.5), QPointF(12.5, 15.5), QPointF(13.5, 5)])
+
+
 _DRAW = {
+    "trash": _trash,
     "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),

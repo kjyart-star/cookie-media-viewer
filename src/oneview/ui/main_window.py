@@ -80,6 +80,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.browser)
         self.stack.addWidget(self.board)
         self.mode = "viewer"            # viewer | browser | board
+        self.seq_mode = False
         self._from_board = False        # 뷰어를 보드에서 열었으면 Esc 로 보드에 돌아간다
         self.panel_want = False         # 옛 파일 패널(뷰어 왼쪽 작은 목록)은 기본 숨김 — Finder 사이드바·썸네일이 그 역할
         self._panel_w = 230
@@ -192,7 +193,8 @@ class MainWindow(QMainWindow):
         h.setSpacing(2)
         self.mode_btns: dict[str, QToolButton] = {}
         # (키, 문구 키, 전환 함수): 버튼을 더하려면 한 줄(+ _modebar_active 에 선택 조건)
-        self.MODEBAR = (("viewer", "mode.viewer", self.leave_board), ("board", "mode.board", self.show_board))
+        self.MODEBAR = (("viewer", "mode.viewer", self.leave_board), ("board", "mode.board", self.show_board),
+                        ("seq", "mode.seq", self.show_seq))
         for key, _txt, fn in self.MODEBAR:
             b = QToolButton()
             b.setObjectName("modebtn")
@@ -209,7 +211,9 @@ class MainWindow(QMainWindow):
 
     def _modebar_active(self) -> str:
         """지금 화면에 해당하는 전환 단추 키(현재 모드 self.mode 하나에서 읽는다)"""
-        return "board" if self.mode == "board" else "viewer"
+        if self.mode == "board":
+            return "board"
+        return "seq" if self.seq_mode else "viewer"
 
     def _sync_modebar(self):
         cur = self._modebar_active()
@@ -221,6 +225,7 @@ class MainWindow(QMainWindow):
             self.mode_btns[key].setText(tr(txt))
         self.mode_btns["viewer"].setToolTip(AC._html(tr("mode.viewer"), tr("mode.viewer.d"), ""))
         self.mode_btns["board"].setToolTip(AC.tip("mode_board"))
+        self.mode_btns["seq"].setToolTip(AC.tip("mode_seq"))
 
     def _act(self, menu: QMenu, text: str, fn, keys: str = "", checkable=False, checked=False, group=None, tip=""):
         """동적 메뉴 항목(최근 파일·트랙 등). 표에 있는 동작은 _build_menus 가 만든다."""
@@ -441,6 +446,7 @@ class MainWindow(QMainWindow):
         ct.fpsChanged.connect(self.set_seq_fps)
         ct.frameInputRequested.connect(self.goto_frame)
         ct.fullscreenRequested.connect(self.toggle_fullscreen)
+        ct.b_cache.clicked.connect(lambda _c=False: self.toggle_seq_cache())
         ct.panelToggled.connect(self.set_panel)
         ct.browserRequested.connect(self.toggle_browser)
         ct.swapRequested.connect(lambda: self.swap_slots(0, 1))
@@ -785,6 +791,8 @@ class MainWindow(QMainWindow):
 
     def board_open_entry(self, e: Entry):
         """보드 항목을 뷰어로 연다(Esc 로 보드에 돌아오면 보기 상태가 그대로)"""
+        if e.seq is None:
+            self.set_seq_mode(False)
         self.show_viewer()
         self._from_board = True
         self.canvas.set_layout("single")
@@ -843,8 +851,27 @@ class MainWindow(QMainWindow):
         self.browser.view.setFocus()
         self._mode_changed()
 
+    def set_seq_mode(self, on: bool):
+        """「시퀀스」 모드: 화면은 탐색·뷰어 그대로, 목록(브라우저·패널)만 폴더와 시퀀스 묶음으로 거른다"""
+        if on != self.seq_mode:
+            self.seq_mode = on
+            self.browser.set_seq_only(on)
+            self.panel.br.set_seq_only(on)
+            self.controls.set_seq_mode(on)
+        self._sync_modebar()
+
+    def show_seq(self):
+        """전환 줄 「시퀀스」: 시퀀스를 보는 중이면 그 화면 그대로, 아니면 목록(썸네일)으로"""
+        self.set_seq_mode(True)
+        p = self.canvas.player(self.canvas.active_slot)
+        if self.mode == "board":
+            self.show_browser(self.browser.folder)
+        elif self.mode == "viewer" and not isinstance(p.source if p is not None else None, Sequence):
+            self.show_browser()
+
     def leave_board(self):
-        """전환 줄 「뷰어」 단추: 보드에 있으면 Finder(썸네일)로, 이미 탐색·뷰어 화면이면 그대로"""
+        """전환 줄 「뷰어」 단추: 시퀀스 필터를 풀고, 보드에 있으면 Finder(썸네일)로"""
+        self.set_seq_mode(False)
         if self.mode == "board":
             self.show_browser(self.browser.folder)
         else:
@@ -993,7 +1020,10 @@ class MainWindow(QMainWindow):
             i = self.panel.index_of(src)
             if i >= 0:
                 return es, i
-        es = list_entries(parent, **self.prefs.kwargs(parent))
+        if self.seq_mode and isinstance(src, Sequence):
+            es = [e for e in list_entries(parent) if e.seq is not None]
+        else:
+            es = list_entries(parent, **self.prefs.kwargs(parent))
         return es, next((k for k, e in enumerate(es) if e.matches(src)), -1)
 
     def step_entry(self, delta: int):
@@ -1313,6 +1343,9 @@ class MainWindow(QMainWindow):
         still = bool(p) and p.has_media and p.frame_count <= 1
         self._status_fps(p, still)
         self.st_frame.setText(getattr(self, "_frame_text", ""))
+        if self.seq_mode:
+            self.controls.b_cache.setEnabled(p is not None and isinstance(p.source, Sequence))
+            self.controls.b_cache.setChecked(bool(p is not None and self.seqcache.is_on(p)))
         ctxt, ctip = self.seqcache.status(p)
         self.st_cache.setText(ctxt)
         self.st_cache.setToolTip(ctip)
@@ -2139,8 +2172,8 @@ class MainWindow(QMainWindow):
         self._status()
 
     BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "sidebar_toggle", "ontop",
-                    "mode_viewer", "mode_browser", "mode_board"}
-    BOARD_KEYS = {"browser_toggle", "exit_fullscreen", "ontop", "mode_viewer", "mode_browser", "mode_board"}
+                    "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
+    BOARD_KEYS = {"browser_toggle", "exit_fullscreen", "ontop", "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
 
     def _board_key_ok(self, a: Action) -> bool:
         """보드 화면에서 쓰는 키: 보드 동작·파일·도움말·화면 전환(재생·비교 키는 막는다)"""

@@ -298,10 +298,13 @@ class Sidebar(QWidget):
         std = places.standard_places()
         fav = [("fav_default", n, p, "folder", places.readable(p)) for _k, n, p in std]
         have = {_key(p) for _k, _n, p in std}
-        for x in places.favorites(cfg):
+        mine = places.favorites(cfg)
+        skip = have | {_key(x) for x in mine}
+        fav += [("fav_finder", n, p, "folder", True) for n, p in places.finder_favorites() if _key(p) not in skip]
+        for x in mine:
             if _key(x) not in have:
                 fav.append(("fav_user", disp(Path(x).name or x), Path(x), "folder", places.readable(x)))
-        loc = [("loc", n, p, "cloud" if k == "cloud" else "drive", places.readable(p)) for k, n, p in places.locations()]
+        loc = [("loc", n, p, k if k in ("cloud", "trash") else "drive", places.readable(p)) for k, n, p in places.locations()]
         return {"recent": recent, "fav": fav, "loc": loc}
 
     def refresh(self):
@@ -541,7 +544,8 @@ class Sidebar(QWidget):
                 rel = ck.relative_to(PurePath(_key(c.data(R_PATH))))
             except ValueError:
                 continue
-            score = len(PurePath(_key(c.data(R_PATH))).parts) * 2 + (1 if sec == "fav" else 0)
+            rank = 0 if c.data(R_KIND) == "fav_finder" else (2 if sec == "fav" else 1)   # 같은 경로면 Finder 항목보다 「위치」
+            score = len(PurePath(_key(c.data(R_PATH))).parts) * 3 + rank
             if best is None or score > best[0]:
                 best = (score, c, rel.parts)
         if best is None:

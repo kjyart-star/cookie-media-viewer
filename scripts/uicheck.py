@@ -1204,8 +1204,8 @@ check("열자마자 이어진 더블클릭(더블클릭 열기의 둘째 클릭)
 check("썸네일 한 번 클릭 → 같은 자리에서 뷰어(stack=canvas), 사이드바 그대로 보임",
       ready([0]) and win.mode == "viewer" and win.stack.currentWidget() is cv and win.browser.sidebar.isVisible()
       and cv.player(0).source.name == B.name and win.controls.isVisible(), f"{win.mode} {cv.player(0) and cv.player(0).source}")
-check("뷰어 화면의 위쪽 줄: 「뷰어」(선택)·「보드」 두 단추", set(win.mode_btns) == {"viewer", "board"} and win.mode_btns["viewer"].isVisible()
-      and win.mode_btns["viewer"].isChecked() and not win.mode_btns["board"].isChecked())
+check("뷰어 화면의 위쪽 줄: 「뷰어」(선택)·「보드」·「시퀀스」 세 단추", set(win.mode_btns) == {"viewer", "board", "seq"} and win.mode_btns["viewer"].isVisible()
+      and win.mode_btns["viewer"].isChecked() and not win.mode_btns["board"].isChecked() and not win.mode_btns["seq"].isChecked())
 win.grab().save(str(OUT / "modebar_viewer.png"))
 QTest.mouseClick(win.mode_btns["board"], Qt.LeftButton); pump(200)
 check("보드로 가면 「보드」만 선택", win.mode == "board" and win.mode_btns["board"].isChecked() and not win.mode_btns["viewer"].isChecked())
@@ -2762,6 +2762,47 @@ for _i in range(4):
 win.set_loop_mode(0)
 pump(500)
 check("점검 끝: 캐시 폴더가 모두 정리됨", wait(lambda: not list(_sc.cache_root().glob("seqcache-*")), 6), str(list(_sc.cache_root().glob("*"))))
+
+# ---- 「시퀀스」 모드: 목록은 폴더+묶음만, 세 번째 단추, 뷰어 복귀 ----
+from oneview.ui.i18n import tr as _tr_seq  # noqa: E402
+SQD = Path(tempfile.mkdtemp(prefix="oneview-seqm-")) / "모드"
+(SQD / "빈폴더").mkdir(parents=True)
+for n_ in range(1, 6):
+    shutil.copy(MEDIA / "seq" / f"seq_{n_:04d}.png", SQD / f"seq_{n_:04d}.png")
+shutil.copy(MEDIA / "still.exr", SQD / "still.exr")
+shutil.copy(MEDIA / "a_1280x720.mp4", SQD / "clip.mp4")
+b = win.browser
+win.show_browser(SQD)
+wait(lambda: b.folder == SQD and not b._loading and len(b.model.items) == 4); pump(200)
+b.set_seq_group(False); wait(lambda: not b._loading and len(b.model.items) == 8); pump(200)
+QTest.mouseClick(win.mode_btns["seq"], Qt.LeftButton); wait(lambda: not b._loading and len(b.model.items) == 2); pump(200)
+check("시퀀스 단추: 폴더+묶음만(묶지 않는 폴더여도)·단추 선택·묶기 체크칸 숨김",
+      [i.kind for i in b.model.items] == ["folder", "seq"] and win.mode_btns["seq"].isChecked() and not b.chk_seq.isVisible(),
+      str([i.name for i in b.model.items]))
+for kind_ in ("table", "grid"):
+    b.set_view_kind(kind_, save=False); pump(100)
+    check(f"시퀀스 모드 {kind_} 보기", [i.kind for i in b.model.items] == ["folder", "seq"])
+b.view.setCurrentIndex(b.model.index(1)); b.open_current(); pump(800)
+check("묶음 열기 → 뷰어에서 시퀀스, 단추는 그대로 시퀀스, fps·캐시 조절 보임",
+      win.mode == "viewer" and win.mode_btns["seq"].isChecked() and win.controls.spin_fps.isEnabled()
+      and win.controls.b_cache.isVisible() and win.controls.b_cache.isEnabled(), win.mode)
+check("시퀀스 모드 이전/다음: 낱장·영상으로 넘어가지 않음",
+      all(e.seq is not None for e in win._neighbors(win.canvas.player(0).source)[0]))
+win.toggle_fullscreen(); wait(lambda: win.isFullScreen(), 6); pump(800)
+check("시퀀스 모드 전체 화면에서 전환 줄 숨김", not win.modebar.isVisible())
+win.toggle_fullscreen(); wait(lambda: not win.isFullScreen(), 6); pump(800)
+QTest.mouseClick(win.mode_btns["board"], Qt.LeftButton); pump(300)
+check("시퀀스 → 보드", win.mode == "board" and win.mode_btns["board"].isChecked())
+QTest.mouseClick(win.mode_btns["seq"], Qt.LeftButton); wait(lambda: not b._loading); pump(200)
+check("보드 → 시퀀스", win.mode == "browser" and win.mode_btns["seq"].isChecked())
+b.navigate(SQD / "빈폴더"); wait(lambda: b.folder == SQD / "빈폴더" and not b._loading); pump(200)
+check("시퀀스 없는 폴더: 안내 문구", b.empty.isVisible() and b.empty.text() == _tr_seq("br.empty_seq"), b.empty.text())
+b.navigate(SQD); wait(lambda: not b._loading and len(b.model.items) == 2)
+QTest.mouseClick(win.mode_btns["viewer"], Qt.LeftButton); wait(lambda: not b._loading and len(b.model.items) == 8); pump(200)
+check("시퀀스 → 뷰어: 원래 목록(묶지 않기 설정 그대로)",
+      win.mode_btns["viewer"].isChecked() and len(b.model.items) == 8 and not b.prefs.group(SQD) and b.chk_seq.isVisible()
+      and not b.chk_seq.isChecked() and not win.controls.b_cache.isVisibleTo(win.controls), str(len(b.model.items)))
+b.set_seq_group(True); wait(lambda: not b._loading)
 
 # 설정 저장
 win.set_policy("ask")

@@ -106,7 +106,7 @@ def run(ctx: dict):
     pump(150)
     check("보드: 전환 줄 [보드] 버튼 → 보드 화면(사이드바 숨김)", win.mode == "board" and win.stack.currentWidget() is b
           and win.mode_btns["board"].isChecked() and not win.controls.isVisible() and not win.panel.isVisible()
-          and not win.browser.sidebar.isVisible() and set(win.mode_btns) == {"viewer", "board"} and not win.mode_btns["viewer"].isChecked())
+          and not win.browser.sidebar.isVisible() and set(win.mode_btns) == {"viewer", "board", "seq"} and not win.mode_btns["viewer"].isChecked())
     QTest.mouseClick(win.mode_btns["viewer"], Qt.LeftButton)
     pump(200)
     check("보드: [뷰어] 버튼 → Finder(썸네일)로 돌아옴(사이드바 보임, 선택 표시 동기)", win.mode == "browser" and not win.mode_btns["board"].isChecked()
