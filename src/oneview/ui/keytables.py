@@ -11,6 +11,7 @@ from __future__ import annotations
 WIN = {
     "open": "F3 Ctrl+O",
     "open_folder": "F2",
+    "batch_rename": "Shift+F2",
     "screenshot": "Ctrl+E Ctrl+S",
     "settings": "Ctrl+,",
     "quit": "Ctrl+Q",
@@ -146,6 +147,7 @@ WIN_FRAME = {
 MAC = {
     "open": "Ctrl+O",
     "open_folder": "Ctrl+Alt+O",
+    "batch_rename": "Ctrl+Alt+R",
     "screenshot": "Ctrl+Shift+S",
     "settings": "Ctrl+,",
     "play_pause": "Space",

@@ -2804,6 +2804,152 @@ check("시퀀스 → 뷰어: 원래 목록(묶지 않기 설정 그대로)",
       and not b.chk_seq.isChecked() and not win.controls.b_cache.isVisibleTo(win.controls), str(len(b.model.items)))
 b.set_seq_group(True); wait(lambda: not b._loading)
 
+# ---- 일괄 이름 바꾸기(대상은 새로 만든 임시 폴더의 시험 파일뿐) ----
+import hashlib as _hl  # noqa: E402
+from PySide6.QtWidgets import QMessageBox as _QMB  # noqa: E402
+from oneview.ui.actions import KM as _KMr  # noqa: E402
+from oneview.ui.keysettings import KeySettingsDialog as _KSD  # noqa: E402
+from oneview.ui import fileops as _FOr  # noqa: E402
+from oneview.ui.i18n import tr  # noqa: E402
+from PIL import Image as _Img  # noqa: E402
+from PySide6.QtCore import QItemSelectionModel, QTimer as QTimer_  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QComboBox, QLabel, QLineEdit, QSpinBox  # noqa: E402
+
+BRD = Path(tempfile.mkdtemp(prefix="oneview-batch-")) / "일괄 이름"
+BRD.mkdir()
+for n_ in range(1, 31):
+    _Img.new("RGB", (64, 36), (40 + n_ * 5, 90, 140)).save(BRD / f"shot_{n_:04d}.png")
+for n_ in ("keep_0001.png", "메모 사진.png"):
+    _Img.new("RGB", (32, 18), (120, 40, 40)).save(BRD / n_)
+
+
+def _snap():
+    return {p.name: _hl.sha1(p.read_bytes()).hexdigest() for p in BRD.iterdir()}
+
+
+_orig = _snap()
+_warns = []
+_warn0, _FOr.warn = _FOr.warn, lambda parent, t: _warns.append(t)
+b = win.browser
+win.show_browser(BRD); b.set_view_kind("grid", save=False)
+wait(lambda: b.folder == BRD and not b._loading and len(b.model.items) == 3); pump(600)
+
+
+def _pick_seq():
+    ix = b.model.index(next(n for n, i in enumerate(b.model.items) if i.kind == "seq"))
+    b.view.selectionModel().clearSelection()
+    b.view.setCurrentIndex(ix)
+    b.view.selectionModel().select(ix, QItemSelectionModel.Select)
+    pump(100)
+
+
+def btn_ok(d):
+    return all(len(plain(w.toolTip())) >= 3 for w in d.findChildren(QAbstractButton) + d.findChildren(QSpinBox) +
+               d.findChildren(QComboBox) + d.findChildren(QLineEdit) if not w.objectName().startswith("qt_") and w.parent().metaObject().className() != "QTabBar")
+
+
+def _dlg():
+    d = getattr(win, "_rename_dlg", None)
+    try:
+        return d if d is not None and d.isVisible() else None
+    except RuntimeError:       # 닫혀서 지워진 창
+        return None
+
+
+check("전환 줄: 「이름 바꾸기」 도구 단추(눌린 상태 없음, 모드 단추 오른쪽)",
+      win.btn_rename.isVisible() and not win.btn_rename.isCheckable() and win.btn_rename.x() > win.mode_btns["seq"].geometry().right() + 10
+      and "Shift+F2" in plain(win.btn_rename.toolTip()), plain(win.btn_rename.toolTip()))
+pump(200)
+win.modebar.grab().save(str(OUT / "modebar.png"))
+
+click(win.btn_rename)
+d = _dlg()
+check("선택 없음: 보이는 파일 전부가 대상이고 창 위에 표시", d is not None and len(d.files) == 32 and "32" in d.findChild(QLabel, "bnscope").text())
+d.reject(); pump(100)
+
+_pick_seq()
+click(win.btn_rename)
+d = _dlg()
+check("시퀀스 묶음 선택: 낱장 30장이 대상, 처음에는 바뀌는 것이 없어 실행 비활성",
+      d is not None and len(d.files) == 30 and d.model.rowCount() == 30 and not d.b_run.isEnabled() and btn_ok(d), str(d and len(d.files)))
+d.tabs.setCurrentIndex(1); d.renum[0].setValue(1001); d.renum[1].setValue(5); pump(250)
+check("번호 다시 매기기 미리보기: 1001 부터 5자리",
+      d.model.rows[0].new == "shot_01001.png" and d.model.rows[-1].new == "shot_01030.png" and d.b_run.isEnabled(), d.model.rows[0].new)
+d.grab().save(str(OUT / "dialog_renumber.png"))
+d.tabs.setCurrentIndex(0); d.base.setText("keep"); pump(250)
+check("기존 파일과 충돌: 실행 비활성 + 이유 표시", not d.b_run.isEnabled() and d.model.rows[0].error == "exists" and not d.table.isColumnHidden(2),
+      d.status.text())
+d.grab().save(str(OUT / "dialog_conflict.png"))
+d.tabs.setCurrentIndex(1); d.renum[0].setValue(2); d.renum[1].setValue(4); pump(150)   # 0001→0002 … 서로 겹치는 이동
+d.b_run.click()
+wait(lambda: not b._loading and len(b.selected_items()) == 1); pump(300)
+_new = _snap()
+check("실행: 겹치는 번호 밀기가 내용을 지키며 끝남",
+      all(_new.get(f"shot_{n + 1:04d}.png") == _orig[f"shot_{n:04d}.png"] for n in range(1, 31)) and len(_new) == 32, str(sorted(_new)[:3]))
+_sel_ = b.selected_items()
+check("실행 뒤 새로 고침, 새 이름의 시퀀스가 선택돼 있음",
+      len(_sel_) == 1 and _sel_[0].seq is not None and _sel_[0].seq.first == 2, str([i.name for i in _sel_]))
+box = win._rename_box
+check("완료 알림에 「되돌리기」 단추, 메뉴 항목 켜짐",
+      box.isVisible() and any(x.text() == tr("act.rename_undo") for x in box.buttons()) and win.qact["rename_undo"].isEnabled(), box.text())
+next(x for x in box.buttons() if x.text() == tr("act.rename_undo")).click()
+wait(lambda: _snap() == _orig and not b._loading and len(b.selected_items()) == 1); pump(300)
+check("알림의 되돌리기: 이름·내용 원상 복구, 메뉴 항목 꺼짐",
+      _snap() == _orig and not win.qact["rename_undo"].isEnabled() and b.selected_items()[0].seq.first == 1)
+win.undo_batch_rename(); pump(100)
+check("되돌릴 것이 없으면 알림만", win.st_msg.text() == tr("bn.nothing_undo") and _snap() == _orig, win.st_msg.text())
+
+# 우클릭 메뉴
+_pick_seq()
+
+
+def _menu_texts():
+    got = []
+
+    def cb():
+        got.extend(a.text() for a in b._menu_obj.actions())
+        b._menu_obj.close()
+    QTimer_.singleShot(300, cb)
+    b._menu(b.view.visualRect(b.view.currentIndex()).center())
+    return got
+
+
+check("시퀀스 묶음 우클릭: 「일괄 이름 바꾸기…」", tr("br.menu.batch_rename") in _menu_texts())
+
+# 단축키: 설정 창 목록에 있고, 사용자가 지정한 키로 동작
+ks = _KSD(win, save=lambda: _KMr.save(win.cfg)); ks.show(); pump(150)
+_ids = [a.id for a in ks.rows]
+check("단축키 설정 목록에 일괄 이름 바꾸기·되돌리기", "batch_rename" in _ids and "rename_undo" in _ids)
+ks.assign("batch_rename", 0, "Ctrl+Alt+Shift+N"); ks.assign("rename_undo", 0, "Ctrl+Alt+Shift+U"); ks.close(); pump(150)
+check("사용자 키가 단추 풍선에 표시", "Ctrl+Alt+Shift+N" in plain(win.btn_rename.toolTip()), plain(win.btn_rename.toolTip()))
+_M = Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier
+b.view.setFocus(); _pick_seq()
+QTest.keyClick(b.view, Qt.Key_N, _M); pump(200)
+d = _dlg()
+check("지정한 키로 창이 열림", d is not None and len(d.files) == 30)
+d.tabs.setCurrentIndex(2); d.prefix.setText("새 "); pump(150); d.b_run.click()
+wait(lambda: (BRD / "새 shot_0001.png").exists() and not b._loading); pump(300)
+win._rename_box.close()
+b.view.setFocus()
+QTest.keyClick(b.view, Qt.Key_U, _M)
+wait(lambda: _snap() == _orig and not b._loading); pump(300)
+check("지정한 키로 되돌리기", _snap() == _orig)
+_KMr.reset("batch_rename"); _KMr.reset("rename_undo"); _KMr.save(win.cfg)
+
+# 뷰어에서 열어 둔 시퀀스: 닫고 바꾼 뒤 썸네일에서 선택
+_pick_seq(); b.open_current(); wait(lambda: win.mode == "viewer" and cv.player(0) is not None and cv.player(0).has_media); pump(400)
+click(win.btn_rename)
+d = _dlg()
+check("뷰어: 열어 둔 시퀀스가 대상", d is not None and len(d.files) == 30, str(d and len(d.files)))
+d.tabs.setCurrentIndex(1); d.renum[0].setValue(101); pump(150); d.b_run.click()
+wait(lambda: win.mode == "browser" and not b._loading and len(b.selected_items()) == 1); pump(300)
+check("열어 둔 파일은 닫고 이름을 바꿈", (BRD / "shot_0101.png").exists() and all(p is None or p.source is None for p in cv.players())
+      and b.selected_items()[0].seq.first == 101, win.mode)
+win._rename_box.close()
+win.undo_batch_rename(); wait(lambda: _snap() == _orig and not b._loading); pump(200)
+check("메뉴 동작으로 되돌리기", _snap() == _orig and not _warns, str(_warns))
+_FOr.warn = _warn0
+
 # 설정 저장
 win.set_policy("ask")
 win.close()
