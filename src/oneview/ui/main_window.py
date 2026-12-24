@@ -628,6 +628,11 @@ class MainWindow(QMainWindow):
         if self.mode == "browser":
             self.browser.trash_selected()
 
+    def browser_call(self, name: str):
+        """썸네일 화면의 탐색 동작(새로 고침·숨김 보기·경로 입력·탭)을 이름으로 부른다"""
+        if self.mode == "browser":
+            getattr(self.browser, name)()
+
     def _paths_gone(self, paths: list):
         """이름이 바뀌었거나 휴지통으로 간 경로들: 그 파일(시퀀스는 그 프레임·폴더 안의 것)을 열어 둔 슬롯은 비워 안전하게 닫는다."""
         gone = [Path(x) for x in paths]

@@ -201,7 +201,37 @@ def _l_overlay(p):
     p.drawRect(QRectF(6, 7, 10, 8))
 
 
+def _refresh(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawArc(QRectF(3, 3, 12, 12), 40 * 16, 280 * 16)
+    p.setBrush(p.pen().color())
+    p.drawPolygon(_poly((12.5, 1.5), (15.5, 5.5), (10.5, 5.8)))
+
+
+def _home(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawPolyline(_poly((2, 9), (9, 2.5), (16, 9)))
+    p.drawPolyline(_poly((4, 8), (4, 15.5), (14, 15.5), (14, 8)))
+
+
+def _computer(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(3.5, 3.5, 11, 8), 1, 1)
+    p.drawLine(QPointF(1.5, 14.5), QPointF(16.5, 14.5))
+
+
+def _eye(p):
+    p.setBrush(Qt.NoBrush)
+    path = QPainterPath()
+    path.moveTo(1.5, 9)
+    path.quadTo(9, 1.5, 16.5, 9)
+    path.quadTo(9, 16.5, 1.5, 9)
+    p.drawPath(path)
+    p.drawEllipse(QPointF(9, 9), 2.3, 2.3)
+
+
 _DRAW = {
+    "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
     "loop_all": lambda p: _loop(p, "A"), "loop_pingpong": _pingpong, "volume": _volume, "mute": _mute,

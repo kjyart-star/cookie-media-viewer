@@ -782,6 +782,8 @@ def hangul_report(extra=()):
         chk(n + " 풍선", w.toolTip())
         for attr in ("text", "placeholderText", "suffix", "prefix"):
             f = getattr(w, attr, None)
+            if w.objectName() == "pathedit" and attr == "text":   # 경로 칸의 글은 폴더 경로(사용자 데이터)
+                continue
             if callable(f):
                 try:
                     chk(f"{n}.{attr}", f())
@@ -1417,7 +1419,7 @@ check("경로 복사 내용은 원본 경로", str(b.selected_items()[0].path) =
 # 풍선·문구
 check("브라우저 단추·입력칸 풍선", all(len(plain(w.toolTip())) > 3 for w in (b.b_back, b.b_fwd, b.b_up, b.b_compare, b.b_viewer, b.slider, b.combo_sort,
                                                                          b.b_order, b.chk_names, b.search, b.lbl_tray)))
-check("ko 브라우저 문구", b.chk_names.text() == "파일명 표시" and b.search.placeholderText() == "이름 검색" and b.b_viewer.text() == "뷰어로")
+check("ko 브라우저 문구", b.chk_names.text() == "파일명 표시" and b.search.placeholderText() == "이름 필터" and b.b_viewer.text() == "뷰어로")
 
 # 실제 테스트 폴더: 24개(이미지·영상·오디오 파일) 썸네일 시간
 _REAL_ENV = os.environ.get("CMV_REAL_DIR", "")
@@ -1709,6 +1711,10 @@ boardtests.run({"win": win, "check": check, "pump": pump, "wait": wait, "OUT": O
                 "hangul_report": hangul_report})
 win.board.ask_save = lambda: "discard"
 win.set_language("ko")
+
+import findertests  # noqa: E402
+
+findertests.run({"win": win, "check": check, "pump": pump, "wait": wait, "OUT": OUT, "MEDIA": MEDIA, "plain": plain})
 
 # ================= 업데이트 화면 =================
 import time as _time  # noqa: E402
