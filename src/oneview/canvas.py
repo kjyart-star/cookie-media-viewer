@@ -163,6 +163,7 @@ class Canvas(QOpenGLWidget):
     activeSlotChanged = Signal(int)  # 선택(보이는) 슬롯이 바뀜
     slotPressed = Signal(int)        # 왼쪽 버튼으로 슬롯 위를 눌렀음(선택 슬롯 지정용)
     _frame = Signal()
+    colorChanged = Signal()          # 채널·노출·감마가 바뀜(표시·버튼 강조 갱신용)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -736,6 +737,7 @@ class Canvas(QOpenGLWidget):
             raise ValueError(name)
         self._channel = name
         self.update()
+        self.colorChanged.emit()
 
     def cycle_channel(self):
         keys = list(CHANNELS)
@@ -744,14 +746,22 @@ class Canvas(QOpenGLWidget):
     def set_exposure(self, stops: float):
         self._exposure = float(stops)
         self.update()
+        self.colorChanged.emit()
 
     def set_gamma(self, gamma: float):
         self._gamma = max(0.1, float(gamma))
         self.update()
+        self.colorChanged.emit()
 
     def reset_color(self):
         self._channel, self._exposure, self._gamma = "rgb", 0.0, 1.0
         self.update()
+        self.colorChanged.emit()
+
+    @property
+    def color_modified(self) -> bool:
+        """원본과 다르게 보이게 하는 색 설정이 있는가"""
+        return self._channel != "rgb" or self._exposure != 0.0 or self._gamma != 1.0
 
     @property
     def exposure(self) -> float:

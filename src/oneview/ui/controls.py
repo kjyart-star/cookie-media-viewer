@@ -283,7 +283,7 @@ class ControlBar(QWidget):
         self.b_swap = tool("swap")
         self.b_link = tool("link", checkable=True)
         self.b_link.setChecked(True)
-        self.b_color = tool("color")
+        self.b_color = tool("color", checkable=True)   # 켜짐 = 색 설정이 원본과 다름(강조)
         self.b_full = tool("fullscreen")
         self.b_cache = QToolButton()          # 「시퀀스」 모드에서만 보이는 캐시 재생 켜기/끄기
         self.b_cache.setObjectName("modebtn")
@@ -464,7 +464,11 @@ class ControlBar(QWidget):
         self.b_loop.setChecked(False)
         self.b_loop.setStyleSheet(f"QToolButton{{background:{theme.BG2};}}" if m else "")
 
+    def sync_color_button(self):
+        self.b_color.setChecked(self.color_popup.canvas.color_modified)
+
     def show_color(self):
+        self.sync_color_button()   # 누르면서 뒤집힌 체크 상태를 되돌린다
         self.color_popup.sync_from_canvas()
         self.color_popup.adjustSize()
         g = self.b_color.mapToGlobal(self.b_color.rect().topRight())

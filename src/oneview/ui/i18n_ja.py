@@ -367,6 +367,8 @@ STR: dict[str, str] = {
     "overlay.drop": "ファイル・フォルダをここにドロップ、または  {key}",
     "overlay.empty": "スロット{n}  空",
     "overlay.diff": "差分  {a} − {b}",
+    "overlay.channel": "チャンネル {name} · {key} をもう一度押すと RGB",
+    "overlay.channel_nokey": "チャンネル {name} · カラーツールで RGB を選ぶと元に戻ります",
     "slot.replace": "スロット{n}を置き換え…",
     "slot.clear": "スロット{n}を空にする",
     "recent.none": "(なし)",

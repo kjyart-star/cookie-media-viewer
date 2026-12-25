@@ -501,6 +501,8 @@ STR: dict[str, tuple[str, str]] = {
     "overlay.drop": ("파일·폴더를 끌어다 놓거나  {key}", "Drop files or folders here, or press  {key}"),
     "overlay.empty": ("슬롯 {n}  비어 있음", "Slot {n}  empty"),
     "overlay.diff": ("차이  {a} − {b}", "Difference  {a} − {b}"),
+    "overlay.channel": ("채널 {name} · {key} 키를 다시 누르면 RGB", "Channel {name} · press {key} again for RGB"),
+    "overlay.channel_nokey": ("채널 {name} · 색 도구에서 RGB 를 고르면 원래대로", "Channel {name} · choose RGB in Color Tools"),
     "slot.replace": ("슬롯 {n} 바꾸기…", "Replace Slot {n}…"),
     "slot.clear": ("슬롯 {n} 비우기", "Clear Slot {n}"),
     "recent.none": ("(없음)", "(none)"),

@@ -220,6 +220,7 @@ class SlotOverlay(QWidget):
                 p.fillRect(rect, c)
                 self._frame(p, rect, theme.ACCENT, 3)
         self._paint_badges(p)
+        self._paint_channel(p)
         self._paint_osd(p)
         p.end()
         self.pills = self._new
@@ -316,6 +317,29 @@ class SlotOverlay(QWidget):
                 t = self.cache_badge(slot)
                 if t:
                     self._pill(p, rect.right() - 8, rect.top() + 8 + 28 * k, t, True, right=True, maxw=rect.width())
+
+    def channel_text(self) -> str:
+        """채널 보기 중이면 아래 가운데에 계속 띄울 글, RGB 면 빈 글"""
+        ch = self.canvas.channel
+        if ch == "rgb":
+            return ""
+        name = AC.BY_ID[f"ch_{ch}"].name
+        # 그 채널 키(없으면 순환 키 — 마지막 채널인 휘도에서는 다음이 RGB)
+        key = KM.first_key(f"ch_{ch}") or (KM.first_key("ch_cycle") if ch == "luma" else "")
+        return tr("overlay.channel", name=name, key=key) if key else tr("overlay.channel_nokey", name=name)
+
+    def _paint_channel(self, p: QPainter):
+        """파일 이름 숨김·전체 화면과 상관없이 그린다(흑백으로 보이는 까닭을 알 수 있게)"""
+        text = self.channel_text()
+        if not text:
+            return
+        f = QFont(self.font())
+        f.setPixelSize(13)
+        f.setBold(True)
+        p.setFont(f)
+        fm = p.fontMetrics()
+        w = min(fm.horizontalAdvance(text) + 14, self.width() - 16)
+        self._pill(p, (self.width() - w) / 2, self.height() - fm.height() - 16, text, True, maxw=self.width(), slot=None)
 
     def _paint_pair(self, p, a, b, rect, multi):
         cv = self.canvas

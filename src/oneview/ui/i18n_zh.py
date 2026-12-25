@@ -367,6 +367,8 @@ STR: dict[str, str] = {
     "overlay.drop": "将文件或文件夹拖放到此处，或按  {key}",
     "overlay.empty": "槽位 {n}  为空",
     "overlay.diff": "差异  {a} − {b}",
+    "overlay.channel": "通道 {name} · 再按一次 {key} 恢复 RGB",
+    "overlay.channel_nokey": "通道 {name} · 在颜色工具中选择 RGB 即可恢复",
     "slot.replace": "替换槽位 {n}…",
     "slot.clear": "清空槽位 {n}",
     "recent.none": "（无）",

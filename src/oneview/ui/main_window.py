@@ -450,6 +450,7 @@ class MainWindow(QMainWindow):
         c.activeSlotChanged.connect(self._active_changed)
         c.slotPressed.connect(c.set_active_slot)
         c.customContextMenuRequested.connect(self._slot_menu)
+        c.colorChanged.connect(self._color_changed)
         s.changed.connect(self._tick)
         s.ended.connect(self._on_ended)
         ct.layoutRequested.connect(c.set_layout)
@@ -1865,15 +1866,20 @@ class MainWindow(QMainWindow):
         self.act_panel_thumbs.setChecked(self.panel.thumbs_on)
 
     def set_channel(self, key: str):
+        if key == self.canvas.channel:
+            key = "rgb"   # 같은 채널 키를 다시 누르면 원래대로
         self.canvas.set_channel(key)
-        self.ch_acts[key].setChecked(True)
-        self.controls.color_popup.sync_from_canvas()
         self.say(tr("say.channel", name=AC.BY_ID[f"ch_{key}"].name))
 
     def reset_color(self):
         self.canvas.reset_color()
-        self.controls.color_popup.sync_from_canvas()
+
+    def _color_changed(self):
+        """채널·노출·감마가 어디서 바뀌든(키·메뉴·색 팝업) 표시를 맞춘다"""
         self.ch_acts[self.canvas.channel].setChecked(True)
+        self.controls.color_popup.sync_from_canvas()
+        self.controls.sync_color_button()
+        self.overlay.update()
 
     def toggle_labels(self, on=None):
         on = (not self.overlay.show_labels) if on is None else bool(on)
