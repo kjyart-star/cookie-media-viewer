@@ -1,6 +1,6 @@
 [project]
 name = "oneview"
-version = "0.2.6"
+version = "0.2.7"
 description = "영상·이미지·시퀀스 통합 비교 뷰어"
 requires-python = ">=3.14,<3.15"
 dependencies = [
