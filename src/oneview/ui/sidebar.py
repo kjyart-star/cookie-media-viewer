@@ -27,6 +27,7 @@ from . import actions as AC
 from . import fileops, places
 from .i18n import language, tr
 from .icons import icon
+from .promo import Promo
 from .theme import ACCENT, BG1, BG2, BG3, FG, FG_DIM, FG_OFF
 
 R_PATH, R_KIND, R_SEC, R_STATE = Qt.UserRole, Qt.UserRole + 1, Qt.UserRole + 2, Qt.UserRole + 3
@@ -181,7 +182,7 @@ class Sidebar(QWidget):
     navigateRequested = Signal(object)       # Path — 항목을 눌렀다
     fsChanged = Signal(str, object, object)  # (rename|trash|mkdir, 경로, 새 경로|None) — 우클릭 메뉴로 폴더를 바꿨다
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, promo: bool = False):
         super().__init__(parent)
         self.setObjectName("sidebar")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -238,6 +239,9 @@ class Sidebar(QWidget):
         v.setContentsMargins(0, 6, 0, 0)
         v.setSpacing(0)
         v.addWidget(self.tree)
+        self.promo = Promo() if promo else None      # 맨 아래 배너(메인 창 사이드바만)
+        if self.promo is not None:
+            v.addWidget(self.promo)
 
         self._rt = QTimer(self)             # 다시 그리기는 한 번에 모아서(누르는 도중에 항목을 지우지 않도록 한 박자 미룬다)
         self._rt.setSingleShot(True)
@@ -268,6 +272,8 @@ class Sidebar(QWidget):
             self.heads[sec].setToolTip(AC.tip("sidebar_list"))
         self._sig.pop("recent", None)
         self.refresh()
+        if self.promo is not None:
+            self.promo.retranslate()
 
     # ---------- 항목 만들기 ----------
     @staticmethod

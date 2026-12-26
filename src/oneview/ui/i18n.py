@@ -1171,4 +1171,6 @@ STR: dict[str, tuple[str, str]] = {
     "say.cache_off": ("캐시를 끄고 원본으로 재생합니다", "Cache off, playing originals"),
     "say.cache_orig_on": ("원본 보기", "Viewing originals"),
     "say.cache_orig_off": ("캐시로 돌아갑니다", "Back to the cache"),
+    "promo.text": ("AI로 이미지·영상 만들기", "Create images & videos with AI"),
+    "promo.tip": ("쿠키플레이 홈페이지(cookieplay.app)를 엽니다.", "Opens the CookiePlay website (cookieplay.app)."),
 }

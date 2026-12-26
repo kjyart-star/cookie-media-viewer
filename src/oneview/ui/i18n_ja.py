@@ -1030,4 +1030,6 @@ STR: dict[str, str] = {
     "say.cache_off": "キャッシュをオフにして元で再生します",
     "say.cache_orig_on": "元を表示",
     "say.cache_orig_off": "キャッシュに戻ります",
+    "promo.text": "AIで画像・動画を作る",
+    "promo.tip": "CookiePlayのホームページ(cookieplay.app)を開きます。",
 }

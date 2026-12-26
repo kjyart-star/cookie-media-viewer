@@ -1293,7 +1293,7 @@ class Browser(QWidget):
             rv.addWidget(self.statusw)
             self.tray.setVisible(False)   # 썸네일을 끌고 있을 때만 보인다(비교 슬롯에 놓으려고 끌 때)
             self.view.dragState.connect(self.tray.setVisible)
-            self.sidebar = Sidebar()
+            self.sidebar = Sidebar(promo=self.external_sidebar)
             self.sidebar.navigateRequested.connect(self._sidebar_go)
             self.sidebar.fsChanged.connect(self._sidebar_fs)
             self.b_sidebar.setChecked(True)

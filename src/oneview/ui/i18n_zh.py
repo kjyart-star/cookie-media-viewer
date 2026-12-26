@@ -1030,4 +1030,6 @@ STR: dict[str, str] = {
     "say.cache_off": "已关闭缓存,使用原文件播放",
     "say.cache_orig_on": "查看原文件",
     "say.cache_orig_off": "回到缓存",
+    "promo.text": "用 AI 制作图片和视频",
+    "promo.tip": "打开 CookiePlay 官网(cookieplay.app)。",
 }
