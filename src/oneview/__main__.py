@@ -109,6 +109,9 @@ def main() -> int:
         QTimer.singleShot(1500, lambda: win.updater.check(manual=False, auto_install=True))
     else:
         win.updater.start_auto()   # 하루 1회(설정에서 끔)
+        from .ui.promo_remote import BannerUpdater
+
+        BannerUpdater(win).start()  # 배너: 1시간마다(같은 설정으로 끔)
     return app.exec()
 
 
