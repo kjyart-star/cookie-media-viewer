@@ -2,6 +2,12 @@
 
 영상·이미지·이미지 시퀀스를 한 창에서 재생하고 비교하는 통합 뷰어 (맥 Apple Silicon / 윈도우 x64). 화면 문구는 한국어·English·日本語·中文(설정에서 선택해 바로 적용, 기본은 시스템 언어). 설계는 `docs/spec.md`.
 
+소개: https://cookieplay.app/viewer · 다운로드: https://cookieplay.app/viewer/download
+
+- **English** — Cookie Media Viewer is a desktop app for macOS (Apple Silicon) and Windows (x64) that plays and compares video, images, image sequences (EXR, PNG, JPG…) and audio in one window. The interface is available in Korean, English, Japanese and Simplified Chinese.
+- **日本語** — Cookie Media Viewer は、動画・画像・連番画像(EXR・PNG・JPG など)・音声を 1 つのウィンドウで再生・比較できる macOS(Apple Silicon)/ Windows(x64)用のデスクトップアプリです。表示言語は韓国語・英語・日本語・簡体字中国語に対応しています。
+- **简体中文** — Cookie Media Viewer 是一款适用于 macOS(Apple Silicon)和 Windows(x64)的桌面应用,可在同一窗口中播放和对比视频、图片、图像序列(EXR、PNG、JPG 等)和音频。界面支持韩语、英语、日语和简体中文。
+
 > 이전 이름은 OneView 0.1 입니다. 0.2.0 으로 처음 실행하면 옛 설정과 캐시 폴더를 새 위치로 한 번 옮깁니다(`.cmvboard` 보드 파일은 그대로 열립니다).
 
 ## 기능
@@ -47,7 +53,7 @@ OS 마다 기본 키표가 따로 있고 설치본은 자기 OS 표만 씁니다
 
 ## 자동 업데이트
 
-- 시작하고 잠시 뒤 **하루에 한 번** 새 버전이 있는지 확인합니다(설정 > 「업데이트 자동 확인」에서 끌 수 있음). 도움말 > 「업데이트 확인…」 으로 언제든 직접 확인합니다.
+- 시작하고 잠시 뒤 **하루에 한 번** 새 버전이 있는지 확인합니다. 확인하지 못했거나 앱을 계속 켜 두면 1시간마다 다시 살펴봅니다(설정 > 「업데이트 자동 확인」에서 끌 수 있음). 도움말 > 「업데이트 확인…」 으로 언제든 직접 확인합니다.
 - 새 버전이면 릴리스 노트와 함께 「지금 업데이트 / 나중에 / 이 버전 건너뛰기」를 묻고, 「지금 업데이트」를 누르면 진행률을 보이며 내려받아 **SHA256 을 검증**(릴리스의 `SHA256SUMS.txt`와 대조, 다르면 중단하고 파일 삭제)한 뒤 교체·재시작합니다.
   - 맥: dmg 를 열어 새 앱을 현재 앱 옆에 복사하고 코드서명을 확인한 뒤, 앱이 끝나면 교체하고 다시 실행합니다(교체가 실패하면 원래 앱으로 되돌림). 앱이 쓰기 불가한 위치에 있으면 dmg 를 열어 주니 직접 끌어다 놓으세요.
   - 윈도우: 설치 파일을 조용히 실행해 같은 자리에 덮어 설치하고 다시 실행합니다(설정 유지).
