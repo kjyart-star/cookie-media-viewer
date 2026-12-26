@@ -157,8 +157,19 @@ class UpdateController(QObject):
         self.cfg.setValue("update_auto", bool(on))
 
     # ---- 확인 ----
+    def start_auto(self):
+        """시작 직후 한 번, 그 뒤로 1시간마다 본다(앱을 며칠 켜 두거나 첫 확인이 네트워크 오류로 실패해도 알림이 오게)"""
+        QTimer.singleShot(8000, self.auto_check)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._periodic)
+        self._timer.start(3600 * 1000)
+
+    def _periodic(self):
+        if not self.win._fs_on and QApplication.activeModalWidget() is None:   # 감상·다른 창 작업 중에는 다음 번으로 미룬다
+            self.auto_check()
+
     def auto_check(self):
-        """시작 직후 한 번 부른다: 켜져 있고 마지막 확인이 하루 넘게 지났을 때만"""
+        """켜져 있고 마지막으로 성공한 확인이 하루 넘게 지났을 때만"""
         try:
             last = float(self.cfg.value("update_last", 0) or 0)
         except (TypeError, ValueError):
