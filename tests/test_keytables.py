@@ -1,7 +1,9 @@
 """OS 별 기본 단축키 표: 표 항목이 실제 동작이고, 같은 문맥에서 키가 겹치지 않고, 시스템 예약 조합을 안 쓴다."""
 import itertools
+import json
 
 import pytest
+from PySide6.QtCore import QSettings, Qt
 
 from oneview.ui import actions as AC
 from oneview.ui import keytables
@@ -12,8 +14,8 @@ COMMON = {"Space", "Up", "Down", "Left", "Right", "Esc", "Return", "Enter", "Tab
           "Backspace", "Delete"}
 
 
-# 영상·오디오에서는 ↑/↓ 가 음량(영상 키가 먼저), 이미지·시퀀스에서는 이전/다음 파일 — 의도된 겹침
-VIDEO_OVERRIDES = {"Up": {"vol_up", "file_prev"}, "Down": {"vol_down", "file_next"}}
+# 영상·오디오에서는 -/= 가 음량(영상 키가 먼저), 이미지·시퀀스에서는 축소/확대 — 의도된 겹침
+VIDEO_OVERRIDES = {"=": {"vol_up", "zoom_in"}, "-": {"vol_down", "zoom_out"}}
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
@@ -30,7 +32,7 @@ def test_no_conflicts(os_name, preset):
             by_key.setdefault(k, []).append(a)
     bad = [(k, [a.id, y.id]) for k, lst in by_key.items()
            for a, y in itertools.combinations(lst, 2) if AC.conflicts_ctx(a.ctx, y.ctx)
-           and not (preset == "potplayer" and k in VIDEO_OVERRIDES and {a.id, y.id} <= VIDEO_OVERRIDES[k])]
+           and not (k in VIDEO_OVERRIDES and {a.id, y.id} <= VIDEO_OVERRIDES[k])]
     assert not bad, bad
 
 
@@ -110,40 +112,92 @@ def test_browser_keys_do_not_shadow_other_keys(os_name, preset):
                 seen[(os_name, k)] = others
     assert all(BROWSER_OVERRIDES.get(key) == ids for key, ids in seen.items()), seen
 
+def _look(km):
+    def f(key, mods, kind):
+        a = km.lookup(AC.event_strings(key, mods), kind == "image", sound=kind in ("video", "audio"))
+        return a.id if a else None
+    return f
+
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
-def test_up_down_volume_on_video_files_on_image(os_name, monkeypatch):
-    """영상·오디오(활성 칸)에서 ↑/↓ = 음량, 이미지·시퀀스에서는 ↑/↓ = 이전/다음 파일, PageUp/PageDown 은 언제나 파일"""
+@pytest.mark.parametrize("preset", AC.PRESETS)
+@pytest.mark.parametrize("kind", ["video", "audio", "image", "sequence"])
+def test_arrows_and_minus_equal_by_kind(os_name, preset, kind, monkeypatch):
+    """↑/↓ = 이전/다음 파일(모든 종류). - = + 키패드 = 영상·소리는 음량, 이미지·시퀀스는 축소/확대. Ctrl(⌘)+-/= 는 언제나 축소/확대"""
+    monkeypatch.setattr(AC, "KEY_OS", os_name)
+    monkeypatch.setattr(AC, "IS_MAC", os_name == "mac")
+    km = AC.KeyMap()
+    km.set_preset(preset)
+    look = _look(km)
+    none, shift, pad, ctrl = Qt.NoModifier, Qt.ShiftModifier, Qt.KeypadModifier, Qt.ControlModifier
+    sound = kind in ("video", "audio")
+    up, down = ("vol_up", "vol_down") if sound else ("zoom_in", "zoom_out")
+    assert look(Qt.Key_Up, none, kind) == "file_prev" and look(Qt.Key_Down, none, kind) == "file_next"
+    assert look(Qt.Key_Up, pad, kind) == "file_prev"                       # 맥 방향키에는 키패드 표시가 붙는다
+    assert look(Qt.Key_PageUp, none, kind) == "file_prev" and look(Qt.Key_PageDown, none, kind) == "file_next"
+    for key, mods in ((Qt.Key_Equal, none), (Qt.Key_Plus, shift), (Qt.Key_Plus, pad), (Qt.Key_Plus, none)):
+        assert look(key, mods, kind) == up, (key, mods)
+    assert look(Qt.Key_Minus, none, kind) == down and look(Qt.Key_Minus, pad, kind) == down
+    for key, mods in ((Qt.Key_Equal, ctrl), (Qt.Key_Plus, ctrl | shift), (Qt.Key_Plus, ctrl | pad)):
+        assert look(key, mods, kind) == "zoom_in", (key, mods)
+    assert look(Qt.Key_Minus, ctrl, kind) == "zoom_out" and look(Qt.Key_Minus, ctrl | pad, kind) == "zoom_out"
+    if sound:
+        assert look(Qt.Key_Up, shift, kind) == "vol_up" and look(Qt.Key_Down, shift, kind) == "vol_down"
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+@pytest.mark.parametrize("preset", AC.PRESETS)
+def test_default_layering_is_not_a_conflict(os_name, preset, monkeypatch):
+    """기본 키를 그대로 다시 넣어도 충돌 창이 뜨지 않는다. 남의 동작에 주면 알려 준다."""
     monkeypatch.setattr(AC, "KEY_OS", os_name)
     km = AC.KeyMap()
-    look = lambda key, sound, still=False: (km.lookup([key], still, sound=sound) or AC.Action("none", None)).id  # noqa: E731
-    assert look("Up", True) == "vol_up" and look("Down", True) == "vol_down"            # 영상
-    assert look("Up", False) == "file_prev" and look("Down", False) == "file_next"      # 시퀀스(움직이지만 소리 없음)
-    assert look("Up", False, still=True) == "file_prev" and look("Down", False, still=True) == "file_next"   # 이미지
-    assert look("PgUp", True) == "file_prev" and look("PgDown", True) == "file_next"    # 영상에서도 파일 이동 키가 남는다
-    assert look("Shift+Up", True) == "vol_up" and look("Shift+Down", True) == "vol_down"
-    assert look("Left", True) == "seek_b5"                                              # 영상 키가 다른 동작을 가리지 않는다
+    km.set_preset(preset)
+    for aid in ("vol_up", "vol_down", "zoom_in", "zoom_out", "file_prev", "file_next"):
+        for k in km.keys(aid):
+            assert km.conflicts(aid, k) == [], (aid, k)
+    assert set(km.conflicts("mute", "=")) == {"vol_up", "zoom_in"}
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_user_key_beats_new_default(os_name, monkeypatch, tmp_path):
+    """저장은 바꾼 동작만. 안 바꾼 동작은 새 기본값을 따르되, 사용자가 다른 동작에 준 키는 가져가지 않는다."""
+    monkeypatch.setattr(AC, "KEY_OS", os_name)
+    cfg = QSettings(str(tmp_path / "k.ini"), QSettings.IniFormat)
+    old = AC.KeyMap()
+    old.set_keys("mute", ["-"])                                  # 업데이트 전에 - 를 음소거로 써 온 사용자
+    old.set_keys("vol_up", old.keys("vol_up"))                   # 창에서 건드리기만 한 동작은 저장되지 않는다
+    old.save(cfg)
+    assert json.loads(cfg.value("keymap"))["over"]["potplayer"] == {"mute": ["-"]}
+    km = AC.KeyMap()
+    km.load(cfg)
+    assert km.lookup(["-"], False, sound=True).id == "mute"
+    assert km.keys("vol_down") == ["Shift+Down"] and km.keys("vol_up") == ["=", "Shift+Up"]
+    assert km.keys("file_prev") == ["PgUp", "Up"]
+    km.reset("mute")
+    assert km.keys("vol_down") == ["-", "Shift+Down"]
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_saved_volume_change_is_kept(os_name, monkeypatch, tmp_path):
+    """사용자가 직접 바꾼 음량 키(예: 옛 ↑)는 그대로 존중한다"""
+    monkeypatch.setattr(AC, "KEY_OS", os_name)
+    cfg = QSettings(str(tmp_path / "k.ini"), QSettings.IniFormat)
+    cfg.setValue("keymap", json.dumps({"preset": "potplayer", "over": {"potplayer": {"vol_up": ["Up", "F9"]}}}))
+    km = AC.KeyMap()
+    km.load(cfg)
+    assert km.lookup(["Up"], False, sound=True).id == "vol_up" and km.lookup(["Up"], False).id == "file_prev"
+    assert km.lookup(["Down"], False, sound=True).id == "file_next"
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
 def test_up_down_user_override_wins(os_name, monkeypatch):
-    """사용자가 ↑/↓ 를 다른 동작에 주면 영상에서도 그 설정이 먼저, 음량 키에서는 빠진다. 음량 키를 바꾸면 ↑/↓ 는 파일 이동."""
+    """사용자가 ↑ 를 다른 동작에 주면 파일 이동에서는 빠진다. 음량 키를 바꾸면 = 는 확대만."""
     monkeypatch.setattr(AC, "KEY_OS", os_name)
     km = AC.KeyMap()
     km.take("mute", "Up")
-    assert "Up" not in km.keys("vol_up") and "Up" not in km.keys("file_prev")
+    assert "Up" not in km.keys("file_prev")
     assert km.lookup(["Up"], False, sound=True).id == "mute"
     km2 = AC.KeyMap()
     km2.set_keys("vol_up", ["Ctrl+Up"])
-    assert km2.lookup(["Up"], False, sound=True).id == "file_prev"
+    assert km2.lookup(["="], False, sound=True).id == "zoom_in"
     assert km2.lookup(["Ctrl+Up"], False, sound=True).id == "vol_up"
-
-
-@pytest.mark.parametrize("os_name", ["win", "mac"])
-def test_frame_preset_keeps_up_down_files(os_name, monkeypatch):
-    """프레임 검토 프리셋은 영상에서도 ↑/↓ = 이전/다음 파일(음량은 Shift+↑/↓)"""
-    monkeypatch.setattr(AC, "KEY_OS", os_name)
-    km = AC.KeyMap()
-    km.set_preset("frame")
-    assert km.lookup(["Up"], False, sound=True).id == "file_prev" and km.lookup(["Down"], False, sound=True).id == "file_next"
-    assert km.lookup(["Shift+Up"], False, sound=True).id == "vol_up"

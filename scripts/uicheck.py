@@ -341,6 +341,11 @@ check("전체 화면: 컨트롤은 화면 아래에 겹쳐 있음(영상 크기 
 check("전체 화면: 마우스를 움직이면 커서도 나타남", QApplication.overrideCursor() is None)
 pump(250)
 shot_fs1 = win.grab(); shot_fs1.save(str(BATCH2 / "fs_controls.png"))
+from oneview.ui import theme  # noqa: E402
+_r, _d, _fsimg = win.controls.rect().translated(win.controls.mapTo(win, QPoint(0, 0))), shot_fs1.devicePixelRatio(), shot_fs1.toImage()
+_row = lambda y: sorted({QColor(_fsimg.pixel(int(x * _d), int(y * _d))).name() for x in range(_r.left(), _r.right() + 1, 4)})
+_edge = (_row(_r.top()), _row(_r.top() + 1), _row(_r.bottom()))   # 맨 윗줄은 테마의 1px 구분선
+check("전체 화면: 조작 막대는 불투명(위·아래 가장자리에 영상이 안 비침)", _edge == ([theme.LINE], [theme.BG1], [theme.BG1]), str([e[:4] for e in _edge]))
 check("전체 화면: 2.5초 가만히 있으면 컨트롤·커서가 다시 숨음", wait(lambda: not win.controls.isVisible(), 3) and QApplication.overrideCursor() is not None)
 mouse_move(cv)
 win._fs_pointer_over_controls = lambda: True
@@ -397,6 +402,38 @@ if sys.platform == "darwin":
     win.toggle_fullscreen(); wait(lambda: not win.isFullScreen(), 6); pump(400)
     win.set_mac_native_fs(False)
     check("네이티브 전체 화면 해제 뒤 일반 창", not win.isFullScreen() and win.geometry().size() == g_pre.size())
+    # >>> 맥 Enter 반복: 창(NSWindow)에 키 이벤트를 직접 넣는다. QTest 키는 NSWindow 의 firstResponder 를 거치지 않는다
+    import ctypes  # noqa: E402
+    from oneview.ui import macfs  # noqa: E402
+    _P, _L, _D, _U, _B = ctypes.c_void_p, ctypes.c_long, ctypes.c_double, ctypes.c_ulong, ctypes.c_bool
+
+    class _Pt(ctypes.Structure):
+        _fields_ = [("x", _D), ("y", _D)]
+
+    _objc, _send, _nsw = macfs._nswindow(win)
+
+    def _msg(o, s, restype=_P, types=(), *a):
+        return ctypes.cast(_send, ctypes.CFUNCTYPE(restype, _P, _P, *types))(o, _objc.sel_registerName(s), *a)
+
+    _view = _P(int(win.winId()))
+    _msg(_nsw, b"makeFirstResponder:", _B, (_P,), _view)      # 화면을 한 번 클릭한 것과 같은 상태
+    _cr = _msg(_objc.objc_getClass(b"NSString"), b"stringWithUTF8String:", _P, (ctypes.c_char_p,), b"\r")
+    _seq = []
+    for _i in range(6):
+        _was = win.isFullScreen()
+        _num = _msg(_nsw, b"windowNumber", _L)
+        for _typ in (10, 11):     # keyDown, keyUp (Return = keyCode 36). 이 프로세스의 창에만 보낸다
+            _ev = _msg(_objc.objc_getClass(b"NSEvent"),
+                       b"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
+                       _P, (_U, _Pt, _U, _D, _L, _P, _P, _P, _B, ctypes.c_ushort),
+                       _typ, _Pt(0, 0), 0, time.monotonic(), _num, None, _cr, _cr, False, 36)
+            _msg(_nsw, b"sendEvent:", None, (_P,), _ev)
+        pump(500)
+        _seq.append((win.isFullScreen() != _was, _msg(_nsw, b"firstResponder") == _view.value))
+    check("맥 Enter 6번: 전체 화면이 매번 바뀌고 키 입력 대상이 뷰로 남음", all(t and r for t, r in _seq), str(_seq))
+    if win.isFullScreen():
+        win.toggle_fullscreen(); pump(400)
+    # <<< 맥 Enter 반복
 
 # 오디오: 파형 화면·클릭/끌기 탐색·탐색 화면 항목
 import math  # noqa: E402
@@ -644,6 +681,10 @@ key(Qt.Key_Down, Qt.ShiftModifier); key(Qt.Key_Down, Qt.ShiftModifier)
 check("팟플레이어 영상: Shift+↓ 음량 내림", sync.volume == v0 - 10, str(sync.volume))
 key(Qt.Key_Up, Qt.ShiftModifier)
 check("팟플레이어 영상: Shift+↑ 음량 올림", sync.volume == v0 - 5, str(sync.volume))
+key(Qt.Key_Minus); key(Qt.Key_Minus, Qt.KeypadModifier)
+check("팟플레이어 영상: - (키패드 포함) 음량 내림", sync.volume == v0 - 15, str(sync.volume))
+key(Qt.Key_Equal); key(Qt.Key_Plus, Qt.KeypadModifier); key(Qt.Key_Plus, Qt.ShiftModifier)
+check("팟플레이어 영상: = · 키패드 + · Shift+= 음량 올림", sync.volume == v0, str(sync.volume))
 sync.set_volume(100); ct.set_volume(100)
 f0 = sync.frame
 key(Qt.Key_F); pump(100)
@@ -704,7 +745,7 @@ key(Qt.Key_Up)
 check("프레임 검토: ↑ 이전 파일", wait(lambda: cv.player(0).title == "a_1280x720.mp4"), cv.player(0).title)
 check("메뉴에 현재 프리셋 키 표시", "Up" in win.qact["file_prev"].text() or "↑" in win.qact["file_prev"].text(), win.qact["file_prev"].text())
 KM.set_preset("potplayer")
-check("프리셋 복귀 시 메뉴 키 갱신", "PageUp" in win.qact["file_prev"].text() and ("↑" in win.qact["vol_up"].text() or "Up" in win.qact["vol_up"].text()) and ("⇧" in win.qact["vol_up"].text() or "Shift" in win.qact["vol_up"].text()), win.qact["vol_up"].text())
+check("프리셋 복귀 시 메뉴 키 갱신", "PageUp" in win.qact["file_prev"].text() and "=" in win.qact["vol_up"].text() and ("⇧" in win.qact["vol_up"].text() or "Shift" in win.qact["vol_up"].text()), win.qact["vol_up"].text())
 
 # 키 변경 -> 동작, 충돌 처리
 from oneview.ui.keysettings import KeySettingsDialog  # noqa: E402
@@ -2191,6 +2232,29 @@ for _n, _start, _count, _kname in [(12, 0, 20, "Down"), (12, 5, 30, "Up"), (5, 1
     for _i in range(4):
         win.clear_slot(_i)
 
+# 영상에서 ↓/↑ 꾹 누르기: 반복 중에는 건너뛰고, 멈춘 파일을 열어 자동 재생(소리는 ONEVIEW_NOAUDIO 로 없음)
+import shutil  # noqa: E402
+_vd = Path(tempfile.mkdtemp(prefix="holdv-"))
+for _i in range(8):
+    shutil.copy(MEDIA / "b_640x480.mp4", _vd / f"clip_{chr(97 + _i)}.mp4")
+_vs = sorted(_vd.iterdir())
+win.set_open_autoplay(True)
+for _kname, _k, _start, _count in (("Down", Qt.Key_Down, 1, 5), ("Up", Qt.Key_Up, 6, 4)):
+    win.open_paths([str(_vs[_start])])
+    wait(lambda: _hold_src() == _vs[_start].name, 5); pump(300)
+    for _c in range(_count):
+        _HQA.sendEvent(win, _HQKE(_HQE.KeyPress, _k, Qt.NoModifier, "", _c > 0))
+        pump(30)
+    _HQA.sendEvent(win, _HQKE(_HQE.KeyRelease, _k, Qt.NoModifier, "", False))
+    _exp = _vs[_start + (_count if _kname == "Down" else -_count)].name
+    _ok = wait(lambda: _hold_src() == _exp and sync.playing and not cv.player(0).paused, 5)
+    pump(300)
+    check(f"영상 {_kname} 꾹 누르기: 멈춘 파일({_exp})이 열리고 자동 재생", _ok and _hold_src() == _exp, f"{_hold_src()} playing={sync.playing}")
+    sync.pause()
+win.set_open_autoplay(False)
+for _i in range(4):
+    win.clear_slot(_i)
+
 check("콘솔에 파이썬 예외 0 (paintEvent·슬롯 포함)", not sys.stderr.hits, str(sys.stderr.hits[:2]))
 
 # ---- OS 별 키표: 맥 표(⌘/⌥, F 키 없음)와 윈도우 표가 각각 따로 동작·표기된다 ----
@@ -2207,24 +2271,48 @@ def mkey(k, mod=Qt.NoModifier):
 
 
 def vol_nav_check(tag):
-    """영상에서 ↑/↓ = 음량(파일 그대로), 이미지·시퀀스에서 ↑/↓ = 이전/다음 파일(음량 그대로) — 현재 키표 기준"""
+    """↑/↓ = 이전/다음 파일(모든 종류). - = + = 영상은 음량, 이미지·시퀀스는 축소·확대. ⌘/Ctrl 은 영상도 축소·확대 — 현재 키표 기준"""
     win.show_viewer(); cv.set_layout("single")
+    title = lambda: cv.player(0).title
     win.open_paths([str(MEDIA / "a_1280x720.mp4")], 0); ready([0]); pump(400)
-    sync.pause(); sync.set_volume(50); ct.set_volume(50)
-    mkey(Qt.Key_Up)
-    check(f"{tag} 영상: ↑ 음량 올림(파일 그대로)", sync.volume == 55 and cv.player(0).title == "a_1280x720.mp4", f"{sync.volume} {cv.player(0).title}")
-    mkey(Qt.Key_Down); mkey(Qt.Key_Down)
-    check(f"{tag} 영상: ↓ 음량 내림(파일 그대로)", sync.volume == 45 and cv.player(0).title == "a_1280x720.mp4", f"{sync.volume} {cv.player(0).title}")
-    mkey(Qt.Key_PageDown)
-    check(f"{tag} 영상: PageDown 은 그대로 다음 파일", wait(lambda: cv.player(0).title != "a_1280x720.mp4", 6), cv.player(0).title)
-    v0 = sync.volume
-    win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0); ready([0]); pump(400)
-    t0 = cv.player(0).title
+    sync.pause(); sync.set_volume(50); ct.set_volume(50); cv.fit(); pump(100)
+    z0 = cv.zoom_percent
+    mkey(Qt.Key_Equal)
+    check(f"{tag} 영상: = 음량 올림(확대 그대로)", sync.volume == 55 and abs(cv.zoom_percent - z0) < 1e-6, f"{sync.volume} {cv.zoom_percent}")
+    mkey(Qt.Key_Minus); mkey(Qt.Key_Minus, Qt.KeypadModifier)
+    check(f"{tag} 영상: -·키패드 - 음량 내림", sync.volume == 45 and abs(cv.zoom_percent - z0) < 1e-6, f"{sync.volume} {cv.zoom_percent}")
+    mkey(Qt.Key_Plus, Qt.KeypadModifier); mkey(Qt.Key_Plus, Qt.ShiftModifier)
+    check(f"{tag} 영상: 키패드 +·Shift+= 음량 올림", sync.volume == 55, str(sync.volume))
+    mkey(Qt.Key_Equal, Qt.ControlModifier)
+    z1 = cv.zoom_percent
+    mkey(Qt.Key_Minus, Qt.ControlModifier)
+    check(f"{tag} 영상: ⌘/Ctrl+= 확대, ⌘/Ctrl+- 축소(음량 그대로)", z1 > z0 * 1.2 and abs(cv.zoom_percent - z0) < z0 * 0.01 and sync.volume == 55,
+          f"{z0} {z1} {cv.zoom_percent} {sync.volume}")
     mkey(Qt.Key_Down)
-    check(f"{tag} 이미지: ↓ 다음 파일(음량 그대로)", wait(lambda: cv.player(0).title != t0, 6) and sync.volume == v0, f"{cv.player(0).title} {sync.volume}")
+    check(f"{tag} 영상: ↓ 다음 파일(음량 그대로)", wait(lambda: title() != "a_1280x720.mp4", 6) and sync.volume == 55, f"{title()} {sync.volume}")
+    ready([0]); pump(300)
     mkey(Qt.Key_Up)
-    check(f"{tag} 이미지: ↑ 이전 파일(음량 그대로)", wait(lambda: cv.player(0).title == t0, 6) and sync.volume == v0, f"{cv.player(0).title} {sync.volume}")
+    check(f"{tag} 영상: ↑ 이전 파일", wait(lambda: title() == "a_1280x720.mp4", 6) and sync.volume == 55, f"{title()} {sync.volume}")
+    win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0); ready([0]); pump(400)
+    v0, t0 = sync.volume, title()
+    cv.fit(); pump(100); z0 = cv.zoom_percent
+    mkey(Qt.Key_Equal); z1 = cv.zoom_percent
+    mkey(Qt.Key_Minus); z2 = cv.zoom_percent
+    mkey(Qt.Key_Plus, Qt.KeypadModifier); z3 = cv.zoom_percent
+    mkey(Qt.Key_Minus, Qt.KeypadModifier)
+    mkey(Qt.Key_Equal, Qt.ControlModifier); z4 = cv.zoom_percent
+    check(f"{tag} 이미지: = - 키패드 ⌘/Ctrl 로 확대·축소(음량 그대로)",
+          z1 > z0 * 1.2 and z2 < z1 * 0.85 and z3 > z0 * 1.2 and z4 > z0 * 1.2 and sync.volume == v0, f"{z0} {z1} {z2} {z3} {z4} {sync.volume}")
+    cv.fit()
+    mkey(Qt.Key_Down)
+    check(f"{tag} 이미지: ↓ 다음 파일", wait(lambda: title() != t0, 6), title())
+    mkey(Qt.Key_Up)
+    check(f"{tag} 이미지: ↑ 이전 파일", wait(lambda: title() == t0, 6), title())
     win.open_paths([str(MEDIA / "seq" / "seq_0005.png")], 0); ready([0]); pump(600)
+    cv.fit(); pump(100); z0 = cv.zoom_percent
+    mkey(Qt.Key_Equal)
+    check(f"{tag} 시퀀스: = 확대(음량 그대로)", cv.zoom_percent > z0 * 1.2 and sync.volume == v0, f"{z0} {cv.zoom_percent} {sync.volume}")
+    cv.fit()
     steps = []; orig_step = win.step_entry
     win.step_entry = lambda d: steps.append(d)   # 시퀀스 폴더는 항목이 하나라 파일이 안 바뀌므로 호출만 본다
     mkey(Qt.Key_Down); mkey(Qt.Key_Up)

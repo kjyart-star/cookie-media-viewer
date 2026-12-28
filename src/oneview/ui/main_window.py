@@ -2143,6 +2143,7 @@ class MainWindow(QMainWindow):
             if sv["max"]:
                 self.showMaximized()
             self.setUpdatesEnabled(True)
+            self.activateWindow()      # 창 틀을 되돌리면 맥이 키 입력 대상을 떼어 낸다 -> 다시 붙여야 Enter 등 단축키가 이어진다
 
     def _fs_app_state(self, state):
         """즉시 전체 화면 중 다른 앱으로 전환(⌘Tab)하면 창 레벨을 내려 그 앱이 보이게, 돌아오면 다시 올린다"""

@@ -560,7 +560,14 @@ class KeyMap(QObject):
         if BY_ID[aid].fixed:
             return []
         o = self.over.get(p, {})
-        return list(o[aid]) if aid in o else self.default_keys(aid, p)
+        if aid in o:
+            return list(o[aid])
+        # 사용자가 다른 동작에 새로 준 키는 (업데이트로 바뀐) 기본 키보다 먼저: 안 바꾼 동작의 기본 키에서 뺀다
+        # (영상 동작에 준 키는 영상에서만 먼저 쓰이므로 다른 문맥의 기본 키는 그대로 둔다)
+        me = BY_ID[aid].ctx
+        claimed = {k for x, ks in o.items() if conflicts_ctx(BY_ID[x].ctx, me) and (BY_ID[x].ctx != VIDEO or me == VIDEO)
+                   for k in ks if k not in self.default_keys(x, p)}
+        return [k for k in self.default_keys(aid, p) if k not in claimed]
 
     def is_default(self, aid: str) -> bool:
         return aid not in self.over[self.preset]
@@ -602,8 +609,13 @@ class KeyMap(QObject):
         """같은 키를 이미 쓰는(문맥이 겹치는) 다른 동작 id"""
         key = canon(key)
         me = BY_ID[aid]
+        mine = key in self.default_keys(aid)
+
+        def layered(b):   # 기본표가 일부러 겹쳐 둔 것(- = : 영상·오디오는 음량, 그 밖은 축소·확대)은 충돌이 아니다
+            return mine and VIDEO in (me.ctx, b.ctx) and key in self.default_keys(b.id)
+
         return [b.id for b in BY_ID.values()
-                if b.id != aid and not b.fixed and key in self.keys(b.id) and conflicts_ctx(me.ctx, b.ctx)]
+                if b.id != aid and not b.fixed and key in self.keys(b.id) and conflicts_ctx(me.ctx, b.ctx) and not layered(b)]
 
     def take(self, aid: str, key: str):
         """key 를 aid 에 주고, 겹치던 동작에서는 뺀다"""
@@ -630,7 +642,8 @@ class KeyMap(QObject):
         idx = self._index()
         want = BOARD if board else (BROWSER if browser else (STILL if still else MOTION))
         wants = (VIDEO, want) if sound and want in (STILL, MOTION) else (want,)   # 활성 칸이 영상·오디오면 영상 키가 먼저
-        for s in strings:
+        # 「+」(숫자 키패드·Shift+=)에 따로 준 동작이 없으면 「=」 와 같은 키
+        for s in [*strings, *(x[:-1] + "=" for x in strings if x.endswith("+"))]:
             cand = idx.get(s, [])
             for w in wants:  # 문맥이 딱 맞는 것 먼저(보드 화면에서는 보드 동작이 먼저, 뷰어 화면에서는 보드 동작을 안 쓴다)
                 for a in cand:

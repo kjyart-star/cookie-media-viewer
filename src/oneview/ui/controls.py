@@ -228,6 +228,7 @@ class ControlBar(QWidget):
     def __init__(self, sync, canvas, parent=None):
         super().__init__(parent)
         self.setObjectName("controlbar")
+        self.setAttribute(Qt.WA_StyledBackground, True)     # 테마의 바탕색을 실제로 칠한다(없으면 전체 화면에서 영상이 비친다)
         self.sync, self.canvas = sync, canvas
         self.time_fmt = timefmt.FORMATS[0]
         self.remaining = False
