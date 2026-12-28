@@ -18,6 +18,7 @@ from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QPainter 
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QMenu  # noqa: E402
 
+from oneview import app_version  # noqa: E402
 from oneview.__main__ import make_app  # noqa: E402
 
 
@@ -1942,8 +1943,9 @@ win.cfg.setValue("update_last", 0)
 win.updater.auto_check()
 check("업데이트: 자동 확인(켜짐·마지막 확인 없음) → 확인함", calls == [{"manual": False}], str(calls))
 win.cfg.setValue("update_last", _time.time())
+win.cfg.setValue("update_told", "999.0.0")
 win.updater.auto_check()
-check("업데이트: 하루 안에 다시 확인하지 않음", len(calls) == 1)
+check("업데이트: 새 버전을 알린 뒤 하루 안에는 다시 확인하지 않음", len(calls) == 1)
 win.cfg.setValue("update_last", _time.time() - 2 * 24 * 3600)
 win.updater.auto_check()
 check("업데이트: 이틀 지나면 다시 확인", len(calls) == 2)
@@ -1951,6 +1953,11 @@ win.cfg.setValue("update_auto", False)
 win.cfg.setValue("update_last", 0)
 win.updater.auto_check()
 check("업데이트: 자동 확인을 끄면 확인하지 않음", len(calls) == 2)
+win.cfg.setValue("update_auto", True)
+win.cfg.setValue("update_last", _time.time())
+win.cfg.setValue("update_told", app_version())
+win.updater.auto_check()
+check("업데이트: 업데이트를 마친 뒤(알린 버전=현재 버전)에는 바로 확인", len(calls) == 3)
 win.updater.check = real_check
 win.cfg.setValue("update_auto", True)
 from oneview.ui.prefs import SettingsDialog as _SD  # noqa: E402

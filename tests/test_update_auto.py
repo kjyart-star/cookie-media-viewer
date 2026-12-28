@@ -8,7 +8,7 @@ import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QApplication, QWidget
 
-from oneview import updater
+from oneview import app_version, updater
 from oneview.ui import update_ui
 
 
@@ -68,3 +68,17 @@ def test_skips_while_modal_window_open(ctl, monkeypatch):
     monkeypatch.setattr(QApplication, "activeModalWidget", staticmethod(lambda: modal))
     ctl._periodic()
     assert ctl.calls == []
+
+
+@pytest.mark.parametrize("told, checks", [
+    (app_version(), True),      # 업데이트를 마친 뒤
+    ("999.0.0", False),         # 더 새 버전을 알려 둔 상태 → 하루 쉼
+    (None, True),
+    ("깨진 값", True),
+])
+def test_rests_only_while_told_version_is_newer(ctl, told, checks):
+    ctl.cfg.setValue("update_last", time.time())
+    if told is not None:
+        ctl.cfg.setValue("update_told", told)
+    ctl.auto_check()
+    assert ctl.calls == ([False] if checks else [])
