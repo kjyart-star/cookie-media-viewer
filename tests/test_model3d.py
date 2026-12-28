@@ -567,7 +567,9 @@ def test_worker_loads_and_reports_errors(tmp_path, box):
     assert meta["tris"] == 1 and np.allclose(arr["pos"], TRI)
     box.wait(r, ("done",))
     pid = box.ld._p.pid
-    assert box.wait(box.ld.request(tmp_path / "bad.glb"), ("error",))[2]["code"] in ("bad", "version")
+    r = box.ld.request(tmp_path / "bad.glb")
+    assert box.wait(r, ("error",))[2]["code"] in ("bad", "version")
+    box.wait(r, ("done",))                                      # 끝나기 전에 다음 것을 보내면 일부러 새 프로세스로 바꾼다
     assert box.wait(box.ld.request(tmp_path / "none.glb"), ("error",))[2]["code"] == "missing"
     assert box.ld._p.pid == pid                                 # 오류가 나도 같은 프로세스를 계속 쓴다
 
