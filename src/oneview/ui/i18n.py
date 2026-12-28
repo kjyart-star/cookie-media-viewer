@@ -1280,7 +1280,7 @@ STR: dict[str, tuple[str, str]] = {
     "m3d.bg": ("배경", "Background"),
     "m3d.bg.d": ("3D 화면의 배경색을 고릅니다. 다음에 열 때도 기억합니다.", "Chooses the background of the 3D view. Remembered."),
     "m3d.bg.dark": ("어둡게", "Dark"),
-    "m3d.bg.mid": ("중간", "Medium"),
+    "m3d.bg.mid": ("중간", "Mid"),
     "m3d.bg.light": ("밝게", "Light"),
     "m3d.play": ("재생", "Play"),
     "m3d.pause": ("멈춤", "Pause"),

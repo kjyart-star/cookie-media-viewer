@@ -700,6 +700,7 @@ class ThumbDelegate(QStyledItemDelegate):
         if self.show_names:
             f = QFont(p.font())
             f.setPixelSize(11)
+            f.setBold(False)           # 배지의 굵은 글꼴이 이름까지 이어지지 않게
             p.setFont(f)
             fm = QFontMetrics(f)
             nr = QRect(round(box.left()), round(box.bottom()) + 5, tw, 16)
