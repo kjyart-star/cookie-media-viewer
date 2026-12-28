@@ -1,4 +1,4 @@
-"""업데이트 화면: 켤 때마다·1시간마다 자동 확인(지금 앱보다 새 버전을 알린 뒤에는 하루 쉼)·「업데이트 확인…」·새 버전 대화상자(릴리스 노트·지금/나중에/건너뛰기)·진행률.
+"""업데이트 화면: 켤 때마다·10분마다 자동 확인(지금 앱보다 새 버전을 알린 뒤에는 하루 쉼)·「업데이트 확인…」·새 버전 대화상자(릴리스 노트·지금/나중에/건너뛰기)·진행률.
 네트워크·교체 로직은 oneview/updater.py. 설정 키: update_auto(기본 켜짐) / update_skip(건너뛴 버전) / update_last(새 버전을 마지막으로 알린 시각, 초) / update_told(그때 알린 버전)."""
 from __future__ import annotations
 
@@ -165,18 +165,18 @@ class UpdateController(QObject):
 
     # ---- 확인 ----
     def start_auto(self):
-        """시작 직후 한 번, 그 뒤로 1시간마다 본다(앱을 며칠 켜 두거나 첫 확인이 네트워크 오류로 실패해도 알림이 오게)"""
+        """시작 직후 한 번, 그 뒤로 10분마다 본다(앱을 며칠 켜 두거나 첫 확인이 네트워크 오류로 실패해도 알림이 오게)"""
         QTimer.singleShot(8000, self.auto_check)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._periodic)
-        self._timer.start(3600 * 1000)
+        self._timer.start(600 * 1000)      # GitHub 는 로그인 없는 요청을 주소마다 1시간 60번까지 받는다: 앱 하나가 6번
 
     def _periodic(self):
         if not self.win._fs_on and QApplication.activeModalWidget() is None:   # 감상·다른 창 작업 중에는 다음 번으로 미룬다
             self.auto_check()
 
     def auto_check(self):
-        """켜져 있으면 확인. 단 알린 버전이 지금 앱보다 새것이면 하루 쉰다(「나중에」 를 고른 사람에게 매시간 묻지 않게). 업데이트를 마친 앱은 바로 확인"""
+        """켜져 있으면 확인. 단 알린 버전이 지금 앱보다 새것이면 하루 쉰다(「나중에」 를 고른 사람에게 10분마다 묻지 않게). 업데이트를 마친 앱은 바로 확인"""
         try:
             last = float(self.cfg.value("update_last", 0) or 0)
         except (TypeError, ValueError):

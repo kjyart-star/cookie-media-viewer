@@ -451,7 +451,7 @@ STR: dict[str, tuple[str, str]] = {
     "upd.open_dmg": ("이 앱이 있는 폴더에 쓸 수 없어 자동으로 바꿀 수 없습니다. 내려받은 설치 파일(dmg)을 열었으니 앱을 Applications 폴더로 끌어다 놓아 주세요.", "This app's folder is not writable, so it cannot be replaced automatically. The downloaded disk image was opened; drag the app into the Applications folder."),
     "upd.open_file": ("내려받은 파일을 열었습니다. 직접 설치해 주세요.", "The downloaded file was opened. Please install it yourself."),
     "set.update_auto": ("업데이트 자동 확인", "Check for updates automatically"),
-    "set.update_auto.d": ("켜 두면 앱을 켤 때와 그 뒤 1시간마다 새 버전이 있는지 확인합니다(새 버전을 알린 뒤에는 하루 쉽니다). 도움말 메뉴에서 언제든 직접 확인할 수 있습니다.", "When on, checks for a new version at launch and every hour (after announcing one, it waits a day). You can always check from the Help menu."),
+    "set.update_auto.d": ("켜 두면 앱을 켤 때와 그 뒤 10분마다 새 버전이 있는지 확인합니다(새 버전을 알린 뒤에는 하루 쉽니다). 도움말 메뉴에서 언제든 직접 확인할 수 있습니다.", "When on, checks for a new version at launch and every 10 minutes (after announcing one, it waits a day). You can always check from the Help menu."),
     "about.text": ("쿠키미디어 뷰어 {ver}\n영상·이미지·시퀀스 통합 비교 뷰어", "Cookie Media Viewer {ver}\nVideo, image and sequence compare viewer"),
     "help.title": ("단축키", "Shortcuts"),
     "help.col.key": ("키", "Key"),

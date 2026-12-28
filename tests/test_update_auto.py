@@ -1,4 +1,4 @@
-"""자동 업데이트 확인 주기: 1시간 타이머, 새 버전을 알린 뒤에만 하루 쉼, 감상·모달 창 중에는 미루기(네트워크 없음)"""
+"""자동 업데이트 확인 주기: 10분 타이머, 새 버전을 알린 뒤에만 하루 쉼, 감상·모달 창 중에는 미루기(네트워크 없음)"""
 import os
 import time
 
@@ -33,10 +33,10 @@ def _finish(c, status, **kw):
     c._checked(updater.CheckResult(status, "0.0.0", **kw))
 
 
-def test_start_auto_runs_hourly_timer(ctl):
+def test_start_auto_runs_ten_minute_timer(ctl):
     ctl.start_auto()
     assert ctl._timer.isActive()
-    assert ctl._timer.interval() == 3600 * 1000
+    assert ctl._timer.interval() == 600 * 1000
 
 
 def test_checks_again_until_newer_then_rests_a_day(ctl):
