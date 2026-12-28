@@ -1230,7 +1230,43 @@ b.slider.setValue(256); pump(100)
 big = b.delegate.cell()
 b.slider.setValue(96); pump(100)
 check("썸네일 크기 슬라이더가 격자 칸 크기를 바꿈", big.width() > b.delegate.cell().width() and b.view.gridSize().width() == b.delegate.cell().width())
-b.slider.setValue(160)
+b.slider.setValue(160); pump(100)
+check("아이콘 보기: 크기 조절이 보이고 실제 칸 크기를 바꿈",
+      b.slider.isVisible() and b.lbl_size.isVisible() and b.view.gridSize().width() == b.delegate.cell().width() < big.width())
+b.set_view_kind("table", save=False); pump(100)
+_w0 = win.size()
+win.resize(_w0.width() - 60, _w0.height()); pump(200)
+check("목록 보기: 크기 조절 숨김(창 크기를 바꿔도)", not b.slider.isVisible() and not b.lbl_size.isVisible())
+win.resize(_w0); b.set_view_kind("grid", save=False); pump(200)
+check("아이콘 보기로 돌아오면 크기 조절 다시 보임", b.slider.isVisible() and b.lbl_size.isVisible())
+_w0, _view0 = win.size(), b.view_kind
+
+
+def _kind_pos():
+    return [(q.x(), q.y()) for q in (x.mapTo(win, x.rect().topLeft()) for x in b.kind_btns.values())]
+
+
+for _wd in (800, 1000, 1280, 1600):
+    win.resize(_wd, _w0.height()); b.set_view_kind("grid", save=False); pump(250)
+    _g = _kind_pos()
+    b.set_view_kind("table", save=False); pump(250)
+    check(f"폭 {_wd}: 두 보기의 종류 단추가 보이고 같은 자리", all(x.isVisible() for x in b.kind_btns.values()) and _kind_pos() == _g,
+          f"{win.width()} {_g} {_kind_pos()}")
+win.resize(_w0); pump(250)
+_all = sorted(i.kind for i in b.model.items)
+for _k, _other in (("image", "video"), ("video", "image")):
+    click(b.kind_btns[_k])
+    _got = {i.kind for i in b.model.items}
+    check(f"목록 보기에서 {_k} 단추 클릭: 고른 종류만(폴더는 남고 소리 파일은 빠짐)",
+          b.view_kind == "table" and {_k, "folder"} <= _got and not {_other, "audio"} & _got, str(sorted(_got)))
+    _rows = [i.name for i in b.model.items]
+    b.set_view_kind("grid", save=False); pump(100)
+    _kept = [i.name for i in b.model.items] == _rows and b.kind_btns[_k].isChecked()
+    b.set_view_kind("table", save=False); pump(100)
+    check(f"보기 방식을 오가도 {_k} 선택 유지", _kept and [i.name for i in b.model.items] == _rows)
+click(b.kind_btns["all"])
+check("전체로 되돌림", sorted(i.kind for i in b.model.items) == _all)
+b.set_view_kind(_view0, save=False); pump(200)
 b.chk_names.setChecked(False); pump(100)
 h_off = b.delegate.cell().height()
 b.chk_names.setChecked(True); pump(100)

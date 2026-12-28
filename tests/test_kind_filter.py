@@ -47,9 +47,11 @@ def _kinds(b):
 
 
 def _pick(b, kind):
-    i = b.combo_kind.findData(kind)
-    b.combo_kind.setCurrentIndex(i)
-    b.combo_kind.activated.emit(i)
+    b.kind_btns[kind].click()
+
+
+def _on(b):
+    return [k for k, btn in b.kind_btns.items() if btn.isChecked()]
 
 
 def test_kinds_and_no_rescan(env):
@@ -60,9 +62,11 @@ def test_kinds_and_no_rescan(env):
     assert _kinds(b) == ["folder", "image", "seq"]
     _pick(b, "video")
     assert _kinds(b) == ["folder", "seq", "video"]
-    assert b.combo_kind.property("active") is True
+    assert _on(b) == ["video"]
+    _pick(b, "video")                    # 켜진 단추를 다시 눌러도 그대로
+    assert _on(b) == ["video"] and b.kind_filter == "video"
     _pick(b, "all")
-    assert _kinds(b) == everything and b.combo_kind.property("active") is False
+    assert _kinds(b) == everything and _on(b) == ["all"]
     assert b._gen == gen      # 디스크를 다시 읽지 않는다
 
 
@@ -95,7 +99,7 @@ def test_persists_over_folders_and_tabs_but_not_restart(env):
     settle()
     assert b.kind_filter == "video" and _kinds(b) == ["folder", "seq", "video"]
     other = B.Browser()
-    assert other.kind_filter == "all" and other.combo_kind.currentData() == "all"
+    assert other.kind_filter == "all" and _on(other) == ["all"]
     other.shutdown()
 
 
@@ -120,15 +124,15 @@ def test_empty_message_names_the_reason(env):
     assert b.empty.text() == tr("br.empty")
 
 
-def test_seq_mode_hides_combo_and_restores(env):
+def test_seq_mode_hides_buttons_and_restores(env):
     b, settle, _ = env
     _pick(b, "video")
     b.set_seq_only(True)
     settle()
-    assert b.combo_kind.isHidden() and _kinds(b) == ["folder", "seq"]
+    assert b.kindw.isHidden() and _kinds(b) == ["folder", "seq"]
     b.set_seq_only(False)
     settle()
-    assert not b.combo_kind.isHidden() and b.combo_kind.currentData() == "video"
+    assert not b.kindw.isHidden() and _on(b) == ["video"]
     assert _kinds(b) == ["folder", "seq", "video"]
 
 
@@ -140,9 +144,10 @@ def test_four_languages(env):
         for lang in ("ko", "en", "ja", "zh"):
             set_language(lang)
             b.retranslate()
-            assert b.combo_kind.currentData() == "image" and b.combo_kind.toolTip()
-            assert not b.combo_kind.currentText().startswith("br.")
-            texts.add(b.combo_kind.currentText())
+            btn = b.kind_btns["image"]
+            assert _on(b) == ["image"] and btn.toolTip()
+            assert not btn.text().startswith("br.") and btn.minimumWidth() >= btn.sizeHint().width()
+            texts.add(btn.text())
     finally:
         set_language(was)
     assert len(texts) == 4
@@ -169,3 +174,33 @@ def test_panel_and_viewer_neighbors(env, tmp_path, monkeypatch):
         assert {e.kind for e in w.panel.entries} == {"image", "seq"}
     finally:
         w.close()
+
+
+def test_view_menu_matches_buttons_per_window(env, tmp_path, monkeypatch):
+    from oneview.ui import actions as AC
+    from oneview.ui.main_window import MainWindow
+
+    monkeypatch.setenv("ONEVIEW_SETTINGS_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ONEVIEW_THUMB_DIR", str(tmp_path / "th"))
+    w, other = MainWindow(), MainWindow()
+    try:
+        def on(win):
+            return [k for k in ("all", "image", "video") if win.qact[f"kind_{k}"].isChecked()]
+
+        assert len(w.menus["view/kind"].actions()) == 3
+        assert all(not AC.KM.keys(f"kind_{k}") for k in ("all", "image", "video"))   # 기본 키 없음
+        assert {"kind_all", "kind_image", "kind_video"} <= w.BROWSER_KEYS          # 지정한 키는 썸네일 화면에서 동작
+        w.qact["kind_image"].trigger()
+        assert w.browser.kind_filter == "image" and w.browser.kind_btns["image"].isChecked() and on(w) == ["image"]
+        assert other.browser.kind_filter == "all" and on(other) == ["all"]
+        w.browser.kind_btns["video"].click()
+        assert on(w) == ["video"]
+        w.set_seq_mode(True)
+        assert not w.qact["kind_all"].isEnabled()
+        w.set_kind_filter("image")
+        assert w.browser.kind_filter == "video"
+        w.set_seq_mode(False)
+        assert w.qact["kind_all"].isEnabled() and on(w) == ["video"]
+    finally:
+        w.close()
+        other.close()

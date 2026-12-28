@@ -45,6 +45,11 @@ QToolButton[popupMode="2"] {{ padding-right: 20px; }}
 QToolButton#textbtn {{ padding: 0 8px; color: {FG}; }}
 QToolButton#textbtn[popupMode="2"] {{ padding-right: 20px; }}
 QToolButton#textbtn:checked {{ color: {ACCENT}; }}
+QToolButton#kindbtn {{ padding: 0 9px; background: {BG2}; border: 1px solid {LINE}; border-radius: 0; }}
+QToolButton#kindbtn[seg="first"] {{ border-right: none; border-top-left-radius: 4px; border-bottom-left-radius: 4px; }}
+QToolButton#kindbtn[seg="last"] {{ border-left: none; border-top-right-radius: 4px; border-bottom-right-radius: 4px; }}
+QToolButton#kindbtn:hover {{ background: {BG3}; }}
+QToolButton#kindbtn:checked {{ background: {ACCENT}; color: #1a1a1a; border-color: {ACCENT}; }}
 #modebar {{ background: {BG1}; border-bottom: 1px solid {LINE}; }}
 QToolButton#modebtn {{ padding: 0 18px; color: {FG_DIM}; font-size: 13px; border: 1px solid {LINE}; border-radius: 4px; }}
 QToolButton#modebtn:hover {{ background: {BG3}; color: {FG}; }}
@@ -60,7 +65,6 @@ QPushButton:default {{ border-color: {ACCENT}; }}
 QComboBox {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; padding: 1px 6px; min-height: 20px; }}
 QComboBox:hover {{ background: {BG3}; }}
 QComboBox:disabled {{ color: {FG_OFF}; }}
-QComboBox#kindbox[active="true"] {{ border-color: {ACCENT}; color: {ACCENT}; }}
 QComboBox::drop-down {{ border: none; width: 14px; }}
 QComboBox QAbstractItemView {{ background: {BG1}; border: 1px solid {LINE}; selection-background-color: {BG3};
   selection-color: {ACCENT}; outline: none; }}

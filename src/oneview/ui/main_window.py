@@ -394,6 +394,7 @@ class MainWindow(QMainWindow):
         self.aspect_acts[c.aspect_name()].setChecked(True)
         self.crop_acts[c.crop_name()].setChecked(True)
         self.bg_acts[self.board.bg].setChecked(True)
+        self._sync_kind_menu()
         self._chap_key = None  # 메뉴를 새로 만들었으면 챕터 동작의 켜짐·흐림을 다시 정한다
 
     # ---- 동적 하위 메뉴 ----
@@ -513,6 +514,7 @@ class MainWindow(QMainWindow):
         b.seqPrefsChanged.connect(self.panel.br.refresh_seq_prefs)   # 시퀀스 묶기·펼치기: 브라우저 <-> 패널이 같은 폴더를 같이 다시 나열
         self.panel.br.seqPrefsChanged.connect(b.refresh_seq_prefs)
         b.kindFilterChanged.connect(self.panel.br.set_kind_filter)   # 뷰어의 이전/다음도 거른 목록만 따라간다
+        b.kindFilterChanged.connect(self._sync_kind_menu)
         bd = self.boards
         bd.openRequested.connect(self.board_open_entry)
         bd.compareRequested.connect(self.board_compare)
@@ -925,7 +927,19 @@ class MainWindow(QMainWindow):
             self.browser.set_seq_only(on)
             self.panel.br.set_seq_only(on)
             self.controls.set_seq_mode(on)
+            self._sync_kind_menu()
         self._sync_modebar()
+
+    def set_kind_filter(self, kind: str):
+        """보기 > 종류 골라 보기(단추와 같은 상태). 「시퀀스」 모드에서는 거르지 않는다."""
+        if not self.seq_mode:
+            self.browser.set_kind_filter(kind)
+
+    def _sync_kind_menu(self, _kind=None):
+        for k in ("all", "image", "video"):
+            qa = self.qact[f"kind_{k}"]
+            qa.setChecked(k == self.browser.kind_filter)
+            qa.setEnabled(not self.seq_mode)
 
     def show_seq(self):
         """전환 줄 「시퀀스」: 시퀀스를 보는 중이면 그 화면 그대로, 아니면 목록(썸네일)으로"""
@@ -2329,7 +2343,7 @@ class MainWindow(QMainWindow):
         self._status()
 
     BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "sidebar_toggle", "ontop",
-                    "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
+                    "mode_viewer", "mode_browser", "mode_board", "mode_seq", "kind_all", "kind_image", "kind_video"}
     BOARD_KEYS = {"browser_toggle", "exit_fullscreen", "ontop", "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
 
     def _board_key_ok(self, a: Action) -> bool:

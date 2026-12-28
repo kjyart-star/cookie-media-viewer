@@ -27,7 +27,7 @@ from PySide6.QtGui import (
     QShortcut, QStandardItem, QStandardItemModel,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QSlider,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QSlider,
     QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QTabBar, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
@@ -42,7 +42,7 @@ from .sidebar import Sidebar
 ITEMS_MIME = "application/x-oneview-items"
 FOLDERS_MIME = places.FOLDERS_MIME
 SORTS = ("name", "mtime", "size", "kind")
-# 종류 거르기(도구 줄 콤보): 고른 값 -> 보이는 항목 종류. 시퀀스는 동영상처럼 재생되므로 양쪽 모두
+# 종류 거르기(도구 줄 단추·보기 메뉴):고른 값 -> 보이는 항목 종류. 시퀀스는 동영상처럼 재생되므로 양쪽 모두
 KIND_FILTERS = {"all": None, "image": ("folder", "image", "seq"), "video": ("folder", "video", "seq")}
 KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "audio": 4}
 PAD = 10
@@ -1227,11 +1227,20 @@ class Browser(QWidget):
         self.chk_seq.setFocusPolicy(Qt.NoFocus)
         self.chk_seq.toggled.connect(self.set_seq_group)
         if not compact:
-            self.combo_kind = QComboBox()
-            self.combo_kind.setObjectName("kindbox")
-            self.combo_kind.setFocusPolicy(Qt.NoFocus)
-            self.combo_kind.setSizeAdjustPolicy(QComboBox.AdjustToContents)
-            self.combo_kind.activated.connect(lambda _i: self.set_kind_filter(self.combo_kind.currentData()))
+            self.kindw = QWidget()           # 종류 거르기: 붙어 있는 단추 3개(하나만 선택)
+            self.kind_btns: dict[str, QToolButton] = {}
+            row = QHBoxLayout(self.kindw)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(0)
+            grp = QButtonGroup(self.kindw)
+            for k, seg in zip(KIND_FILTERS, ("first", "mid", "last")):
+                b = self.kind_btns[k] = _tb(obj="kindbtn")
+                b.setProperty("seg", seg)
+                b.setCheckable(True)
+                b.setChecked(k == self.kind_filter)
+                b.clicked.connect(lambda _c=False, k=k: self.set_kind_filter(k))
+                grp.addButton(b)
+                row.addWidget(b)
         self.search = _Search()
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(120)
@@ -1247,6 +1256,9 @@ class Browser(QWidget):
         bar = QHBoxLayout()   # 크기·정렬·이름·검색: 보통 화면에서는 위 줄 오른쪽에 이어 붙여 한 줄로 쓴다
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
+        if not compact:
+            bar.addWidget(self.kindw)
+            bar.addSpacing(6)
         bar.addWidget(self.lbl_size)
         bar.addWidget(self.slider)
         bar.addSpacing(6)
@@ -1255,7 +1267,6 @@ class Browser(QWidget):
         bar.addWidget(self.chk_names)
         if not compact:
             bar.addWidget(self.chk_seq)
-            bar.addWidget(self.combo_kind)
         if compact:
             bar.addWidget(self.search)
             bar.addWidget(self.lbl_count)
@@ -1333,6 +1344,7 @@ class Browser(QWidget):
             self._row_h = top.sizeHint().height()
             topw.setFixedHeight(self._row_h)
             self.crumbs.setMinimumWidth(60)
+            topw.installEventFilter(self)   # 도구 줄 배치는 이 폭이 실제로 바뀐 뒤에 다시 잰다
             self._build_finder_parts()
             rv.addWidget(topw)
             rv.addWidget(self.tabw)
@@ -1679,11 +1691,12 @@ class Browser(QWidget):
         self.b_order.setToolTip(T("browser_order"))
         self._order_text()
         if not self.compact:
-            self.combo_kind.clear()
-            for k in KIND_FILTERS:
-                self.combo_kind.addItem(tr(f"br.only.{k}"), k)
-            self.combo_kind.setCurrentIndex(list(KIND_FILTERS).index(self.kind_filter))
-            self.combo_kind.setToolTip(AC.plain_tip(tr("br.only"), tr("br.only.d")))
+            for k, b in self.kind_btns.items():
+                b.setText(tr(f"br.kind.{k}"))
+                b.setToolTip(T(f"kind_{k}"))
+                b.setMinimumWidth(0)
+                b.setMinimumWidth(b.sizeHint().width())   # 좁은 창에서도 글자가 잘리지 않게
+            self.kindw.setFixedWidth(sum(b.minimumWidth() for b in self.kind_btns.values()))   # 바로 아래 폭 계산에 새 글자 폭이 들어가게
             self.b_order.setMinimumWidth(self.b_order.sizeHint().width() + 4)
         self.chk_names.setText(tr("br.names"))
         self.chk_names.setMinimumWidth(self.chk_names.sizeHint().width() + 8)   # 한 줄 도구에서 옆 검색칸에 글자가 가려지지 않게
@@ -1910,7 +1923,7 @@ class Browser(QWidget):
             t.items = None
         if not self.compact:
             self.chk_seq.setVisible(not on)      # 이 모드에서는 묶기가 항상 켜짐
-            self.combo_kind.setVisible(not on)   # 이 모드에서는 종류로 거르지 않는다
+            self.kindw.setVisible(not on)        # 이 모드에서는 종류로 거르지 않는다
             self._relayout_bar()
         self.empty.setText(self._empty_text())
         if self.folder is not None:
@@ -1940,9 +1953,7 @@ class Browser(QWidget):
             return
         self.kind_filter = kind
         if not self.compact:
-            self.combo_kind.setCurrentIndex(list(KIND_FILTERS).index(kind))
-            self.combo_kind.setProperty("active", kind != "all")   # 거르는 중에는 강조색(theme: [active="true"])
-            self.combo_kind.style().polish(self.combo_kind)
+            self.kind_btns[kind].setChecked(True)
         self._rebuild()
         self.kindFilterChanged.emit(kind)
 
@@ -2406,9 +2417,12 @@ class Browser(QWidget):
         if self.compact or not hasattr(self, "barw"):
             return
         top = self.top_row
+        # 줄 배치와 묶음 폭은 늘 아이콘 보기 기준으로 잰다: 보기 방식을 바꿔도 종류 단추가 같은 자리에 있게
+        only_grid = (self.lbl_size, self.slider, self.chk_names)
+        self.barw.setMinimumWidth(0)
         self.slider.setFixedWidth(120)
-        self.slider.setVisible(True)
-        self.lbl_size.setVisible(True)
+        for w in only_grid:
+            w.setVisible(True)
         fixed = sum(w.sizeHint().width() for w in (self.b_sidebar, self.b_back, self.b_fwd, self.b_up, self.b_refresh, self.b_computer,
                                                   self.b_hidden, self.b_vlist, self.b_vgrid, self.b_compare, self.b_board, self.b_viewer))
         need = fixed + 20 + 6 + 8 + 8 + 8 + 12 + 320 + self.barw.sizeHint().width()   # 여백·간격 + 경로 최소 150
@@ -2419,7 +2433,14 @@ class Browser(QWidget):
             self.lbl_size.setVisible(False)
         elif two and over > 0:
             self.slider.setFixedWidth(120 - over)
-        if two == self._bar_two and self.row2.count() == (1 if two else 0):
+        if two and self.barw.sizeHint().width() + 20 > self.topw.width():   # 그래도 넘치면 파일명 표시도 잠시 숨긴다(글자가 눌리지 않게)
+            self.chk_names.setVisible(False)
+        width = self.barw.sizeHint().width()
+        if self.view_kind != "grid":   # 크기 조절·파일명 표시는 아이콘 보기에서만. 빈 자리는 묶음 끝에 남는다(왼쪽 정렬)
+            for w in only_grid:
+                w.setVisible(False)
+        self.barw.setMinimumWidth(0 if two else width)
+        if two ==self._bar_two and self.row2.count() == (1 if two else 0):
             return
         self._bar_two = two
         if two:
@@ -2525,8 +2546,6 @@ class Browser(QWidget):
             b.setChecked(kind == k)
             b.blockSignals(False)
         self.hdr_wrap.setVisible(kind == "table")
-        for w in (self.lbl_size, self.slider, self.chk_names):
-            w.setVisible(kind == "grid")
         self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff if kind == "table" else Qt.ScrollBarAsNeeded)
         self._apply_cell()
         self.view.doItemsLayout()
@@ -2768,6 +2787,11 @@ class Browser(QWidget):
         self.view.select_mode = mode and bool(self.selected_items())
         self._update_state()
         self.view.viewport().update()
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Resize and obj is getattr(self, "topw", None) and e.size().width() != e.oldSize().width():
+            self._relayout_bar()
+        return super().eventFilter(obj, e)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
