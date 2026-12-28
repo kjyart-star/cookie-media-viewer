@@ -138,6 +138,18 @@ class Entry:
         return self.seq is None and Path(source) == self.path
 
 
+def next_playable(entries: list[Entry], i: int, wrap: bool, skip=()) -> int | None:
+    """이어 재생할 다음 위치: entries[i] 가 소리면 다음 소리, 아니면 다음 영상·시퀀스(skip = 열리지 않은 파일 경로).
+    wrap 이면 끝에서 처음으로 돌고, 그런 것이 자기뿐이면 i 를 돌려준다. 없으면 None."""
+    want = ("audio",) if entries[i].kind == "audio" else ("video", "seq")
+    n = len(entries)
+    for j in range(i + 1, i + n + 1 if wrap else n):
+        e = entries[j % n]
+        if e.kind in want and e.path not in skip:
+            return j % n
+    return None
+
+
 def list_entries(folder, group: bool = True, expand=()) -> list[Entry]:
     """폴더의 미디어를 자연 정렬로 나열하되 시퀀스는 한 항목으로 묶는다.
     group=False 면 묶지 않고 전부 낱장, expand 는 낱장으로 펼칠 시퀀스들(seq_id)."""

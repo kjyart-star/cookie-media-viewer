@@ -22,14 +22,14 @@ from ..sync import SyncController
 from . import theme
 from . import actions as AC
 from .actions import KM, Action, Sep, Sub
-from .controls import SPEEDS, ControlBar
+from .controls import LOOP_ALL, LOOP_MODES, LOOP_NONE, LOOP_ONE, LOOP_ORDER, LOOP_PINGPONG, SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
 from . import batchrename, i18n, macfs, timefmt, windows
 from .i18n import tr
 from .board import Board
 from .boardtabs import BoardTabs
 from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal, kind_ok
-from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label
+from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label, next_playable
 from . import seqfps, thumbs
 from .. import player as player_mod
 from .filepanel import MIME, FilePanel
@@ -91,7 +91,8 @@ class MainWindow(QMainWindow):
         self._panel_w = 230
         self._opened_at = 0.0           # 방금 열었는지(더블클릭의 둘째 클릭이 뷰어를 바로 닫지 않게)
         self.folder_open = "thumbs"     # 폴더를 열면: thumbs(썸네일부터) | first(첫 파일부터)
-        self.autonext = False
+        self._auto_src = None           # 이어 재생이 마지막으로 연 것
+        self._auto_bad: set = set()     # 이어 재생 중 열리지 않은 파일(연달아 다시 열지 않게)
         self.deinterlace = False
         self._chapters: list[tuple[float, str]] = []
         self._chap_key = None
@@ -321,12 +322,16 @@ class MainWindow(QMainWindow):
                 if it.check and it.check != "toggle":
                     g = groups.setdefault(it.check, QActionGroup(self))
                     g.addAction(qa)
-                qa.triggered.connect(lambda _c=False, a=it: self._run_action(a))
+                if it.check == "loop":   # 메뉴는 고른 것으로 바꾼다(이미 고른 것을 다시 눌러도 그대로)
+                    qa.triggered.connect(lambda _c=False, a=it: self.set_loop_mode(LOOP_MODES.index(a.id)))
+                else:
+                    qa.triggered.connect(lambda _c=False, a=it: self._run_action(a))
                 m.addAction(qa)
                 self.qact[it.id] = qa
                 mark(it.menu)
         self._refresh_actions()
         self._bind_menu_refs()
+        self.controls.b_loop.setMenu(menus["play/loop"])   # 조작 막대 단추와 재생 메뉴가 같은 항목을 쓴다
 
     def _run_action(self, a: Action):
         if a.ctx == AC.BOARD and self.mode != "board":
@@ -344,14 +349,14 @@ class MainWindow(QMainWindow):
     def _bind_menu_refs(self):
         q = self.qact
         self.policy_acts = {k: q[f"policy_{k}"] for k in POLICIES}
-        self.loop_acts = [q[f"loop_{k}"] for k in ("none", "one", "all", "pingpong")]
+        self.loop_acts = [q[k] for k in LOOP_MODES]
         self.ch_acts = {k: q[f"ch_{k}"] for k in CHANNEL_NAMES}
         self.layout_acts = {k: q[f"layout_{k}"] for k in LAYOUTS}
         self.act_mute, self.act_labels, self.act_panel = q["mute"], q["labels"], q["panel_toggle"]
         self.act_full, self.act_top, self.act_sync = q["fullscreen"], q["ontop"], q["sync_view"]
         self.fmt_acts = {k: q[f"fmt_{k}"] for k in timefmt.FORMATS}
         self.act_remaining, self.act_slot_frame, self.act_osd = q["remaining"], q["slot_frame"], q["osd"]
-        self.act_autonext, self.act_plrepeat, self.act_deint = q["autonext"], q["playlist_repeat"], q["deinterlace"]
+        self.act_deint = q["deinterlace"]
         self.act_frame_all = q["frame_all"]
         self.act_seq_cache, self.act_cache_orig = q["seq_cache"], q["seq_cache_orig"]
         self.act_panel_thumbs = q["panel_thumbs"]
@@ -379,8 +384,6 @@ class MainWindow(QMainWindow):
         self.act_full.setChecked(self.isFullScreen())
         self.act_top.setChecked(self.always_on_top)
         self.act_sync.setChecked(c.sync_view)
-        self.act_autonext.setChecked(self.autonext)
-        self.act_plrepeat.setChecked(self.controls.loop_mode == 2)
         self.act_deint.setChecked(self.deinterlace)
         self.act_frame_all.setChecked(self.all_frames_now())
         self._sync_cache_menu()
@@ -472,7 +475,6 @@ class MainWindow(QMainWindow):
         s.changed.connect(self._tick)
         s.ended.connect(self._on_ended)
         ct.layoutRequested.connect(c.set_layout)
-        ct.loopModeChanged.connect(self.set_loop_mode)
         ct.timeFormatChanged.connect(self.set_time_format)
         ct.timeline.describe = self._hover_text
         ct.fpsChanged.connect(self.set_seq_fps)
@@ -540,7 +542,10 @@ class MainWindow(QMainWindow):
         player_mod.FRAME_ALL["seq"] = as_bool(q.value("frame_all_seq"), True)
         player_mod.FRAME_ALL["video"] = as_bool(q.value("frame_all_video"), False)
         self.act_frame_all.setChecked(self.all_frames_now())
-        self.set_loop_mode(as_int(q.value("loop_mode"), 0))
+        m = max(LOOP_NONE, min(LOOP_PINGPONG, as_int(q.value("loop_mode"), 0)))
+        if m == LOOP_NONE and as_bool(q.value("autonext")):
+            m = LOOP_ORDER
+        self.set_loop_mode(m, osd=False)
         self.seq_fps_default = seqfps.clamp(as_float(q.value("seq_fps_default"), seqfps.DEFAULT_FPS))
         self.controls.set_fps(self.seq_fps_default)
         self.toggle_labels(as_bool(q.value("labels"), True))
@@ -548,7 +553,6 @@ class MainWindow(QMainWindow):
         self.set_panel(as_bool(q.value("panel_on"), False))
         self._want_top = as_bool(q.value("always_on_top"))
         self.folder_open = "first" if str(q.value("folder_open", "thumbs")) == "first" else "thumbs"
-        self.set_autonext(as_bool(q.value("autonext")))
         self.panel.load(q)
         self._panel_mode_changed(self.panel.br.mode)
         self.browser.load(q)
@@ -622,7 +626,7 @@ class MainWindow(QMainWindow):
         q.setValue("time_remaining", self.controls.remaining)
         q.setValue("label_frame", self.overlay.show_frames)
         q.setValue("osd_on", self.overlay.osd)
-        q.setValue("loop_mode", self.controls.loop_mode)
+        q.setValue("loop_mode", LOOP_NONE if self.autonext else self.controls.loop_mode)
         q.setValue("frame_all_seq", player_mod.FRAME_ALL["seq"])
         q.setValue("frame_all_video", player_mod.FRAME_ALL["video"])
         q.setValue("seq_fps_default", self.seq_fps_default)
@@ -1034,6 +1038,7 @@ class MainWindow(QMainWindow):
         b = self.browser
         self.panel.br.set_sort(b.sort_key, b.sort_desc)
         self.panel.set_folder(b.folder)
+        self.panel.br.search.setText(b.search.text())   # 폴더를 옮기면 검색이 비워지므로 그 뒤에
 
     def open_from_browser(self, e: Entry):
         """썸네일을 열면 뷰어로. 뷰어의 이전/다음 파일은 브라우저의 현재 정렬·검색 순서를 따른다."""
@@ -1666,36 +1671,55 @@ class MainWindow(QMainWindow):
             s.set_ab(a if (a is not None and a < t) else None, t)
         self.say(tr("say.ab_a" if which == "a" else "say.ab_b", tc=theme.fmt_tc(round(t * s.fps), s.fps)))
 
-    def set_loop_mode(self, m: int):
-        """0 없음 / 1 한 개 / 2 전체(폴더 다음 파일로) / 3 핑퐁(끝에서 거꾸로, 처음에서 다시 앞으로)"""
-        m = max(0, min(3, int(m)))
+    def set_loop_mode(self, m: int, osd: bool = True):
+        """끝에서 할 동작(controls.LOOP_MODES): 0 멈춤 / 1 한 개 / 2 폴더 계속 반복 / 3 핑퐁(끝에서 거꾸로, 처음에서 다시 앞으로) / 4 폴더 순서대로"""
+        m = max(LOOP_NONE, min(LOOP_ORDER, int(m)))
         self.controls.set_loop_mode(m)
         self.loop_acts[m].setChecked(True)
-        self.act_plrepeat.setChecked(m == 2)
-        self.sync.set_loop(m == 1)
-        self.sync.set_pingpong(m == 3)
+        self.sync.set_loop(m == LOOP_ONE)
+        self.sync.set_pingpong(m == LOOP_PINGPONG)
+        if osd:
+            self.overlay.show_osd(LOOP_MODES[m], tr(f"act.{LOOP_MODES[m]}"))
 
     def _on_ended(self):
-        if self.controls.loop_mode == 2:
-            self.step_entry(1)
-            self.sync.play()
-        elif self.autonext and self._has_next():
-            self.step_entry(1)
-            self.sync.play()
-
-    def _has_next(self) -> bool:
-        p = self.canvas.player(self.canvas.active_slot)
+        """이어 재생: 영상·시퀀스는 다음 영상·시퀀스, 소리는 다음 소리(entries.next_playable)"""
+        mode = self.controls.loop_mode
+        if mode not in (LOOP_ALL, LOOP_ORDER):
+            return
+        slot = self.canvas.active_slot
+        p = self.canvas.player(slot)
         if p is None or p.source is None:
-            return False
-        es, i = self._neighbors(p.source)
-        return 0 <= i < len(es) - 1
+            return
+        src = p.source
+        if not p.failed:
+            self._auto_bad.clear()
+        elif src != self._auto_src:
+            return              # 사용자가 직접 연 깨진 파일에서는 넘어가지 않는다
+        es, i = self._neighbors(src)
+        if i < 0:
+            return
+        if p.failed:
+            self._auto_bad.add(es[i].path)
+        j = next_playable(es, i, mode == LOOP_ALL, self._auto_bad)
+        if j is None:
+            return
+        if j != i:              # 같은 종류가 자기뿐인 반복은 다시 열지 않고 처음부터
+            self._auto_src = es[j].source
+            self._load_entries([es[j]], slot)
+        self.sync.play()
+
+    @property
+    def autonext(self) -> bool:
+        return self.controls.loop_mode == LOOP_ORDER
 
     def set_autonext(self, on: bool):
-        self.autonext = bool(on)
-        self.act_autonext.setChecked(self.autonext)
+        if on:
+            self.set_loop_mode(LOOP_ORDER)
+        elif self.autonext:
+            self.set_loop_mode(LOOP_NONE)
 
     def set_playlist_repeat(self, on: bool):
-        self.set_loop_mode(2 if on else 0)
+        self.set_loop_mode(LOOP_ALL if on else LOOP_NONE)
 
     def toggle_mute(self):
         self.set_muted(not self.sync.muted)

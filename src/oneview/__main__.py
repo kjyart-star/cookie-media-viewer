@@ -118,7 +118,7 @@ def main() -> int:
     if "--update-now" in args:   # 숨은 옵션: 시험용. 새 버전이 있으면 묻지 않고 바로 내려받아 교체한다
         QTimer.singleShot(1500, lambda: win.updater.check(manual=False, auto_install=True))
     else:
-        win.updater.start_auto()   # 하루 1회(설정에서 끔)
+        win.updater.start_auto()   # 켤 때마다·1시간마다(설정에서 끔)
         from .ui.promo_remote import BannerUpdater
 
         BannerUpdater(win).start()  # 배너: 1시간마다(같은 설정으로 끔)

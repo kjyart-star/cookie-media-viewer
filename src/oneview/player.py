@@ -192,6 +192,7 @@ class Player:
         self._seq_list: Path | None = None  # 지금 열린 시퀀스 프레임 목록 파일(@목록) — 캐시로 교체하면 캐시 목록
         self._orig_list: Path | None = None  # 원본 프레임 목록(캐시 교체 전·후 모두 보관)
         self._cache_native: tuple[int, int] | None = None  # 줄여 만든 캐시를 보는 중일 때 원본 해상도(화면 배율을 원본 기준으로 두려고)
+        self.failed = False                 # mpv 가 지금 파일을 열지 못했다(깨진 파일)
         self.load_id = 0                    # load() 마다 1씩 늘어난다(캐시 컨트롤러가 열린 것이 바뀌었는지 알아본다)
         self._fallback_src: Path | None = None  # mpv 가 열다 실패하면 폴백 디코드할 원본
         self._native: tuple[int, int] | None = None  # GL 한계를 넘어 줄여서 읽는 중일 때 원본 해상도
@@ -213,12 +214,14 @@ class Player:
 
     def _on_end_file(self, event):
         src, self._fallback_src = self._fallback_src, None
-        if src is None or event.as_dict().get("reason") not in (b"error", "error"):
+        if event.as_dict().get("reason") not in (b"error", "error"):
             return
-        alt = decoders.fallback_decode(src)
+        alt = decoders.fallback_decode(src) if src is not None else None
         if alt is not None:
             self.m.loadfile(str(alt))
             self._pending = True
+        else:
+            self.failed = True
 
     # ---- 렌더 ----
     def create_render(self, get_proc_address):
@@ -265,6 +268,7 @@ class Player:
         self.m.reset_file()
         self.m.pause = True
         self.load_id += 1
+        self.failed = False
         self._orig_list = self._cache_native = None
         self._apply_opts({"framedrop": framedrop_value(FRAME_ALL["seq" if isinstance(source, Sequence) else "video"])})
         if self._native is not None:

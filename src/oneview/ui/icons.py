@@ -55,6 +55,15 @@ def _pingpong(p):
     p.drawPolygon(_poly((16.5, 9), (12, 5.5), (12, 12.5)))
 
 
+def _in_order(p):
+    """순서대로 재생: 목록 세 줄과 아래 화살표"""
+    for y in (4, 9, 14):
+        p.drawLine(QPointF(2.5, y), QPointF(9, y))
+    p.drawLine(QPointF(13.5, 3), QPointF(13.5, 12))
+    p.setBrush(p.pen().color())
+    p.drawPolygon(_poly((10.5, 10.5), (16.5, 10.5), (13.5, 15.5)))
+
+
 def _speaker(p):
     p.drawPolygon(_poly((2.5, 7), (5.5, 7), (9.5, 3.5), (9.5, 14.5), (5.5, 11), (2.5, 11)))
 
@@ -241,7 +250,7 @@ _DRAW = {
     "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
-    "loop_all": lambda p: _loop(p, "A"), "loop_pingpong": _pingpong, "volume": _volume, "mute": _mute,
+    "loop_all": lambda p: _loop(p, "A"), "loop_pingpong": _pingpong, "autonext": _in_order, "volume": _volume, "mute": _mute,
     "vm_list": _vm_list, "vm_small": _vm_small, "vm_large": _vm_large, "star": _star, "folder": _folder, "drive": _drive, "cloud": _cloud,
     "fullscreen": _fullscreen, "panel": _panel, "browser": _browser, "swap": _swap, "link": _link, "color": _color,
     "single": _l_single, "side": _l_side, "stack": _l_stack, "quad": _l_quad, "wipe": _l_wipe,
@@ -267,11 +276,12 @@ def _pixmap(name: str, color: str, size: int) -> QPixmap:
     return pm
 
 
-def icon(name: str, size: int = 18) -> QIcon:
-    key = f"{name}:{size}"
+def icon(name: str, size: int = 18, accent: bool = False) -> QIcon:
+    """accent: 체크할 수 없는 단추(메뉴 단추)를 켜진 색으로"""
+    key = f"{name}:{size}:{accent}"
     if key not in _cache:
         ic = QIcon()
-        ic.addPixmap(_pixmap(name, theme.FG, size), QIcon.Normal, QIcon.Off)
+        ic.addPixmap(_pixmap(name, theme.ACCENT if accent else theme.FG, size), QIcon.Normal, QIcon.Off)
         ic.addPixmap(_pixmap(name, theme.ACCENT, size), QIcon.Normal, QIcon.On)
         ic.addPixmap(_pixmap(name, theme.FG_OFF, size), QIcon.Disabled, QIcon.Off)
         ic.addPixmap(_pixmap(name, theme.FG_OFF, size), QIcon.Disabled, QIcon.On)

@@ -12,6 +12,7 @@ from . import actions as AC
 from .actions import KM
 from . import theme, waveform
 from .entries import seq_label
+from .icons import icon
 from .i18n import tr
 
 OSD_MS = 1500   # 화면 표시(OSD)를 보이는 시간
@@ -73,7 +74,7 @@ class SlotOverlay(QWidget):
 
     # ---- 화면 표시(OSD) ----
     def show_osd(self, kind: str, text: str, frac: float | None = None, sub: str = "", level: float = 1.0):
-        """kind: volume mute seek_f seek_b speed play pause. frac 는 막대(0~1), sub 는 작은 둘째 줄, level 은 스피커 파동 수."""
+        """kind: volume mute seek_f seek_b speed play pause, 또는 끝에서 할 동작의 아이콘 이름(loop_* autonext). frac 는 막대(0~1), sub 는 작은 둘째 줄, level 은 스피커 파동 수."""
         if not self.osd:
             return
         self.osd_event = {"kind": kind, "text": text, "frac": frac, "sub": sub, "level": level}
@@ -121,6 +122,8 @@ class SlotOverlay(QWidget):
         elif kind == "seek_b":
             p.drawPolygon(QPolygonF([pt(0.94, 0.2), pt(0.5, 0.5), pt(0.94, 0.8)]))
             p.drawPolygon(QPolygonF([pt(0.5, 0.2), pt(0.06, 0.5), pt(0.5, 0.8)]))
+        elif kind.startswith("loop_") or kind == "autonext":   # 조작 막대 단추와 같은 그림
+            p.drawPixmap(r.topLeft(), icon(kind, int(w)).pixmap(int(w), int(h)))
         else:   # speed: 계기판
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(col, max(2.0, w * 0.08), Qt.SolidLine, Qt.RoundCap))

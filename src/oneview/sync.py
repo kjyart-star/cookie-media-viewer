@@ -435,8 +435,11 @@ class SyncController(QObject):
         if ps and self._playing and self._dir < 0:
             pass  # 역재생은 _rev_step 이 처리
         elif ps and self._playing:
-            if all(p.eof for _, p in ps):
-                if self.pingpong:
+            if all(p.eof or getattr(p, "failed", False) for _, p in ps):
+                if all(getattr(p, "failed", False) for _, p in ps):   # 열리지 않은 파일: 되풀이하지 않고 끝난 것으로
+                    self._playing = False
+                    self.ended.emit()
+                elif self.pingpong:
                     self._pp_flip(-1, max(0.0, self.duration - 1.0 / self.fps))
                 elif self.loop:
                     self.seek_time(self.ab[0] or 0.0)

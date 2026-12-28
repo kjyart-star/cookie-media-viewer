@@ -155,6 +155,7 @@ ACTIONS: list = [
     A("goto", "play", lambda w: w.goto_position()),
     A("loop_none", "play/loop", lambda w: w.set_loop_mode(0), check="loop"),
     A("loop_one", "play/loop", lambda w: w.set_loop_mode(1), check="loop"),
+    A("autonext", "play/loop", lambda w: w.set_autonext(not w.autonext), check="loop"),   # 단축키는 켜기/끄기, 메뉴는 고르기
     A("loop_all", "play/loop", lambda w: w.set_loop_mode(2), check="loop"),
     A("loop_pingpong", "play/loop", lambda w: w.set_loop_mode(3), check="loop"),
     Sep("play"),
@@ -171,8 +172,7 @@ ACTIONS: list = [
     Sep("play"),
     A("file_prev", "play/playlist", lambda w: w.step_entry(-1)),
     A("file_next", "play/playlist", lambda w: w.step_entry(1)),
-    A("autonext", "play/playlist", lambda w: w.set_autonext(not w.autonext), check="toggle"),
-    A("playlist_repeat", "play/playlist", lambda w: w.set_playlist_repeat(not w.controls.loop_mode == 2), check="toggle"),
+    A("playlist_repeat", None, lambda w: w.set_playlist_repeat(not w.controls.loop_mode == 2), grp="play"),   # 메뉴에는 loop_all 하나, 지정한 단축키용
     Sep("play/playlist"),
     A("stop_clear", "play/playlist", lambda w: w.stop_and_clear()),
     A("chapter_next", "play/chapters", lambda w: w.chapter_step(1), ctx=MOTION),

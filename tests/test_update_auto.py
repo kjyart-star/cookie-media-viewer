@@ -1,4 +1,4 @@
-"""자동 업데이트 확인 주기: 1시간 타이머, 하루 1회·실패 시 재시도, 감상·모달 창 중에는 미루기(네트워크 없음)"""
+"""자동 업데이트 확인 주기: 1시간 타이머, 새 버전을 알린 뒤에만 하루 쉼, 감상·모달 창 중에는 미루기(네트워크 없음)"""
 import os
 import time
 
@@ -39,18 +39,22 @@ def test_start_auto_runs_hourly_timer(ctl):
     assert ctl._timer.interval() == 3600 * 1000
 
 
-def test_retries_after_error_then_once_a_day(ctl):
+def test_checks_again_until_newer_then_rests_a_day(ctl):
     ctl._periodic()
     assert ctl.calls == [False]
     _finish(ctl, "error", error_kind="network")
     ctl._periodic()
     assert ctl.calls == [False, False]
-    _finish(ctl, "current")
-    ctl._periodic()
-    assert len(ctl.calls) == 2
-    ctl.cfg.setValue("update_last", time.time() - update_ui.DAY)
+    _finish(ctl, "current")      # 「최신」 이었으면 다음 번에도 확인
     ctl._periodic()
     assert len(ctl.calls) == 3
+    ctl.cfg.setValue("update_skip", "9.9.9")   # 창을 띄우지 않고 「알림」 처리만 지난다
+    _finish(ctl, "newer", release=type("R", (), {"version": "9.9.9"})())
+    ctl._periodic()
+    assert len(ctl.calls) == 3
+    ctl.cfg.setValue("update_last", time.time() - update_ui.DAY)
+    ctl._periodic()
+    assert len(ctl.calls) == 4
 
 
 def test_skips_while_fullscreen(ctl):

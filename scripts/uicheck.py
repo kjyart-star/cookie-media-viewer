@@ -13,9 +13,10 @@ os.environ["ONEVIEW_SETTINGS_DIR"] = CFG
 os.environ.setdefault("ONEVIEW_THUMB_DIR", tempfile.mkdtemp(prefix="oneview-thumbs-"))
 os.environ.setdefault("ONEVIEW_CACHE_DIR", tempfile.mkdtemp(prefix="oneview-seqcache-"))   # 시퀀스 캐시 폴더 격리
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from PySide6.QtCore import QMimeData, QPoint, QPointF, QUrl, Qt  # noqa: E402
-from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent  # noqa: E402
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QTimer, QUrl, Qt  # noqa: E402
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QPainter  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QMenu  # noqa: E402
 
 from oneview.__main__ import make_app  # noqa: E402
 
@@ -134,12 +135,46 @@ key(Qt.Key_X)
 check("X 배속 내림", sync.speed == 1, str(sync.speed))
 key(Qt.Key_C); key(Qt.Key_Z)
 check("Z 배속 1", sync.speed == 1)
-click(ct.b_loop)
-check("반복 모드 한 개", ct.loop_mode == 1 and sync.loop)
-click(ct.b_loop); click(ct.b_loop)
-check("반복 모드 핑퐁(4단계)", ct.loop_mode == 3 and sync.pingpong and not sync.loop)
-click(ct.b_loop)
-check("반복 모드 순환", ct.loop_mode == 0 and not sync.loop and not sync.pingpong)
+
+
+def pick_loop(aid, capture=None):
+    """b_loop 를 눌러 뜬 메뉴에서 항목을 클릭. 메뉴에 보인 (이름들, 체크된 수)를 돌려준다."""
+    seen = []
+
+    def go():
+        m = next((w for w in app.topLevelWidgets() if isinstance(w, QMenu) and w.isVisible()), None)   # 숨김 모드의 팝업은 activePopupWidget 에 안 잡힌다
+        if m is None:
+            return
+        acts = m.actions()
+        seen.append((m.objectName(), [a.text() for a in acts], sum(a.isChecked() for a in acts)))
+        if capture:
+            pm = win.grab()
+            p = QPainter(pm)
+            p.drawPixmap(ct.b_loop.mapTo(win, QPoint(0, -m.sizeHint().height() - 2)), m.grab())   # 숨김 모드라 단추 위에 직접 겹쳐 그린다
+            p.end()
+            pm.save(str(OUT / capture))
+        QTest.mouseClick(m, Qt.LeftButton, Qt.NoModifier, m.actionGeometry(win.qact[aid]).center())
+        m.close()
+
+    QTimer.singleShot(400, go)
+    click(ct.b_loop)
+    pump(600)
+    return seen[0] if seen else ("", [], 0)
+
+
+menu = pick_loop("loop_one")
+check("반복 단추 → 메뉴 5개, 하나만 체크", len(menu[1]) == 5 and menu[2] == 1, str(menu))
+check("이 파일 무한 반복", ct.loop_mode == 1 and sync.loop and bool(ct.b_loop.styleSheet()))
+check("바꾸면 화면 표시", (win.overlay.osd_event or {}).get("kind") == "loop_one", str(win.overlay.osd_event))
+pick_loop("loop_pingpong")
+check("핑퐁 반복", ct.loop_mode == 3 and sync.pingpong and not sync.loop)
+pick_loop("autonext")
+check("폴더 영상 순서대로 재생", win.autonext and win.qact["autonext"].isChecked() and not sync.loop and not sync.pingpong and bool(ct.b_loop.styleSheet()))
+shot("01b_loop_order")
+pick_loop("autonext", "01c_loop_menu.png")
+check("체크된 항목을 다시 골라도 그대로", win.autonext)
+pick_loop("loop_none")
+check("끝에서 멈춤", ct.loop_mode == 0 and not sync.loop and not sync.pingpong and not ct.b_loop.styleSheet())
 key(Qt.Key_M)
 check("M 음소거", sync.muted)
 key(Qt.Key_M)
@@ -1646,30 +1681,46 @@ win.open_screenshot_dir()
 MW.QDesktopServices = real_ds
 check("스크린샷 폴더 열기(없으면 만들고 연다)", len(opened) == 1 and Path(opened[0]).is_dir(), str(opened))
 win.cfg.setValue("screenshot_dir", "")
-# 재생 목록: 자동 다음 재생·반복
+# 이어 재생: 짧은 영상 2개 사이에 이미지 1장을 두고 실제로 끝까지 재생한다
+import shutil as _sh, subprocess as _sp  # noqa: E402
+SEQD = Path(tempfile.mkdtemp())
+for n, c in (("1.mp4", "red"), ("3.mp4", "blue")):
+    _sp.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c={c}:s=320x240:d=1", "-pix_fmt", "yuv420p", str(SEQD / n)], check=True)
+_sp.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=green:s=320x240", "-frames:v", "1", str(SEQD / "2.png")], check=True)
+
+
+def now():
+    return cv.player(0).source.name
+
+
+for i in range(1, 4):        # 앞 구역에서 올린 비교 칸이 남아 있으면 그 영상이 끝날 때까지 기다리게 된다
+    win.clear_slot(i)
+cv.set_layout("single"); cv.set_active_slot(0)
 win.set_autonext(True)
 check("자동 다음 재생 토글", win.autonext and win.qact["autonext"].isChecked())
-win.panel.set_folder(MEDIA)
-wait(lambda: win.panel.ready and win.panel.folder == MEDIA and win.panel.br.model.items)
-cur0 = cv.player(0).source
-win._on_ended(); pump(600)
-check("영상 끝나면 다음 파일 자동 재생", cv.player(0).source != cur0 and win.panel.index_of(cv.player(0).source) == win.panel.index_of(cur0) + 1, str(cv.player(0).source))
-last_i = len(win.panel.entries) - 1
-win._load_entries([win.panel.entries[last_i]], 0); ready([0]); pump(300)
-last_src = cv.player(0).source
-win._on_ended(); pump(300)
-check("마지막 파일에서는 자동 재생이 멈춤(반복 없음)", cv.player(0).source == last_src)
+win.open_paths([str(SEQD / "1.mp4")], 0); ready([0])
+win.panel.set_folder(SEQD)
+wait(lambda: win.panel.ready and win.panel.folder == SEQD and len(win.panel.entries) == 3)
+sync.play()
+check("끝나면 이미지를 건너뛰고 다음 영상 재생", wait(lambda: now() == "3.mp4" and sync.playing), now())
+check("마지막 영상에서 멈춤", wait(lambda: not sync.playing and cv.player(0).eof) and now() == "3.mp4", f"{now()} {sync.playing}")
 win.set_playlist_repeat(True)
-check("재생 목록 반복 = 전체 반복", win.controls.loop_mode == 2 and win.qact["playlist_repeat"].isChecked() and win.qact["loop_all"].isChecked())
-win._on_ended(); pump(500)
-check("목록 반복: 끝에서 처음으로 돌아감", cv.player(0).source != last_src)
-win.set_playlist_repeat(False); win.set_autonext(False)
-check("목록 반복 해제", win.controls.loop_mode == 0 and not win.qact["playlist_repeat"].isChecked())
+check("폴더 영상 계속 반복 = 메뉴 체크", win.controls.loop_mode == 2 and win.qact["loop_all"].isChecked() and not win.qact["autonext"].isChecked())
+sync.play()
+check("계속 반복: 끝에서 처음으로", wait(lambda: now() == "1.mp4" and sync.playing), now())
+(SEQD / "4.mp4").write_bytes(b"broken" * 100)
+win.panel.br.reload()
+wait(lambda: win.panel.ready and len(win.panel.entries) == 4)
+win.open_paths([str(SEQD / "3.mp4")], 0); ready([0]); sync.play()
+check("다음 파일이 깨졌으면 건너뛰고 이어 감", wait(lambda: now() == "1.mp4" and sync.playing), f"{now()} {sync.playing}")
+win.step_entry(1); ready([0]); sync.pause()
+check("이전/다음 키는 이미지도 넘긴다", now() == "2.png", now())
+win.set_playlist_repeat(False)
+check("목록 반복 해제", win.controls.loop_mode == 0 and not win.qact["loop_all"].isChecked())
 # 챕터
 win.open_paths([str(A)], 0); ready([0]); pump(300)
 check("챕터 없으면 챕터 동작이 흐림", not win.qact["chapter_next"].isEnabled() and not win.menus["play/chapters"].menuAction().isEnabled()
       and win.controls.timeline.chapters == [], f"{win.qact['chapter_next'].isEnabled()} {win._chapters} {win.controls.timeline.chapters} {cv.player(0).source}")
-import shutil as _sh, subprocess as _sp  # noqa: E402
 CH = Path(tempfile.mkdtemp()) / "chap.mp4"
 meta = CH.parent / "chap.ffmeta"
 meta.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=Two\n"

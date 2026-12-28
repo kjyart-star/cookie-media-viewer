@@ -1,5 +1,5 @@
-"""업데이트 화면: 하루 1회 자동 확인·「업데이트 확인…」·새 버전 대화상자(릴리스 노트·지금/나중에/건너뛰기)·진행률.
-네트워크·교체 로직은 oneview/updater.py. 설정 키: update_auto(기본 켜짐) / update_skip(건너뛴 버전) / update_last(마지막 확인 시각, 초)."""
+"""업데이트 화면: 켤 때마다·1시간마다 자동 확인(새 버전을 알린 뒤에는 하루 쉼)·「업데이트 확인…」·새 버전 대화상자(릴리스 노트·지금/나중에/건너뛰기)·진행률.
+네트워크·교체 로직은 oneview/updater.py. 설정 키: update_auto(기본 켜짐) / update_skip(건너뛴 버전) / update_last(새 버전을 마지막으로 알린 시각, 초)."""
 from __future__ import annotations
 
 import sys
@@ -176,7 +176,7 @@ class UpdateController(QObject):
             self.auto_check()
 
     def auto_check(self):
-        """켜져 있고 마지막으로 성공한 확인이 하루 넘게 지났을 때만"""
+        """켜져 있고, 새 버전을 마지막으로 알린 지 하루 넘게 지났을 때만(「나중에」 를 고른 사람에게 매시간 묻지 않게)"""
         try:
             last = float(self.cfg.value("update_last", 0) or 0)
         except (TypeError, ValueError):
@@ -198,7 +198,7 @@ class UpdateController(QObject):
         self._busy = False
         manual = self._manual
         log(f"check result {res.status} cur={res.current} new={res.release.version if res.release else '-'} err={res.error_kind}:{res.error}")
-        if res.status != "error":
+        if res.status == "newer":       # 알린 뒤에만 하루 쉰다. 「최신」 이었을 때 쉬면 그 사이 나온 새 버전을 하루 늦게 안다
             self.cfg.setValue("update_last", time.time())
         if res.status == "error":
             if manual:

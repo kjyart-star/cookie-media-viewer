@@ -16,7 +16,9 @@ from .icons import icon
 from .timeline import ClickLabel, Timeline
 
 SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4, 8]
-LOOP_MODES = ["loop_none", "loop_one", "loop_all", "loop_pingpong"]
+# 번호 = 끝에서 할 동작(동작 id). 0~3 은 설정 loop_mode 그대로, 4(순서대로)는 설정에서는 loop_mode 0 + autonext
+LOOP_MODES = ["loop_none", "loop_one", "loop_all", "loop_pingpong", "autonext"]
+LOOP_NONE, LOOP_ONE, LOOP_ALL, LOOP_PINGPONG, LOOP_ORDER = range(5)
 
 
 class MiniSlider(QSlider):
@@ -211,7 +213,6 @@ class ColorPopup(QFrame):
 
 class ControlBar(QWidget):
     layoutRequested = Signal(str)
-    loopModeChanged = Signal(int)
     timeFormatChanged = Signal(str)  # timefmt.FORMATS 중 하나
     fpsChanged = Signal(float)
     frameInputRequested = Signal()   # 현재 위치 글의 프레임 숫자를 눌렀다
@@ -266,7 +267,8 @@ class ControlBar(QWidget):
         self.combo_speed.setCurrentIndex(SPEEDS.index(1))
         self.combo_speed.setFixedWidth(62)
         self.combo_speed.setFocusPolicy(Qt.NoFocus)
-        self.b_loop = tool("loop_none")
+        self.b_loop = tool("loop_none", size=40)   # 누르면 메뉴(main_window 가 붙인다). checkable 로 두면 메뉴를 여는 것만으로 체크가 뒤집힌다
+        self.b_loop.setPopupMode(QToolButton.InstantPopup)
         self.b_mute = tool("volume", checkable=True)
         self.vol = MiniSlider()
         self.vol.setRange(0, 100)
@@ -341,7 +343,6 @@ class ControlBar(QWidget):
         self.b_back.clicked.connect(lambda: sync.step(-1))
         self.b_fwd.clicked.connect(lambda: sync.step(1))
         self.combo_speed.activated.connect(lambda i: self.speedChanged.emit(SPEEDS[i]))
-        self.b_loop.clicked.connect(self.cycle_loop)
         self.b_mute.toggled.connect(self.muteToggled)
         self.vol.valueChanged.connect(self.volumeChanged)
         self.spin_fps.editingFinished.connect(self._fps_edited)
@@ -452,16 +453,11 @@ class ControlBar(QWidget):
         self.spin_fps.setValue(v)
         self.spin_fps.blockSignals(False)
 
-    def cycle_loop(self):
-        self.set_loop_mode((self.loop_mode + 1) % len(LOOP_MODES))
-        self.loopModeChanged.emit(self.loop_mode)
-
     def set_loop_mode(self, m: int):
         self.loop_mode = m
         name = LOOP_MODES[m]
-        self.b_loop.setIcon(icon(name))
+        self.b_loop.setIcon(icon(name, accent=m != LOOP_NONE))
         self.b_loop.setToolTip(AC.plain_tip(AC.BY_ID[name].name, AC.BY_ID["loop_cycle"].desc))
-        self.b_loop.setChecked(False)
         self.b_loop.setStyleSheet(f"QToolButton{{background:{theme.BG2};}}" if m else "")
 
     def sync_color_button(self):
