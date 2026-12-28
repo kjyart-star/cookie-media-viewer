@@ -472,7 +472,7 @@ class Sidebar(QWidget):
             if c is not None and c.parent() is it:
                 row = c.row() + 1
                 continue
-            it.insertRow(row, self._sub(n, p, ok, sec))
+            it.insertRow(row, [self._sub(n, p, ok, sec)])   # 목록으로 넘겨야 Qt 가 소유한다(항목 하나로 넘기면 곧 지워져 빈 줄이 된다)
             row += 1
         it.setData(ST_DONE, R_STATE)
         self._after_load()

@@ -24,10 +24,11 @@ from . import actions as AC
 from .actions import KM, Action, Sep, Sub
 from .controls import SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
-from . import batchrename, i18n, macfs, timefmt
+from . import batchrename, i18n, macfs, timefmt, windows
 from .i18n import tr
 from .board import Board
-from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal
+from .boardtabs import BoardTabs
+from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal, kind_ok
 from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label
 from . import seqfps, thumbs
 from .. import player as player_mod
@@ -75,12 +76,14 @@ class MainWindow(QMainWindow):
         self.canvas.wave_seek = self._seek_wave
         self.panel = FilePanel()
         self.browser = Browser(external_sidebar=True)   # 폴더 사이드바는 아래 가로 스플리터 맨 왼쪽에 놓는다
-        self.board = Board(self.cfg)
-        self.updater = UpdateController(self)
+        self.boards = BoardTabs(self.cfg)
+        others = windows.all_windows()
+        self.updater = others[0].updater if others else UpdateController(self, QApplication.instance())
+        self._closed = False
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
         self.stack.addWidget(self.browser)
-        self.stack.addWidget(self.board)
+        self.stack.addWidget(self.boards)
         self.mode = "viewer"            # viewer | browser | board
         self.seq_mode = False
         self._from_board = False        # 뷰어를 보드에서 열었으면 Esc 로 보드에 돌아간다
@@ -103,6 +106,9 @@ class MainWindow(QMainWindow):
         self._fs_saved = None           # 즉시 전체 화면 직전의 창 상태(복원용)
         self._fs_on = False             # 전체 화면 UI 상태(영상·이미지만, 조작 막대는 겹쳐서 잠깐)
         self._fs_cursor = False         # 커서를 숨겨 둔 상태인가(override cursor 균형용)
+        self._nav_win = None            # 마우스 뒤로·앞으로를 받는 창(QWindow)
+        self._nav_fwd = None            # 「뒤로」로 떠난 화면 (모드, 폴더): 「앞으로」가 되돌아갈 곳
+        self._nav_swipe_at = 0.0
         self._fs_gpos = None            # 마지막으로 마우스가 있던 전역 좌표
         self._fs_timer = QTimer(self)
         self._fs_timer.setSingleShot(True)
@@ -153,6 +159,18 @@ class MainWindow(QMainWindow):
         self._sync_menu_state()
         self._layout_changed(self.canvas.layout)
         self._tick()
+        windows.add(self)
+
+    @property
+    def board(self) -> Board:
+        """지금 보이는 보드 탭"""
+        return self.boards.current
+
+    def new_window(self):
+        return windows.open_new(self)
+
+    def quit_app(self):
+        windows.quit_all()
 
     # ================= 구성 =================
     def _build_status(self):
@@ -398,7 +416,7 @@ class MainWindow(QMainWindow):
 
     def open_board_file(self, p):
         self.show_board()
-        self.board.open_board(Path(p))
+        self.boards.open_file(p)
 
     def _fill_language(self, m):
         """도움말 > 언어 / Language: 각 언어는 항상 자기 글자로, 현재 설정에 체크. 설정 창의 콤보와 같은 상태."""
@@ -488,10 +506,12 @@ class MainWindow(QMainWindow):
         b.viewerRequested.connect(self.show_viewer)
         b.slotDropped.connect(self.load_into_slot)
         b.folderChanged.connect(lambda _f: self._update_title())
+        b.folderChanged.connect(self._nav_folder_changed)
         b.boardRequested.connect(self.send_to_board)
         b.seqPrefsChanged.connect(self.panel.br.refresh_seq_prefs)   # 시퀀스 묶기·펼치기: 브라우저 <-> 패널이 같은 폴더를 같이 다시 나열
         self.panel.br.seqPrefsChanged.connect(b.refresh_seq_prefs)
-        bd = self.board
+        b.kindFilterChanged.connect(self.panel.br.set_kind_filter)   # 뷰어의 이전/다음도 거른 목록만 따라간다
+        bd = self.boards
         bd.openRequested.connect(self.board_open_entry)
         bd.compareRequested.connect(self.board_compare)
         bd.message.connect(self.say)
@@ -583,14 +603,14 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if self._nav_win is not self.windowHandle():    # 창 단위로 받아 어느 위젯 위에서 눌러도 같게(앱 전체 필터보다 이벤트가 적다)
+            self._nav_win = self.windowHandle()
+            self._nav_win.installEventFilter(self)
         if getattr(self, "_want_top", False):
             self._want_top = False
             self.set_always_on_top(True)
 
-    def closeEvent(self, e):
-        if not self.board.confirm_discard():
-            e.ignore()
-            return
+    def _save_settings(self):
         q = self.cfg
         q.setValue("geometry", self._fs_saved["state"] if self._fs_manual else self.saveGeometry())
         q.setValue("volume", self.sync.volume)
@@ -616,13 +636,32 @@ class MainWindow(QMainWindow):
         self.panel.save(q)
         self.browser.save(q)
         q.sync()
+
+    def closeEvent(self, e):
+        if self._closed:
+            super().closeEvent(e)
+            return
+        if not windows.confirmed and not self.boards.confirm_all():
+            e.ignore()
+            return
+        self._save_settings()
+        self._closed = True
+        last = windows.remove(self)     # 남은 창이 있으면 공유 자원(썸네일·보드 읽기)은 끄지 않는다
+        if not last and self._fs_on:
+            self._fs_leave()
+        KM.changed.disconnect(self._keys_changed)
         self.overlay.waves.shutdown()
         self.browser.shutdown()
-        self.board.shutdown()
-        thumbs.shared().shutdown()
+        self.panel.br.shutdown()
+        if last:
+            self.board.shutdown()
+            thumbs.shutdown_shared()
         self.canvas.shutdown()
         self.seqcache.shutdown()   # mpv 가 닫힌 뒤 캐시 폴더를 지운다
         super().closeEvent(e)
+        if not last:
+            self.boards.release()
+            self.deleteLater()
 
     def set_policy(self, key):
         self._seq_policy = key if key in POLICIES else "always"
@@ -780,6 +819,7 @@ class MainWindow(QMainWindow):
 
     def _mode_changed(self):
         """화면 전환 뒤 공통 정리: 전환 줄 표시·메뉴 확인 표시·제목"""
+        self._nav_fwd = None
         self._sync_modebar()
         self._layout_split()
         self._update_title()
@@ -806,7 +846,7 @@ class MainWindow(QMainWindow):
         self.sync.pause()
         self.mode = "board"
         self._from_board = False
-        self.stack.setCurrentWidget(self.board)
+        self.stack.setCurrentWidget(self.boards)
         self.panel.setVisible(False)
         self.controls.setVisible(False)
         self.board.view.setFocus()
@@ -924,6 +964,52 @@ class MainWindow(QMainWindow):
         else:
             self.show_browser()
 
+    def _nav_event(self, ev) -> bool:
+        """마우스 옆 버튼(뒤로·앞으로). 맥에서는 마우스 프로그램이 버튼 대신 쓸기 동작으로 보내기도 한다(왼쪽 180 = 뒤로, 오른쪽 0 = 앞으로)."""
+        t = ev.type()
+        if t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick) \
+                and ev.button() in (Qt.BackButton, Qt.ForwardButton):
+            if t == QEvent.MouseButtonPress:
+                self.nav(ev.button() == Qt.BackButton)
+            return True
+        if t == QEvent.NativeGesture and ev.gestureType() == Qt.SwipeNativeGesture and ev.value() in (0.0, 180.0):
+            if time.monotonic() - self._nav_swipe_at > 0.05:     # 한 번 누름을 시작·끝 두 신호로 보내는 프로그램이 있다
+                self.nav(ev.value() == 180.0)
+            self._nav_swipe_at = time.monotonic()   # nav 가 오래 걸려도 밀려 있던 둘째 신호를 거르게 끝난 뒤에 잰다
+            return True
+        return False
+
+    def _nav_folder_changed(self, folder):
+        if self._nav_fwd is not None and self._nav_fwd[1] != folder:
+            self._nav_fwd = None        # 다른 폴더로 갔으면 「앞으로」는 폴더 기록만 따른다
+
+    def nav(self, back: bool):
+        """뒤로: 전체 화면 해제 → 뷰어·보드에서 썸네일로 → 앞서 보던 폴더. 앞으로: 그 반대."""
+        if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+            return
+        if self.isFullScreen():
+            if back:
+                self.toggle_fullscreen()
+        elif self.mode == "browser":
+            to, self._nav_fwd = self._nav_fwd, None
+            if back:
+                self.browser.go_back()
+            elif to is not None and to[1] == self.browser.folder:
+                self.show_viewer() if to[0] == "viewer" else self.show_board()
+            else:
+                self.browser.go_forward()
+        elif back:
+            if self.mode == "board" and self.board.popup is not None:
+                self.board.close_popup()
+                return
+            was = self.mode
+            if was == "viewer":
+                self.back_to_browser()
+            else:
+                self.show_browser(self.browser.folder)
+            if self.mode == "browser":
+                self._nav_fwd = (was, self.browser.folder)
+
     def toggle_browser(self):
         if self.mode == "viewer":
             self.show_browser()
@@ -955,7 +1041,13 @@ class MainWindow(QMainWindow):
             self._panel_follow_browser()
         self._opened_at = time.monotonic()
         self.show_viewer()
-        self._load_entries([e], self.canvas.active_slot)
+        for i in range(1, MAX_SLOTS):       # 앞서 비교하던 칸은 비우고 이 파일 하나만 한 장 보기로
+            if self.canvas.player(i) is not None:
+                self.canvas.clear(i)
+                self.sync.offsets[i] = 0
+        if self.canvas.layout != "single":
+            self.canvas.set_layout("single")
+        self._load_entries([e], 0)
         self._add_recent(e.path)
         self.cfg.setValue("last_dir", str(self.browser.folder or e.path.parent))
 
@@ -1047,6 +1139,8 @@ class MainWindow(QMainWindow):
             es = [e for e in list_entries(parent) if e.seq is not None]
         else:
             es = list_entries(parent, **self.prefs.kwargs(parent))
+        if not self.seq_mode:   # 패널 목록을 못 쓸 때도 종류 거르기는 지킨다(지금 연 파일은 남긴다)
+            es = [e for e in es if kind_ok(self.browser.kind_filter, e.kind) or e.matches(src)]
         return es, next((k for k, e in enumerate(es) if e.matches(src)), -1)
 
     def step_entry(self, delta: int):
@@ -1223,6 +1317,8 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, ev):
         if self._fs_on and self._fs_event(obj, ev):
             return True
+        if obj is self._nav_win:
+            return self._nav_event(ev)
         if obj is self.canvas and ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton and self._pill_press(ev):
             return True
         if obj is self.canvas and ev.type() == QEvent.MouseMove and self._pill_move(ev):
@@ -2078,6 +2174,8 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, e):
         super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and self.isActiveWindow():
+            windows.touch(self)
         # 시스템이 직접 전체 화면을 끝낸 경우(맥 ⌃⌘F·초록 단추 등)에도 UI 를 되돌린다
         if e.type() != QEvent.WindowStateChange:
             return
@@ -2097,7 +2195,7 @@ class MainWindow(QMainWindow):
         if h:
             h.setFlag(Qt.WindowStaysOnTopHint, bool(on))
         self.act_top.setChecked(self.always_on_top)
-        self.board.set_top(self.always_on_top)
+        self.boards.set_top(self.always_on_top)
 
     def show_shortcuts(self):
         ShortcutsDialog(self).exec()
@@ -2177,7 +2275,7 @@ class MainWindow(QMainWindow):
             self.controls.retranslate()
             self.panel.retranslate()
             self.browser.retranslate()
-            self.board.retranslate()
+            self.boards.retranslate()
             self._retranslate_modebar()
             KM.save(self.cfg)
 
@@ -2249,12 +2347,16 @@ class MainWindow(QMainWindow):
         """언어를 바꾸고 화면 문구를 즉시 다시 만든다(메뉴·버튼·풍선·목록 머리·라벨)."""
         self.cfg.setValue("lang", setting)
         i18n.set_language(setting)
+        for w in dict.fromkeys([self, *windows.all_windows()]):
+            w._retranslate_all()
+
+    def _retranslate_all(self):
         self._build_menus()
         self._sync_menu_state()
         self.controls.retranslate()
         self.panel.retranslate()
         self.browser.retranslate()
-        self.board.retranslate()
+        self.boards.retranslate()
         self._retranslate_modebar()
         self._update_title()
         self.overlay.update()

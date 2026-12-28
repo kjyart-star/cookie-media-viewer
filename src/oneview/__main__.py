@@ -19,6 +19,14 @@ class CookieApp(QApplication):
             if path:
                 self.fileOpened.emit(path)
             return True
+        if e.type() == QEvent.Quit:     # 종료(⌘Q·Dock): 모든 창의 보드를 먼저 묻고, 취소면 아무 창도 닫지 않는다
+            from .ui import windows
+
+            if not windows.confirm_all():
+                e.ignore()
+                return True
+            with windows.no_ask():
+                return super().event(e)
         return super().event(e)
 
     def eventFilter(self, obj, e):
@@ -62,7 +70,9 @@ def _hold_windows_mutex():
 
 def wire_open(app, win, paths):
     """Finder「다음으로 열기」·Dock(fileOpened)·명령행 인자를 뷰어로 잇는다(모두 open_paths -> 열린 뒤 자동 재생). 인자가 없으면 마지막 폴더의 Finder 화면."""
-    app.fileOpened.connect(lambda p: win.open_paths([p]))
+    from .ui import windows
+
+    app.fileOpened.connect(lambda p: windows.current(win).open_paths([p]))
     if paths:
         QTimer.singleShot(0, lambda: win.open_paths(paths))
     else:

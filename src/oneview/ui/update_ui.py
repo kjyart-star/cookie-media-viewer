@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import app_version, updater
+from . import windows
 from .i18n import tr
 from .settings import as_bool
 
@@ -137,13 +138,19 @@ class UpdateDialog(QDialog):
 
 
 class UpdateController(QObject):
-    def __init__(self, win):
-        super().__init__(win)
-        self.win = win
+    def __init__(self, win, parent=None):
+        super().__init__(parent if parent is not None else win)
+        self._win = win
+        self.shared = parent is not None    # 창이 여럿이면 하나를 함께 쓴다
         self._busy = False
         self._check_thread = None
         self._install = None
         self._dlg = None
+
+    @property
+    def win(self):
+        """알림을 띄울 창: 함께 쓸 때는 지금 쓰는 창"""
+        return windows.current(self._win) if self.shared else self._win
 
     # ---- 설정 ----
     @property
@@ -254,6 +261,11 @@ class UpdateController(QObject):
                 dlg.accept()
             self._info(tr("upd.open_dmg") if p.kind == "mac_open" else tr("upd.open_file"))
             return
+        if not windows.confirm_all():       # 교체 전에 모든 창의 보드 저장 확인. 취소면 업데이트하지 않는다
+            log("apply cancelled: unsaved board")
+            if dlg:
+                dlg.accept()
+            return
         try:
             if p.kind == "mac_swap":
                 updater.launch_swap(p.app, p.new_app, p.path)
@@ -265,5 +277,8 @@ class UpdateController(QObject):
         log("swap launched, quitting")
         if dlg:
             dlg.accept()
-        self.win.close()
+        if windows.all_windows():
+            windows.close_all()
+        else:
+            self.win.close()
         QTimer.singleShot(0, QApplication.quit)

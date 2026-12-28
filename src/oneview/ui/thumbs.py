@@ -493,6 +493,13 @@ def shared() -> ThumbManager:
     return _shared
 
 
+def shutdown_shared():
+    """마지막 창을 닫을 때. 그 뒤에 창을 또 만들면 새 관리자를 쓴다."""
+    global _shared
+    shared().shutdown()
+    _shared = None
+
+
 # ---------------- 원본 해상도 한 장 뽑기(보드용) ----------------
 _grab_lock = threading.Lock()
 _grab_loader: _Loader | None = None

@@ -32,7 +32,7 @@ class BoardPopup(QWidget):
         self.order: list = []
         self.zrel = 1.0                  # 화면 맞춤 대비 배율
         self.pan = QPointF(0, 0)         # 맞춤 위치에서 옮긴 만큼(화면 px)
-        self._press = None               # (누른 위치, 그때의 pan, 움직였나)
+        self._press = None               # (마지막 위치, 움직였나)
         self.vid: Canvas | None = None   # 영상 항목을 재생 중인 캔버스(그림 자리에 겹침, 마우스는 팝업이 받음)
         self._vid_started = False
         self.b_viewer = QToolButton(self)
@@ -212,17 +212,17 @@ class BoardPopup(QWidget):
 
     def mousePressEvent(self, e):
         self.setFocus()
-        if e.button() == Qt.LeftButton:
-            self._press = (e.position(), QPointF(self.pan), False)
+        if e.button() in (Qt.LeftButton, Qt.MiddleButton):
+            self._press = (e.position(), False)
         e.accept()
 
     def mouseMoveEvent(self, e):
-        if self._press is not None and (e.buttons() & Qt.LeftButton):
-            p0, pan0, moved = self._press
-            d = e.position() - p0
+        if self._press is not None and (e.buttons() & (Qt.LeftButton | Qt.MiddleButton)):
+            last, moved = self._press
+            d = e.position() - last
             if moved or abs(d.x()) + abs(d.y()) > CLICK_SLOP:
-                self._press = (p0, pan0, True)
-                self.pan = pan0 + d
+                self._press = (e.position(), True)
+                self.pan = self.pan + d         # 조금씩 더한다: 가운데 버튼을 누른 채 휠이 돌아 배율이 바뀌어도 튀지 않게
                 self.setCursor(Qt.ClosedHandCursor)
                 self._place_video()
                 self.update()
@@ -231,7 +231,7 @@ class BoardPopup(QWidget):
     def mouseReleaseEvent(self, e):
         pr, self._press = self._press, None
         self.unsetCursor()
-        if pr is not None and not pr[2] and e.button() == Qt.LeftButton and self.item is not None \
+        if pr is not None and not pr[1] and e.button() == Qt.LeftButton and self.item is not None \
                 and not self.image_rect().contains(e.position()):
             self.close_popup()          # 그림 바깥 클릭
         e.accept()

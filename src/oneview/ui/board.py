@@ -19,6 +19,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
+import shiboken6
 from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QCursor, QFont, QGuiApplication, QImage, QImageReader, QPainter, QPen, QPixmap, QPolygonF,
@@ -196,6 +197,11 @@ class PixCache:
     def has(self, key) -> bool:
         return any((key, lv) in self.d for lv in LEVELS)
 
+    def drop(self, keys):
+        for k in [k for k in self.d if k[0] in keys]:
+            v = self.d.pop(k)
+            self.bytes -= v.width() * v.height() * 4
+
     def clear(self):
         self.d.clear()
         self.bytes = 0
@@ -211,7 +217,10 @@ class _Job(QRunnable):
             img, nat = self.ld.decode(self.src, self.level)
         except Exception:  # noqa: BLE001
             img, nat = None, None
-        self.ld.done.emit(self.src.key, self.level, img, nat)
+        try:
+            self.ld.done.emit(self.src.key, self.level, img, nat)
+        except RuntimeError:            # 앱이 먼저 끝났다
+            pass
 
 
 class BoardLoader(QObject):
@@ -889,6 +898,8 @@ class Board(QWidget):
     changed = Signal()                      # 제목·변경 표시가 바뀜
     message = Signal(str)
     topToggled = Signal(bool)
+    newRequested = Signal()                 # 「새 보드」: 탭 컨테이너가 새 탭으로
+    openFileRequested = Signal(object)      # 「열기…」에서 고른 Path: 어느 탭에 열지는 탭 컨테이너가
 
     def __init__(self, cfg=None, parent=None):
         super().__init__(parent)
@@ -909,11 +920,12 @@ class Board(QWidget):
         self.loader.done.connect(self._on_loaded)
         self.loader.duration.connect(self._on_duration)
         self.scene.selectionChanged.connect(self._sel_changed)
-        self.undo.cleanChanged.connect(lambda _c: self.changed.emit())
-        self.undo.indexChanged.connect(lambda _i: self._after_change())
+        # 보드가 파괴될 때 QUndoStack 소멸자도 신호를 보낸다(그때 scene 은 이미 없다)
+        self.undo.cleanChanged.connect(lambda _c: shiboken6.isValid(self.scene) and self.changed.emit())
+        self.undo.indexChanged.connect(lambda _i: shiboken6.isValid(self.scene) and self._after_change())
 
         # ---- 조작 줄(캔버스 위에는 아무것도 띄우지 않고, 꼭 필요한 것만 위쪽 한 줄. 나머지는 우클릭 메뉴) ----
-        self.b_open_board, self.b_save = _tb(), _tb()
+        self.b_new_board, self.b_open_board, self.b_save = _tb(), _tb(), _tb()
         self.b_fit, self.b_fit_sel = _tb(), _tb()
         self.b_arrange = _tb()
         self.b_arrange.setPopupMode(QToolButton.InstantPopup)
@@ -925,6 +937,7 @@ class Board(QWidget):
         self._top = False
         self.lbl_stats = QLabel()
         self.lbl_stats.setObjectName("brcount")
+        self.b_new_board.clicked.connect(lambda _c=False: self.newRequested.emit())
         self.b_open_board.clicked.connect(self.open_dialog)
         self.b_save.clicked.connect(self.save)
         self.b_fit.clicked.connect(self.fit_all)
@@ -932,7 +945,7 @@ class Board(QWidget):
         row1 = QHBoxLayout()
         row1.setContentsMargins(10, 6, 10, 6)
         row1.setSpacing(2)
-        for w in (self.b_open_board, self.b_save):
+        for w in (self.b_new_board, self.b_open_board, self.b_save):
             row1.addWidget(w)
         row1.addSpacing(10)
         for w in (self.b_fit, self.b_fit_sel, self.b_arrange):
@@ -951,7 +964,7 @@ class Board(QWidget):
     # ================= 글·풍선 =================
     def retranslate(self):
         T = AC.tip
-        for b, k, t in ((self.b_open_board, "board_open", "board.open"), (self.b_save, "board_save", "board.save"),
+        for b, k, t in ((self.b_new_board, "board_new", "act.board_new"), (self.b_open_board, "board_open", "board.open"), (self.b_save, "board_save", "board.save"),
                         (self.b_fit, "board_fit", "board.fit"), (self.b_fit_sel, "board_fit_sel", "board.fit_sel"),
                         (self.b_arrange, "board_pack", "board.arrange")):
             b.setText(tr(t))
@@ -1046,7 +1059,8 @@ class Board(QWidget):
                 i.missing = True
                 i.update()
         else:
-            self.cache.put(key, level, QPixmap.fromImage(img))
+            if its and (key, level) not in self.cache.d:      # 읽기는 모든 탭·창이 함께 쓴다: 그 항목이 있는 보드만, 한 번만
+                self.cache.put(key, level, QPixmap.fromImage(img))
             for i in its:
                 if not i.nat_known and nat:
                     i.set_nat(nat)
@@ -1077,7 +1091,7 @@ class Board(QWidget):
         unknown = [i for i in items if not i.nat_known]
         if unknown:
             self._batches.append({"items": items, "at": center, "first": first, "t": 0})
-            QTimer.singleShot(20000, self._batch_check)
+            QTimer.singleShot(20000, self, self._batch_check)
         else:
             self._place(items, center, first)
         for it in items:
@@ -1662,6 +1676,7 @@ class Board(QWidget):
             add(bm, N(f"board_bg_{k}"), lambda k=k: self.set_bg(k), f"board_bg_{k}", check=self.bg == k)
         add(m, AC.BY_ID["ontop"].name, lambda: self.topToggled.emit(not self._top), "ontop", check=self._top)
         m.addSeparator()
+        add(m, N("board_new"), self.newRequested.emit, "board_new")
         add(m, N("board_open"), self.open_dialog, "board_open")
         add(m, N("board_save"), self.save, "board_save")
         add(m, N("board_save_as"), self.save_as, "board_save_as")
@@ -1776,7 +1791,7 @@ class Board(QWidget):
     def open_dialog(self):
         f, _ = QFileDialog.getOpenFileName(self, tr("board.dlg.open"), self._dir(), f"{tr('board.filter')} (*{FILE_EXT})")
         if f:
-            self.open_board(Path(f))
+            self.openFileRequested.emit(Path(f))
 
     def open_board(self, path: Path) -> bool:
         if not self.confirm_discard():
@@ -1884,6 +1899,19 @@ class Board(QWidget):
         if self.cfg is not None:
             self.cfg.setValue("board_recent", [])
 
+    def release(self):
+        """탭·창을 닫을 때: 공유 읽기 스레드의 신호를 끊고 장면·실행 취소를 비운다"""
+        self.close_popup()
+        self.loader.done.disconnect(self._on_loaded)
+        self.loader.duration.disconnect(self._on_duration)
+        self.undo.cleanChanged.disconnect()
+        self.undo.indexChanged.disconnect()
+        self.scene.selectionChanged.disconnect(self._sel_changed)
+        self._batches.clear()
+        self.undo.clear()
+        self.scene.clear()
+
     def shutdown(self):
+        """마지막 창을 닫을 때(읽기 스레드는 모든 보드가 함께 쓴다)"""
         self.loader.pool.clear()
         self.loader.pool.waitForDone(2000)

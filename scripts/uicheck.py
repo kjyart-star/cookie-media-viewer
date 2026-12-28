@@ -832,6 +832,7 @@ check("시스템 언어 규칙(ko → 한국어, ja → 일본어, zh → 중국
 
 def hangul_report(extra=()):
     """영어 화면에서 한글이 보이는 곳: 위젯 글·풍선·메뉴·표·콤보·창 제목"""
+    app.sendPostedEvents(None, QEvent.DeferredDelete)   # 닫은 탭의 단추 등: 앱에서는 바로 지워지지만 processEvents 로는 안 지워진다
     bad = []
 
     def chk(where, t):
@@ -1455,7 +1456,7 @@ for s_ in (3, 1, 2, 0):
     check(f"칸 {s_ + 1} 클릭 → 활성 칸·소리 슬롯 이동", cv.active_slot == s_ and sync.audio_slot == s_, f"{cv.active_slot} {sync.audio_slot}")
 pump(700)
 QTest.mouseDClick(cv, Qt.LeftButton, Qt.NoModifier, slot_pt(1)); pump(500)
-check("더블클릭 복귀 → 방금 비교한 4개가 계속 선택됨", win.mode == "browser" and sel_names() == want4 and b.view.select_mode, f"{win.mode} {sel_names()}")
+check("더블클릭 복귀 → 방금 비교한 4개가 계속 선택됨(선택 모드는 아님)", win.mode == "browser" and sel_names() == want4 and not b.view.select_mode, f"{win.mode} {sel_names()}")
 b.send_compare(); pump(500)
 ready([0, 1, 2, 3])
 pump(700)
@@ -1463,6 +1464,26 @@ key(Qt.Key_Escape); pump(500)
 check("Esc 복귀 → 선택 유지", win.mode == "browser" and sel_names() == want4, f"{win.mode} {sel_names()}")
 key_b(Qt.Key_Escape)
 check("Esc → 선택 해제·선택 모드 끝", not sel_names() and not b.view.select_mode and win.mode == "browser")
+# 비교에서 돌아온 뒤: 한 번 클릭 = 그 하나만, 더블클릭 = 한 장 보기
+for n_ in range(4):
+    circle_click(n_)
+b.send_compare(); pump(500); ready([0, 1, 2, 3])
+QTest.mouseClick(win.windowHandle(), Qt.BackButton, Qt.NoModifier, QPoint(5, 5)); pump(500)
+check("마우스 뒤로 → 썸네일 복귀, 비교한 4개 선택 유지", win.mode == "browser" and sel_names() == want4 and not b.view.select_mode, f"{win.mode} {sel_names()}")
+cell_click(1)
+check("비교 뒤 한 장 클릭 = 그 하나만 선택", win.mode == "browser" and sel_names() == [want4[1]], f"{sel_names()}")
+QTest.mouseDClick(vp_, Qt.LeftButton, Qt.NoModifier, b.view.visualRect(b.model.index(1)).center() + QPoint(10, 10)); pump(500)
+check("더블클릭 = 한 장 보기(single, 나머지 칸 비움)", win.mode == "viewer" and cv.layout == "single" and ready([0])
+      and cv.player(0).source.name == want4[1] and all(cv.player(i) is None for i in (1, 2, 3)), f"{win.mode} {cv.layout} {cv.slot_count}")
+QTest.mouseClick(win.windowHandle(), Qt.BackButton, Qt.NoModifier, QPoint(5, 5)); pump(400)
+check("마우스 뒤로 → 보던 파일이 선택된 썸네일", win.mode == "browser" and sel_names() == [want4[1]], f"{win.mode} {sel_names()}")
+QTest.mouseClick(win.windowHandle(), Qt.ForwardButton, Qt.NoModifier, QPoint(5, 5)); pump(400)
+check("마우스 앞으로 → 보던 파일의 뷰어", win.mode == "viewer" and cv.player(0).source.name == want4[1], win.mode)
+win.back_to_browser(); pump(400); b.clear_selection()
+circle_click(0)
+QTest.mouseDClick(vp_, Qt.LeftButton, Qt.NoModifier, b.view.visualRect(b.model.index(2)).center() + QPoint(10, 10)); pump(500)
+check("선택 모드에서도 더블클릭 = 열기", win.mode == "viewer" and ready([0]) and cv.player(0).source.name == b.model.items[2].name, win.mode)
+win.back_to_browser(); pump(400); b.clear_selection()
 # 3개 → 2x2, 5개 → 앞의 4개만
 win.clear_slot(3); win.clear_slot(2); win.clear_slot(1); cv.set_layout("single"); win.show_browser(BRV); pump(300)
 b.clear_selection()

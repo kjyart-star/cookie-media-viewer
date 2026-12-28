@@ -42,6 +42,8 @@ from .sidebar import Sidebar
 ITEMS_MIME = "application/x-oneview-items"
 FOLDERS_MIME = places.FOLDERS_MIME
 SORTS = ("name", "mtime", "size", "kind")
+# 종류 거르기(도구 줄 콤보): 고른 값 -> 보이는 항목 종류. 시퀀스는 동영상처럼 재생되므로 양쪽 모두
+KIND_FILTERS = {"all": None, "image": ("folder", "image", "seq"), "video": ("folder", "video", "seq")}
 KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "audio": 4}
 PAD = 10
 THUMB_MIN, THUMB_MAX, THUMB_DEFAULT = 96, 256, 160
@@ -90,6 +92,10 @@ class Item:
     @property
     def source(self):
         return self.seq if self.seq else self.path
+
+
+def kind_ok(flt: str, kind: str) -> bool:
+    return KIND_FILTERS[flt] is None or kind in KIND_FILTERS[flt]
 
 
 def _human(n: int) -> str:
@@ -878,9 +884,10 @@ class GridView(QListView):
         self.resized.emit()
 
     def mouseDoubleClickEvent(self, e):
-        ix = self.indexAt(e.position().toPoint())
-        if self.select_mode and self.circles and ix.isValid() and e.button() == Qt.LeftButton and self.model().items[ix.row()].kind != "folder":
-            self.mousePressEvent(e)     # 선택 모드에서는 빠른 두 번 클릭도 열지 않고 선택 토글
+        pos = e.position().toPoint()
+        ix = self.indexAt(pos)
+        if e.button() == Qt.LeftButton and self._on_circle(ix, pos):
+            self.mousePressEvent(e)     # 체크 동그라미를 빠르게 두 번 누르면 열지 않고 선택 토글
         elif ix.isValid() and e.button() == Qt.LeftButton:
             self.activatedItem.emit(ix)
         else:
@@ -1036,6 +1043,39 @@ class _Tab:
     free: int = -1
 
 
+def tab_row(on_new):
+    """탭 줄(폴더 탭·보드 탭 공용): (줄 위젯, QTabBar, 「+」 단추)"""
+    bar = QTabBar()
+    bar.setObjectName("brtabbar")
+    bar.setExpanding(False)
+    bar.setMovable(False)
+    bar.setDrawBase(False)
+    bar.setElideMode(Qt.ElideRight)
+    bar.setFocusPolicy(Qt.NoFocus)
+    plus = _tb("+", obj="navbtn")
+    plus.setFixedSize(26, 24)
+    plus.clicked.connect(lambda _c=False: on_new())
+    h = QHBoxLayout()
+    h.setContentsMargins(10, 0, 10, 4)
+    h.setSpacing(2)
+    h.addWidget(bar)
+    h.addWidget(plus)
+    h.addStretch(1)
+    row = QWidget()
+    row.setObjectName("brtabs")
+    row.setLayout(h)
+    row.setFixedHeight(28)
+    return row, bar, plus
+
+
+def tab_close_button(tip: str, fn) -> QToolButton:
+    b = _tb("×", obj="tabclose")
+    b.setFixedSize(16, 16)
+    b.setToolTip(tip)
+    b.clicked.connect(lambda _c=False: fn())
+    return b
+
+
 # ================= 브라우저 =================
 class Browser(QWidget):
     batchRenameRequested = Signal()
@@ -1051,6 +1091,7 @@ class Browser(QWidget):
     folderPicked = Signal(object)        # 바깥에 놓인 사이드바에서 폴더를 골랐다(external_sidebar=True 일 때)
     pathsGone = Signal(list)             # [경로 문자열] — 이름이 바뀌었거나 휴지통으로 간 파일·폴더(열려 있던 것은 창이 닫는다)
     notice = Signal(str)                 # 상태 줄에 띄울 알림(예: 5개 이상 골라 앞의 4개만 비교로 보냄)
+    kindFilterChanged = Signal(str)
     seqPrefsChanged = Signal(object)     # 폴더(Path) — 그 폴더의 시퀀스 묶기·펼치기 설정이 바뀌었다(패널 등 다른 목록이 refresh_seq_prefs 로 따라간다)
 
     def __init__(self, parent=None, compact: bool = False, external_sidebar: bool = False):
@@ -1091,6 +1132,7 @@ class Browser(QWidget):
         self._kept: list[Path] = []      # 방금 비교로 보낸 항목들: 뷰어에서 돌아오면 이 선택을 되살린다
         self.sort_key, self.sort_desc = "name", False
         self.query = ""
+        self.kind_filter = "all"         # 종류 거르기: 폴더·탭을 옮겨도 유지, 저장하지 않아 다시 켜면 「모든 파일」
         self.pool = QThreadPool(self)
         self.pool.setMaxThreadCount(3)
 
@@ -1184,6 +1226,12 @@ class Browser(QWidget):
         self.chk_seq.setChecked(True)
         self.chk_seq.setFocusPolicy(Qt.NoFocus)
         self.chk_seq.toggled.connect(self.set_seq_group)
+        if not compact:
+            self.combo_kind = QComboBox()
+            self.combo_kind.setObjectName("kindbox")
+            self.combo_kind.setFocusPolicy(Qt.NoFocus)
+            self.combo_kind.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+            self.combo_kind.activated.connect(lambda _i: self.set_kind_filter(self.combo_kind.currentData()))
         self.search = _Search()
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(120)
@@ -1207,6 +1255,7 @@ class Browser(QWidget):
         bar.addWidget(self.chk_names)
         if not compact:
             bar.addWidget(self.chk_seq)
+            bar.addWidget(self.combo_kind)
         if compact:
             bar.addWidget(self.search)
             bar.addWidget(self.lbl_count)
@@ -1343,28 +1392,9 @@ class Browser(QWidget):
 
     def _build_finder_parts(self):
         """파인더식 부품: 폴더 탭 줄, 목록 보기의 열 머리, 아래 상태 줄(항목 수·여유 공간 + 이름 필터)"""
-        self.tabbar = QTabBar()
-        self.tabbar.setObjectName("brtabbar")
-        self.tabbar.setExpanding(False)
-        self.tabbar.setMovable(False)
-        self.tabbar.setDrawBase(False)
-        self.tabbar.setElideMode(Qt.ElideRight)
-        self.tabbar.setFocusPolicy(Qt.NoFocus)
+        self.tabw, self.tabbar, self.b_newtab = tab_row(lambda: self.new_tab())
         self.tabbar.addTab("")
         self.tabbar.currentChanged.connect(self._tab_clicked)
-        self.b_newtab = _tb("+", obj="navbtn")
-        self.b_newtab.setFixedSize(26, 24)
-        self.b_newtab.clicked.connect(lambda _c=False: self.new_tab())
-        tl = QHBoxLayout()
-        tl.setContentsMargins(10, 0, 10, 4)
-        tl.setSpacing(2)
-        tl.addWidget(self.tabbar)
-        tl.addWidget(self.b_newtab)
-        tl.addStretch(1)
-        self.tabw = QWidget()
-        self.tabw.setObjectName("brtabs")
-        self.tabw.setLayout(tl)
-        self.tabw.setFixedHeight(28)
         self.hdr_model = QStandardItemModel(0, 4)
         self.header = QHeaderView(Qt.Horizontal)
         self.header.setObjectName("brhdr")
@@ -1649,13 +1679,19 @@ class Browser(QWidget):
         self.b_order.setToolTip(T("browser_order"))
         self._order_text()
         if not self.compact:
+            self.combo_kind.clear()
+            for k in KIND_FILTERS:
+                self.combo_kind.addItem(tr(f"br.only.{k}"), k)
+            self.combo_kind.setCurrentIndex(list(KIND_FILTERS).index(self.kind_filter))
+            self.combo_kind.setToolTip(AC.plain_tip(tr("br.only"), tr("br.only.d")))
             self.b_order.setMinimumWidth(self.b_order.sizeHint().width() + 4)
-            self._relayout_bar()
         self.chk_names.setText(tr("br.names"))
         self.chk_names.setMinimumWidth(self.chk_names.sizeHint().width() + 8)   # 한 줄 도구에서 옆 검색칸에 글자가 가려지지 않게
         self.chk_seq.setText(tr("br.seq.group"))
         self.chk_seq.setMinimumWidth(self.chk_seq.sizeHint().width() + 8)
         self.chk_seq.setToolTip(AC.plain_tip(tr("br.seq.group"), tr("br.seq.group.d")))
+        if not self.compact:
+            self._relayout_bar()         # 글자를 다 바꾼 뒤의 폭으로 잰다
         self.chk_names.setToolTip(T("browser_names"))
         self.search.setPlaceholderText(tr("br.search" if self.compact else "br.filter"))
         self.search.setToolTip(T("browser_search"))
@@ -1671,7 +1707,7 @@ class Browser(QWidget):
             self.tabbar.setToolTip(tr("br.tab.title"))
             self.header.setToolTip(tr("br.col.more"))
             for btn in self.tabbar.findChildren(QToolButton):   # 탭이 많을 때 나타나는 좌우 이동 단추
-                btn.setToolTip(AC.tip("browser_prev_tab" if btn.arrowType() == Qt.LeftArrow else "browser_next_tab"))
+                btn.setToolTip(AC.tip("browser_prev_tab" if btn.objectName() == "ScrollLeftButton" else "browser_next_tab"))
             self._sync_hdr()
             self._refresh_tab_buttons()
         for b in self.search.findChildren(QToolButton):  # 입력칸의 지우기 단추
@@ -1860,7 +1896,9 @@ class Browser(QWidget):
     def _empty_text(self) -> str:
         if not self._scan_ok:
             return tr("br.err")
-        return tr("br.empty_seq" if self.seq_only else "br.empty")
+        if self.seq_only:
+            return tr("br.empty_seq")
+        return tr("br.empty" if self.kind_filter == "all" else f"br.empty_only.{self.kind_filter}")
 
     def set_seq_only(self, on: bool):
         """「시퀀스」 모드 켜기/끄기: 모든 탭의 나열을 버리고 지금 폴더를 다시 나열한다(이름 필터·선택은 유지)."""
@@ -1872,6 +1910,7 @@ class Browser(QWidget):
             t.items = None
         if not self.compact:
             self.chk_seq.setVisible(not on)      # 이 모드에서는 묶기가 항상 켜짐
+            self.combo_kind.setVisible(not on)   # 이 모드에서는 종류로 거르지 않는다
             self._relayout_bar()
         self.empty.setText(self._empty_text())
         if self.folder is not None:
@@ -1893,6 +1932,19 @@ class Browser(QWidget):
     def set_filter(self, text: str):
         self.query = unicodedata.normalize("NFC", text).strip().lower()
         self._rebuild()
+
+    def set_kind_filter(self, kind: str):
+        """모든 파일 / 이미지만 / 영상만. 이미 나열한 목록에서 거른다(디스크를 다시 읽지 않음)."""
+        kind = kind if kind in KIND_FILTERS else "all"
+        if kind == self.kind_filter:
+            return
+        self.kind_filter = kind
+        if not self.compact:
+            self.combo_kind.setCurrentIndex(list(KIND_FILTERS).index(kind))
+            self.combo_kind.setProperty("active", kind != "all")   # 거르는 중에는 강조색(theme: [active="true"])
+            self.combo_kind.style().polish(self.combo_kind)
+        self._rebuild()
+        self.kindFilterChanged.emit(kind)
 
     def _sort_key(self):
         k = self.sort_key
@@ -1917,6 +1969,8 @@ class Browser(QWidget):
         items = [i for i in self._all if not q or q in i.name.lower()]
         if self.seq_only:
             items = [i for i in items if i.kind in ("folder", "seq")]
+        else:
+            items = [i for i in items if kind_ok(self.kind_filter, i.kind)]
         fol = sorted([i for i in items if i.kind == "folder"], key=self._sort_key(), reverse=self.sort_desc)
         fil = sorted([i for i in items if i.kind != "folder"], key=self._sort_key(), reverse=self.sort_desc)
         self.model.set_items(fol + fil)
@@ -1925,7 +1979,9 @@ class Browser(QWidget):
         if self._open_srcs:
             self._apply_open()
         no_seq = self.seq_only and not any(i.kind == "seq" for i in self._all)   # 폴더만 있어도 안내를 띄운다
-        self.empty.setVisible((not self.model.items or no_seq) and not self._loading)
+        no_kind = not self.seq_only and self.kind_filter != "all" and not fil   # 폴더만 남아도 이유를 알린다
+        self.empty.setText(self._empty_text())
+        self.empty.setVisible((not self.model.items or no_seq or no_kind) and not self._loading)
         self._place_empty()
         self._apply_pending_select()
         self._update_state()
@@ -1946,7 +2002,7 @@ class Browser(QWidget):
 
     def _place_empty(self):
         vp = self.view.viewport()
-        below = self.seq_only and bool(self.model.items)     # 폴더 칸을 가리지 않게 아래쪽에
+        below = (self.seq_only or self.kind_filter != "all") and bool(self.model.items)     # 폴더 칸을 가리지 않게 아래쪽에
         self.empty.setGeometry(0, max(0, vp.height() - 80) if below else 0, vp.width(), 80)
 
     # ---------- 선택 ----------
@@ -2006,10 +2062,9 @@ class Browser(QWidget):
                 if len(kept) >= 2 and n in kept:     # 비교에서 돌아왔다: 방금 비교한 항목들을 계속 선택해 둔다
                     for m in kept:
                         sm.select(self.model.index(m), SM.Select)
-                    self.view.select_mode = True
                 else:
                     self._kept = []
-                    self.view.select_mode = False
+                self.view.select_mode = False       # 한 장을 누르면 그 한 장만 선택되게(토글이 아니라)
                 self.view.scrollTo(ix, QAbstractItemView.PositionAtCenter)
                 self._select_src = None
                 return
@@ -2351,10 +2406,19 @@ class Browser(QWidget):
         if self.compact or not hasattr(self, "barw"):
             return
         top = self.top_row
+        self.slider.setFixedWidth(120)
+        self.slider.setVisible(True)
+        self.lbl_size.setVisible(True)
         fixed = sum(w.sizeHint().width() for w in (self.b_sidebar, self.b_back, self.b_fwd, self.b_up, self.b_refresh, self.b_computer,
                                                   self.b_hidden, self.b_vlist, self.b_vgrid, self.b_compare, self.b_board, self.b_viewer))
         need = fixed + 20 + 6 + 8 + 8 + 8 + 12 + 320 + self.barw.sizeHint().width()   # 여백·간격 + 경로 최소 150
         two = self.topw.width() < need
+        over = self.barw.sizeHint().width() + 20 - self.topw.width()   # 아래 줄에서도 넘치면 크기 슬라이더를 줄인다
+        if two and over > 60:          # 그래도 넘치면(좁은 창의 긴 글자 언어) 크기 조절은 잠시 숨긴다
+            self.slider.setVisible(False)
+            self.lbl_size.setVisible(False)
+        elif two and over > 0:
+            self.slider.setFixedWidth(120 - over)
         if two == self._bar_two and self.row2.count() == (1 if two else 0):
             return
         self._bar_two = two
@@ -2587,10 +2651,7 @@ class Browser(QWidget):
             return
         for i, t in enumerate(self.tabs):
             if len(self.tabs) > 1:
-                b = _tb("×", obj="tabclose")
-                b.setFixedSize(16, 16)
-                b.setToolTip(AC.tip("browser_close_tab"))
-                b.clicked.connect(lambda _c=False, t=t: self.close_tab(self.tabs.index(t)))
+                b = tab_close_button(AC.tip("browser_close_tab"), lambda t=t: self.close_tab(self.tabs.index(t)))
                 self.tabbar.setTabButton(i, QTabBar.RightSide, b)
             else:
                 self.tabbar.setTabButton(i, QTabBar.RightSide, None)
@@ -2716,6 +2777,7 @@ class Browser(QWidget):
 
     def shutdown(self):
         self._gen += 1
+        self.mgr.want(self, [], priority=1)      # 다른 창이 함께 쓰는 썸네일 일감에서 빠진다
         self.pool.clear()
         self.pool.waitForDone(1500)
 

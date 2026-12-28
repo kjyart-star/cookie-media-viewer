@@ -104,7 +104,7 @@ def run(ctx: dict):
     pump(100)
     QTest.mouseClick(win.mode_btns["board"], Qt.LeftButton)
     pump(150)
-    check("보드: 전환 줄 [보드] 버튼 → 보드 화면(사이드바 숨김)", win.mode == "board" and win.stack.currentWidget() is b
+    check("보드: 전환 줄 [보드] 버튼 → 보드 화면(사이드바 숨김)", win.mode == "board" and win.stack.currentWidget() is win.boards and win.board is b
           and win.mode_btns["board"].isChecked() and not win.controls.isVisible() and not win.panel.isVisible()
           and not win.browser.sidebar.isVisible() and set(win.mode_btns) == {"viewer", "board", "seq"} and not win.mode_btns["viewer"].isChecked())
     QTest.mouseClick(win.mode_btns["viewer"], Qt.LeftButton)
@@ -533,9 +533,14 @@ def run(ctx: dict):
     b.set_pos_size(b.items()[0], center=QPointF(10, 10))
     asked = []
     b.ask_save = lambda: (asked.append(1), "cancel")[1]
-    check("보드(닫기): 변경이 있으면 새 보드 전에 묻고 취소하면 그대로", b.dirty and b.new_board() is False and asked and len(b.items()) == 2)
+    QTest.mouseClick(b.b_new_board, Qt.LeftButton)
+    pump(100)
+    check("보드 탭: 새 보드는 새 탭(묻지 않고 지금 보드는 그대로)", win.board is not b and not asked and b.dirty and len(b.items()) == 2
+          and not win.board.items() and len(win.boards.boards()) == 2)
+    check("보드 탭: 빈 탭 닫기는 묻지 않고 원래 탭으로", win.boards.close_tab() and win.board is b and not asked)
+    check("보드 탭(닫기): 변경이 있으면 탭 닫기 전에 묻고 취소하면 그대로", win.boards.close_tab() is False and asked and win.board is b and len(b.items()) == 2)
     b.ask_save = lambda: "discard"
-    check("보드(닫기): '저장 안 함' 이면 새 보드로", b.new_board() and not b.items())
+    check("보드(닫기): '저장 안 함' 이면 비운다", b.new_board() and not b.items())
     b.load_from(tmp / "없는파일.cmvboard")
     b.set_pos_size(b.items()[0], center=QPointF(0, 0))
     b.ask_save = lambda: (asked.append(2), "cancel")[1]
@@ -882,7 +887,7 @@ def run(ctx: dict):
     check("정리: 캔버스(뷰포트) 위에 떠 있는 위젯 0", not [w_ for w_ in vp.findChildren(QWidget) if w_.isVisible()], str(vp.findChildren(QWidget)))
     check("정리: 보드 위젯에 슬라이더·콤보 없음", not b.findChildren(_QS) and not b.findChildren(QComboBox))
     tb = [w_ for w_ in b.findChildren(QAbstractButton) if w_.isVisible()]
-    check("정리: 위쪽 한 줄 단추 5개 이하(열기·저장·전체 맞춤·선택 맞춤·정렬)", 0 < len(tb) <= 5 and len({w_.y() for w_ in tb}) == 1, str(len(tb)))
+    check("정리: 위쪽 한 줄 단추 6개 이하(새 보드·열기·저장·전체 맞춤·선택 맞춤·정렬)", 0 < len(tb) <= 6 and len({w_.y() for w_ in tb}) == 1, str(len(tb)))
     check("정리: 창 투명도 동작·메뉴·함수·문구 없음", not [k for k in AC.BY_ID if "opac" in k or k.startswith("board_op_")]
           and not hasattr(win, "set_board_opacity") and not hasattr(b, "slider_op") and abs(win.windowOpacity() - 1.0) < 0.01)
 
@@ -1128,7 +1133,8 @@ if __name__ == "__main__":
     pump(500)
     run({"win": w, "check": check, "pump": pump, "wait": wait, "OUT": out, "MEDIA": media,
          "real_dir": sys.argv[3] if len(sys.argv) > 3 else None})
-    w.board.ask_save = lambda: "discard"
+    for b_ in w.boards.boards():
+        b_.ask_save = lambda: "discard"
     w.close()
     print(f"\n{sum(res)}/{len(res)} 통과")
     sys.exit(0 if all(res) else 1)

@@ -16,6 +16,7 @@ from PySide6.QtGui import QImage, QImageReader
 from PySide6.QtWidgets import QApplication
 
 from .. import seqcache, updater
+from . import windows
 
 BASE_URL = f"https://raw.githubusercontent.com/{updater.UPDATE_REPO}/main/banner/"
 TIMEOUT = 5                     # 초: 앱을 끝낼 때 받는 중이면 이만큼까지 기다릴 수 있어 짧게
@@ -141,10 +142,10 @@ class BannerUpdater(QObject):
     """시작 몇 초 뒤 한 번, 그 뒤 1시간마다. 설정 「업데이트 자동 확인」이 꺼져 있으면 요청하지 않는다."""
 
     def __init__(self, win):
-        super().__init__(win)
+        super().__init__(QApplication.instance())    # 첫 창이 닫혀도 계속 돈다
         self.win = win
         self.thread = FetchThread(self)
-        self.thread.changed.connect(win.browser.sidebar.promo.reload)
+        self.thread.changed.connect(self._reload)
         QApplication.instance().aboutToQuit.connect(self.thread.wait)   # 도는 QThread 를 없애면 Qt 가 죽는다
 
     def start(self):
@@ -153,6 +154,10 @@ class BannerUpdater(QObject):
         self.timer.timeout.connect(self.check)
         self.timer.start(INTERVAL)
 
+    def _reload(self):
+        for w in windows.all_windows() or [self.win]:
+            w.browser.sidebar.promo.reload()
+
     def check(self):
-        if self.win.updater.auto_enabled() and not self.thread.isRunning():
+        if windows.current(self.win).updater.auto_enabled() and not self.thread.isRunning():
             self.thread.start()

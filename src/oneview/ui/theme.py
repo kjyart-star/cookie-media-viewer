@@ -60,6 +60,7 @@ QPushButton:default {{ border-color: {ACCENT}; }}
 QComboBox {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; padding: 1px 6px; min-height: 20px; }}
 QComboBox:hover {{ background: {BG3}; }}
 QComboBox:disabled {{ color: {FG_OFF}; }}
+QComboBox#kindbox[active="true"] {{ border-color: {ACCENT}; color: {ACCENT}; }}
 QComboBox::drop-down {{ border: none; width: 14px; }}
 QComboBox QAbstractItemView {{ background: {BG1}; border: 1px solid {LINE}; selection-background-color: {BG3};
   selection-color: {ACCENT}; outline: none; }}

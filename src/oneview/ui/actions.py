@@ -96,6 +96,8 @@ def _slot(i):
 
 ACTIONS: list = [
     # ---------------- 파일 ----------------
+    A("new_window", "file", lambda w: w.new_window()),
+    Sep("file"),
     A("open", "file", lambda w: w.open_dialog()),
     A("open_folder", "file", lambda w: w.open_folder_dialog()),
     A("open_sequence", "file", lambda w: w.open_sequence_dialog()),
@@ -115,7 +117,7 @@ ACTIONS: list = [
     A("settings", "file", lambda w: w.show_settings()),
     A("keysettings", "file", lambda w: w.show_key_settings()),
     Sep("file"),
-    A("quit", "file", lambda w: w.close()),
+    A("quit", "file", lambda w: w.quit_app()),
 
     # ---------------- 재생 ----------------
     A("play_pause", "play", lambda w: w.toggle_play(), ctx=MOTION),
@@ -284,7 +286,7 @@ ACTIONS: list = [
     A("clear_slot", "compare", lambda w: w.clear_slot(w.canvas.active_slot)),
 
     # ---------------- 보드 ----------------
-    A("board_new", "board", lambda w: w.board.new_board(), ctx=BOARD),
+    A("board_new", "board", lambda w: w.boards.new_tab(), ctx=BOARD),
     A("board_open", "board", lambda w: w.board.open_dialog(), ctx=BOARD),
     Sub("board/boardrecent", "_fill_board_recent"),
     A("board_save", "board", lambda w: w.board.save(), ctx=BOARD),
@@ -381,6 +383,9 @@ ACTIONS: list = [
     A("browser_close_tab", None, lambda w: w.browser_call("close_tab"), ctx=BROWSER, grp="view"),
     A("browser_next_tab", None, lambda w: w.browser_call("next_tab"), ctx=BROWSER, grp="view"),
     A("browser_prev_tab", None, lambda w: w.browser_call("prev_tab"), ctx=BROWSER, grp="view"),
+    A("board_close_tab", None, lambda w: w.boards.close_tab(), ctx=BOARD, grp="board"),
+    A("board_next_tab", None, lambda w: w.boards.next_tab(), ctx=BOARD, grp="board"),
+    A("board_prev_tab", None, lambda w: w.boards.prev_tab(), ctx=BOARD, grp="board"),
     A("mouse_dblclick", None, grp="view", fixed=True),
     A("mouse_open", None, grp="view", fixed=True),
     A("mouse_multi", None, grp="view", fixed=True),
