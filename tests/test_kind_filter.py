@@ -185,11 +185,11 @@ def test_view_menu_matches_buttons_per_window(env, tmp_path, monkeypatch):
     w, other = MainWindow(), MainWindow()
     try:
         def on(win):
-            return [k for k in ("all", "image", "video") if win.qact[f"kind_{k}"].isChecked()]
+            return [k for k in ("all", "image", "video", "model") if win.qact[f"kind_{k}"].isChecked()]
 
-        assert len(w.menus["view/kind"].actions()) == 3
-        assert all(not AC.KM.keys(f"kind_{k}") for k in ("all", "image", "video"))   # 기본 키 없음
-        assert {"kind_all", "kind_image", "kind_video"} <= w.BROWSER_KEYS          # 지정한 키는 썸네일 화면에서 동작
+        assert len(w.menus["view/kind"].actions()) == 4
+        assert all(not AC.KM.keys(f"kind_{k}") for k in ("all", "image", "video", "model"))   # 기본 키 없음
+        assert {"kind_all", "kind_image", "kind_video", "kind_model"} <= w.BROWSER_KEYS          # 지정한 키는 썸네일 화면에서 동작
         w.qact["kind_image"].trigger()
         assert w.browser.kind_filter == "image" and w.browser.kind_btns["image"].isChecked() and on(w) == ["image"]
         assert other.browser.kind_filter == "all" and on(other) == ["all"]

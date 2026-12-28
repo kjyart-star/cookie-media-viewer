@@ -43,8 +43,9 @@ ITEMS_MIME = "application/x-oneview-items"
 FOLDERS_MIME = places.FOLDERS_MIME
 SORTS = ("name", "mtime", "size", "kind")
 # 종류 거르기(도구 줄 단추·보기 메뉴):고른 값 -> 보이는 항목 종류. 시퀀스는 동영상처럼 재생되므로 양쪽 모두
-KIND_FILTERS = {"all": None, "image": ("folder", "image", "seq"), "video": ("folder", "video", "seq")}
-KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "audio": 4}
+KIND_FILTERS = {"all": None, "image": ("folder", "image", "seq"), "video": ("folder", "video", "seq"), "model": ("folder", "model")}
+KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "model": 4, "audio": 5}
+SENDABLE = ("video", "image", "seq")     # 비교·보드로 보낼 수 있는 종류(3D·오디오는 빠진다)
 PAD = 10
 THUMB_MIN, THUMB_MAX, THUMB_DEFAULT = 96, 256, 160
 BATCH = 300
@@ -342,6 +343,10 @@ def badge_icon(kind: str):
         p.drawRoundedRect(2, 3, 12, 10, 1, 1)
         p.setBrush(c)
         p.drawPolygon([QPoint(7, 6), QPoint(11, 8), QPoint(7, 10)])
+    elif kind == "model":
+        p.drawPolygon([QPoint(8, 2), QPoint(14, 5), QPoint(14, 11), QPoint(8, 14), QPoint(2, 11), QPoint(2, 5)])
+        p.drawPolyline([QPoint(2, 5), QPoint(8, 8), QPoint(14, 5)])
+        p.drawLine(8, 8, 8, 14)
     elif kind == "seq":
         for k in (0, 2, 4):
             p.drawRect(2 + k, 7 - k, 8, 7)
@@ -398,6 +403,18 @@ def draw_folder(p: QPainter, r: QRectF):
     p.setBrush(QColor(theme.BG3))
     p.drawPath(path)
     p.drawLine(QPoint(round(x), round(y + h * 0.4)), QPoint(round(x + w), round(y + h * 0.4)))
+
+
+def draw_model(p: QPainter, r: QRectF):
+    """3D 썸네일이 없을 때(만들기 전·BLEND 에 미리보기 없음·GL 없음): 정육면체"""
+    p.setPen(QPen(QColor(theme.FG_OFF), 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    c, k = r.center(), min(r.width(), r.height()) / 64
+    top, ul, ur, mid, ll, lr, bot = (QPointF(c.x() + x * k, c.y() + y * k)
+                                     for x, y in ((0, -18), (-16, -9), (16, -9), (0, 0), (-16, 9), (16, 9), (0, 18)))
+    p.drawPolygon([top, ur, lr, bot, ll, ul])
+    p.drawPolyline([ul, mid, ur])
+    p.drawLine(mid, bot)
 
 
 def draw_audio(p: QPainter, r: QRectF):
@@ -505,7 +522,7 @@ class ThumbDelegate(QStyledItemDelegate):
         w0, w1, w2, w3 = self.cols
         ir = QRect(r.x() + TCHK, r.y() + (r.height() - 18) // 2, 18, 18)
         pm = None
-        if it.kind in ("video", "image", "seq"):   # 이미 만들어 둔 썸네일이 있을 때만 쓴다(목록 보기는 새로 만들지 않는다)
+        if it.kind in ("video", "image", "seq", "model"):   # 이미 만들어 둔 썸네일이 있을 때만 쓴다(목록 보기는 새로 만들지 않는다)
             pm = self.mgr.pixmap(it.req.key)
             if pm is not None and pm.isNull():
                 pm = None
@@ -515,9 +532,10 @@ class ThumbDelegate(QStyledItemDelegate):
             s = min(ir.width() / pm.width(), ir.height() / pm.height())
             fr = QRectF(ir.center().x() - pm.width() * s / 2, ir.center().y() - pm.height() * s / 2, pm.width() * s, pm.height() * s)
             p.drawPixmap(fr, pm, QRectF(pm.rect()))
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(theme.LINE), 1))
-            p.drawRect(fr)
+            if it.kind != "model":      # 3D 는 투명 바탕의 물체만
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor(theme.LINE), 1))
+                p.drawRect(fr)
         elif it.kind == "audio":   # 목록에서도 또렷하게(벡터로 바로 그린다)
             p.setPen(QPen(QColor(theme.ACCENT), 2.0, Qt.SolidLine, Qt.RoundCap))
             c = QRectF(ir).center()
@@ -609,16 +627,19 @@ class ThumbDelegate(QStyledItemDelegate):
             draw_folder(p, box)
         elif it.kind == "audio" and pm is None:   # 파형을 만들기 전·만들 수 없음: 소리 아이콘
             draw_audio(p, box)
+        elif it.kind == "model" and pm is None and (not self.mgr.failed(it.req.key) or it.path.suffix.lower() == ".blend"):
+            draw_model(p, box)
         else:
             if pm is not None:
-                img_rect = fit
+                if it.kind != "model":      # 3D 는 다른 칸 바탕 그대로 두고 물체만 얹는다
+                    img_rect = fit
                 clip = QPainterPath()
                 clip.addRoundedRect(img_rect, 4, 4)
                 p.save()
                 p.setClipPath(clip)
-                if pm.hasAlphaChannel():
+                if pm.hasAlphaChannel() and it.kind != "model":
                     p.drawTiledPixmap(img_rect.toRect(), _checker_pm())
-                p.drawPixmap(img_rect, pm, QRectF(pm.rect()))
+                p.drawPixmap(fit, pm, QRectF(pm.rect()))
                 p.restore()
             elif self.mgr.failed(it.req.key):
                 p.setPen(QColor(theme.FG_OFF))
@@ -661,13 +682,13 @@ class ThumbDelegate(QStyledItemDelegate):
             p.drawRoundedRect(cr, 3, 3)
             p.setPen(QColor("#e6e6ea"))
             p.drawText(cr, Qt.AlignCenter, fm.elidedText(text, Qt.ElideRight, int(cw - 4)))
-        if it.kind == "seq" and img_rect.width() >= 64:   # 「시퀀스」 배지(오른쪽 위)
+        if it.kind in ("seq", "model") and img_rect.width() >= 64:   # 「시퀀스」·「3D」 배지(오른쪽 위)
             f = QFont(p.font())
             f.setPixelSize(9)
             f.setBold(True)
             p.setFont(f)
             fm = QFontMetrics(f)
-            txt = tr("badge.seq")
+            txt = tr(f"badge.{it.kind}")
             bw = fm.horizontalAdvance(txt) + 10
             br_ = QRectF(img_rect.right() - bw - 4, img_rect.top() + 4, bw, 14)
             p.setPen(Qt.NoPen)
@@ -1092,6 +1113,7 @@ class Browser(QWidget):
     pathsGone = Signal(list)             # [경로 문자열] — 이름이 바뀌었거나 휴지통으로 간 파일·폴더(열려 있던 것은 창이 닫는다)
     notice = Signal(str)                 # 상태 줄에 띄울 알림(예: 5개 이상 골라 앞의 4개만 비교로 보냄)
     kindFilterChanged = Signal(str)
+    modelsFound = Signal()               # 지금 폴더에 3D 파일이 있다
     seqPrefsChanged = Signal(object)     # 폴더(Path) — 그 폴더의 시퀀스 묶기·펼치기 설정이 바뀌었다(패널 등 다른 목록이 refresh_seq_prefs 로 따라간다)
 
     def __init__(self, parent=None, compact: bool = False, external_sidebar: bool = False):
@@ -1233,7 +1255,7 @@ class Browser(QWidget):
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(0)
             grp = QButtonGroup(self.kindw)
-            for k, seg in zip(KIND_FILTERS, ("first", "mid", "last")):
+            for k, seg in zip(KIND_FILTERS, ("first", "mid", "mid2", "last")):
                 b = self.kind_btns[k] = _tb(obj="kindbtn")
                 b.setProperty("seg", seg)
                 b.setCheckable(True)
@@ -1905,6 +1927,8 @@ class Browser(QWidget):
         self._rt.stop()
         self._rebuild()
         self._apply_tab_restore()
+        if any(i.kind == "model" for i in self._all):
+            self.modelsFound.emit()      # 곧 3D 를 열 수 있다: 본 앱이 읽기 프로세스를 미리 띄운다
 
     def _empty_text(self) -> str:
         if not self._scan_ok:
@@ -2113,23 +2137,32 @@ class Browser(QWidget):
         self._activate(ix)
 
     def compare_entries(self) -> list[Entry]:
-        its = [i for i in self.selected_items() if i.kind in ("video", "image", "seq")]
+        its = [i for i in self.selected_items() if i.kind in SENDABLE]
         return [i.entry for i in its]
+
+    def _note_models(self, sent: bool):
+        """고른 것에 3D 가 있으면 알린다(비교·보드는 3D 를 다루지 않는다)"""
+        n = sum(i.kind == "model" for i in self.selected_items())
+        if n:
+            self.notice.emit(tr("br.m3d_skip", n=n) if sent else tr("br.m3d_only"))
 
     def send_compare(self):
         """2개 이상 골랐으면 비교로(2개 좌우, 3~4개 2x2). 5개 이상이면 앞의 4개만 올리고 알린다."""
-        its = [i for i in self.selected_items() if i.kind in ("video", "image", "seq")]
+        its = [i for i in self.selected_items() if i.kind in SENDABLE]
         if len(its) < 2:
+            self._note_models(False)
             return
         self._kept = [i.path for i in its]
         if len(its) > MAX_COMPARE:
             self.notice.emit(tr("br.compare_cap", n=len(its), m=MAX_COMPARE))
         self.compareRequested.emit([i.entry for i in its[:MAX_COMPARE]])
+        self._note_models(True)
 
     def send_board(self):
-        its = [i for i in self.selected_items() if i.kind in ("video", "image", "seq")]
+        its = [i for i in self.selected_items() if i.kind in SENDABLE]
         if its:
             self.boardRequested.emit([i.entry for i in its])
+        self._note_models(bool(its))
 
     def _menu(self, pos):
         ix = self.view.indexAt(pos)
@@ -2165,6 +2198,7 @@ class Browser(QWidget):
         a.setEnabled(len(self.compare_entries()) >= 2)
         a.setToolTip(T("browser_compare"))
         a = m.addAction(tr("br.menu.to_board"), self.send_board)
+        a.setEnabled(any(i.kind in SENDABLE for i in sel))
         a.setToolTip(T("board_send"))
         if self.compact:
             files = [i.entry for i in sel if i.kind != "folder" and i.entry is not None]
@@ -2410,7 +2444,7 @@ class Browser(QWidget):
         if bool(self.b_compare.property("ready")) != (nc >= 2):   # 2개 이상 고르면 눈에 띄는 색(theme: [ready="true"])
             self.b_compare.setProperty("ready", nc >= 2)
             self.b_compare.style().polish(self.b_compare)
-        self.b_board.setEnabled(any(i.kind in ("video", "image", "seq") for i in self.selected_items()))
+        self.b_board.setEnabled(any(i.kind in SENDABLE for i in self.selected_items()))
 
     def _relayout_bar(self):
         """썸네일 도구 줄: 한 줄에 다 들어가면 위 줄 오른쪽에, 모자라면 크기·정렬·검색 묶음을 아래 줄로 내린다(글자가 「…」 로 잘리지 않게)."""

@@ -49,7 +49,7 @@ SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub"
 
 
 def _media_filter() -> str:
-    exts = sorted(media.VIDEO_EXT | media.IMAGE_EXT | media.AUDIO_EXT)
+    exts = sorted(media.VIDEO_EXT | media.IMAGE_EXT | media.AUDIO_EXT | media.MODEL_EXT)
     return f"{tr('filter.media')} (" + " ".join(f"*.{e}" for e in exts) + f");;{tr('filter.all')} (*)"
 
 
@@ -87,6 +87,8 @@ class MainWindow(QMainWindow):
         self.mode = "viewer"            # viewer | browser | board
         self.seq_mode = False
         self._from_board = False        # 뷰어를 보드에서 열었으면 Esc 로 보드에 돌아간다
+        self.model_view = None          # 3D 화면(ui/model_view.ModelView): 처음 필요할 때 만든다
+        self.model_path: Path | None = None   # 뷰어가 3D 를 보는 중이면 그 파일(이때 캔버스 슬롯은 비어 있다)
         self.panel_want = False         # 옛 파일 패널(뷰어 왼쪽 작은 목록)은 기본 숨김 — Finder 사이드바·썸네일이 그 역할
         self._panel_w = 230
         self._opened_at = 0.0           # 방금 열었는지(더블클릭의 둘째 클릭이 뷰어를 바로 닫지 않게)
@@ -331,6 +333,8 @@ class MainWindow(QMainWindow):
                 mark(it.menu)
         self._refresh_actions()
         self._bind_menu_refs()
+        menus["view/model"].aboutToShow.connect(self._sync_model_menu)
+        self._sync_model_menu()
         self.controls.b_loop.setMenu(menus["play/loop"])   # 조작 막대 단추와 재생 메뉴가 같은 항목을 쓴다
 
     def _run_action(self, a: Action):
@@ -515,6 +519,8 @@ class MainWindow(QMainWindow):
         self.panel.br.seqPrefsChanged.connect(b.refresh_seq_prefs)
         b.kindFilterChanged.connect(self.panel.br.set_kind_filter)   # 뷰어의 이전/다음도 거른 목록만 따라간다
         b.kindFilterChanged.connect(self._sync_kind_menu)
+        b.modelsFound.connect(self._warm_models)
+        self.panel.br.modelsFound.connect(self._warm_models)
         bd = self.boards
         bd.openRequested.connect(self.board_open_entry)
         bd.compareRequested.connect(self.board_compare)
@@ -600,7 +606,7 @@ class MainWindow(QMainWindow):
         self.act_sidebar.setChecked(on)
         self._layout_split()
         if self.mode == "viewer":
-            self.canvas.setFocus()   # 사이드바를 접고 펴도 방향키가 목록이 아니라 뷰어에 간다
+            self._focus_viewer()   # 사이드바를 접고 펴도 방향키가 목록이 아니라 뷰어에 간다
 
     def _panel_mode_changed(self, mode: str):
         if hasattr(self, "pv_acts"):
@@ -639,6 +645,10 @@ class MainWindow(QMainWindow):
         q.setValue("folder_open", self.folder_open)
         q.setValue("autonext", self.autonext)
         self.seqcache.save(q)
+        if self.model_view is not None:
+            q.setValue("m3d_info", self.model_view.info_on)
+            q.setValue("m3d_bg", self.model_view.gl.bg)
+            q.setValue("m3d_light", self.model_view.light.value())
         self.panel.save(q)
         self.browser.save(q)
         q.sync()
@@ -657,6 +667,8 @@ class MainWindow(QMainWindow):
             self._fs_leave()
         KM.changed.disconnect(self._keys_changed)
         self.overlay.waves.shutdown()
+        if self.model_view is not None:
+            self.model_view.shutdown()      # 읽기 프로세스·Blender 가 남지 않게
         self.browser.shutdown()
         self.panel.br.shutdown()
         if last:
@@ -740,6 +752,9 @@ class MainWindow(QMainWindow):
     def _paths_gone(self, paths: list):
         """이름이 바뀌었거나 휴지통으로 간 경로들: 그 파일(시퀀스는 그 프레임·폴더 안의 것)을 열어 둔 슬롯은 비워 안전하게 닫는다."""
         gone = [Path(x) for x in paths]
+        if self.model_path is not None and any(self.model_path == g or g in self.model_path.parents for g in gone):
+            self._leave_model()
+            self._slots_changed()
 
         def hit(src) -> bool:
             if isinstance(src, Sequence):
@@ -802,6 +817,9 @@ class MainWindow(QMainWindow):
                 self.say(tr("say.cannot_open", name=disp(p.name)))
         if not entries:
             return
+        if first_slot is not None and self.canvas.layout != "single" and all(e.kind == "model" for e in entries):
+            self.say(tr("br.m3d_only"))   # 비교 중인 칸에는 3D 를 넣지 않는다
+            return
         if len(paths) == 1 and Path(paths[0]).is_dir():
             entries = entries[:1]  # 폴더 하나: 목록에는 전부 올리고 화면에는 첫 항목만 연다
         if first_slot is None:
@@ -839,11 +857,132 @@ class MainWindow(QMainWindow):
         if self.mode == "viewer":
             return
         self.mode = "viewer"
-        self.stack.setCurrentWidget(self.canvas)
+        self.stack.setCurrentWidget(self.canvas if self.model_path is None else self.model_view)
         self.panel.setVisible(self.panel_want and not self._fs_on)
-        self.controls.setVisible(not self._fs_on)
-        self.canvas.setFocus()
+        self.controls.setVisible(not self._fs_on and self.model_path is None)
+        self._focus_viewer()
         self._mode_changed()
+
+    def _focus_viewer(self):
+        (self.canvas if self.model_path is None else self.model_view.gl).setFocus()
+
+    # ================= 3D =================
+    def current_source(self):
+        """지금 보는 파일: 3D 면 그 경로, 아니면 선택 슬롯의 것(시퀀스는 Sequence). 없으면 None"""
+        if self.model_path is not None:
+            return self.model_path
+        p = self.canvas.player(self.canvas.active_slot)
+        return p.source if p is not None else None
+
+    def _in_3d(self) -> bool:
+        return self.mode == "viewer" and self.model_path is not None
+
+    def _ensure_model_view(self):
+        if self.model_view is None:
+            from .model_view import ModelView
+
+            v = ModelView()
+            q = self.cfg
+            v.set_info(as_bool(q.value("m3d_info"), True), user=False)
+            bg = str(q.value("m3d_bg", "dark"))
+            v.set_background(bg if bg in ("dark", "mid", "light") else "dark")
+            v.light.setValue(as_int(q.value("m3d_light"), 100))
+            v.menu_extra = self._model_menu
+            v.gl.doubleClicked.connect(self._canvas_double)
+            v.fullscreenRequested.connect(self.toggle_fullscreen)
+            v.shown.connect(self._model_shown)
+            self.stack.addWidget(v)
+            self.model_view = v
+        return self.model_view
+
+    def _warm_models(self):
+        if not self._closed:
+            self._ensure_model_view().warm()
+
+    def _show_model(self, path):
+        """뷰어 화면을 3D 로. 재생 중이던 영상·소리는 닫는다."""
+        v = self._ensure_model_view()
+        self.sync.pause()
+        for i in range(MAX_SLOTS):
+            if self.canvas.player(i) is not None:
+                self.canvas.clear(i)
+            self.sync.offsets[i] = 0
+        self._pending = []
+        if self.canvas.layout != "single":
+            self.canvas.set_layout("single")
+        self.canvas.set_active_slot(0)
+        self.model_path = Path(path)
+        v.set_immersive(self._fs_on)
+        if self.mode == "viewer":
+            self.stack.setCurrentWidget(v)
+            self.controls.hide()
+            v.gl.setFocus()
+        v.open(self.model_path)
+        self._sync_model_menu()
+        self._slots_changed()
+        self._status()
+
+    def _leave_model(self):
+        if self.model_path is None:
+            return
+        self.model_path = None
+        self.model_view.close_model()
+        if self.mode == "viewer":
+            self.stack.setCurrentWidget(self.canvas)
+            self.controls.setVisible(not self._fs_on)
+            self.canvas.setFocus()
+        self._sync_model_menu()
+
+    def _model_shown(self):
+        if self.model_path is not None and self.model_path.suffix.lower() == ".blend":
+            self.browser.mgr.retry(self.model_path)      # 미리보기가 없던 파일도 변환 결과로 썸네일을 만들 수 있다
+
+    def _model_menu(self, m: QMenu):
+        """3D 화면 오른쪽 클릭 메뉴에 본 앱 항목을 더한다"""
+        m.setToolTipsVisible(True)
+        for aid in ("file_prev", "file_next", "screenshot", "fullscreen"):
+            m.addAction(self.qact[aid])
+        self._act(m, tr("br.menu.reveal_mac" if sys.platform == "darwin" else "br.menu.reveal_win"),
+                  lambda: reveal(self.model_path), tip=AC.tip("browser_reveal"))
+
+    def model_call(self, what: str):
+        """동작 표의 3D 동작"""
+        if not self._in_3d():
+            return
+        v = self.model_view
+        if what == "spin":
+            v.set_spin(not v.gl.spin)
+        elif what == "grid":
+            v.set_grid(not v.gl.grid)
+        elif what == "info":
+            v.set_info(not v.info_shown)      # 좁아서 접힌 상태에서 누르면 켠다
+        elif what == "shade":
+            v.cycle_mode()
+        elif what == "home":
+            v.gl.home()
+        elif what == "fit":
+            v.gl.fit()
+        self._sync_model_menu()
+
+    def _sync_model_menu(self):
+        v, on = self.model_view, self._in_3d()
+        for aid in ("m3d_spin", "m3d_home", "m3d_fit", "m3d_grid", "m3d_shade", "m3d_info"):
+            self.qact[aid].setEnabled(on)
+        self.qact["m3d_spin"].setChecked(v is not None and v.gl.spin)
+        self.qact["m3d_grid"].setChecked(v is None or v.gl.grid)
+        self.qact["m3d_info"].setChecked(v.info_shown if v is not None else as_bool(self.cfg.value("m3d_info"), True))
+
+    def zoom_view(self, factor: float):
+        if self._in_3d():
+            self.model_view.gl.zoom_by(factor)
+        else:
+            self.canvas.zoom_by(factor)
+
+    def fit_view(self):
+        if self._in_3d():
+            self.model_view.gl.fit()
+        else:
+            self.canvas.fit()
 
     def show_board(self):
         """같은 창에서 레퍼런스 보드 화면으로(재생은 멈춘다)"""
@@ -876,11 +1015,17 @@ class MainWindow(QMainWindow):
 
     def send_to_board(self, entries: list):
         """썸네일 브라우저에서 고른 항목을 보드에 올린다"""
+        if entries and all(e.kind == "model" for e in entries):
+            self.say(tr("br.m3d_only"))
+            return
         self.show_board()
         self.board.add_entries(entries)
 
     def snapshot_to_board(self):
         """뷰어에 보이는 현재 화면(프레임)을 이미지 한 장으로 보드에"""
+        if self._in_3d():
+            self.say(tr("say.m3d_no_board"))
+            return
         if self.mode != "viewer" or self._ref() is None:
             self.say(tr("say.board_nothing"))
             return
@@ -900,8 +1045,7 @@ class MainWindow(QMainWindow):
     def show_browser(self, folder=None, select=None):
         """같은 창에서 썸네일 격자를 펼친다. folder 가 없으면 지금 보던 파일의 폴더, select 는 선택·스크롤할 파일."""
         if folder is None:
-            p = self.canvas.player(self.canvas.active_slot)
-            src = p.source if p is not None else None
+            src = self.current_source()
             if src is not None:
                 folder = src.folder if isinstance(src, Sequence) else Path(src).parent
                 select = src if select is None else select
@@ -936,7 +1080,7 @@ class MainWindow(QMainWindow):
             self.browser.set_kind_filter(kind)
 
     def _sync_kind_menu(self, _kind=None):
-        for k in ("all", "image", "video"):
+        for k in ("all", "image", "video", "model"):
             qa = self.qact[f"kind_{k}"]
             qa.setChecked(k == self.browser.kind_filter)
             qa.setEnabled(not self.seq_mode)
@@ -1089,7 +1233,11 @@ class MainWindow(QMainWindow):
 
     def load_into_slot(self, slot: int, entries: list[Entry]):
         """브라우저 받침에서 슬롯으로 끌어 넣기(브라우저에 머문다)"""
-        self._load_entries(entries[:MAX_SLOTS - slot], slot)
+        es = [e for e in entries if e.kind != "model"]
+        if len(es) < len(entries):
+            self.say(tr("br.m3d_skip", n=len(entries) - len(es)) if es else tr("br.m3d_only"))
+        if es:
+            self._load_entries(es[:MAX_SLOTS - slot], slot)
 
     def _refresh_tray(self):
         names = []
@@ -1100,6 +1248,14 @@ class MainWindow(QMainWindow):
         self.browser.set_slot_text(names)
 
     def _load_entries(self, entries: list[Entry], first_slot: int):
+        rest = [e for e in entries if e.kind != "model"]     # 3D 는 캔버스(mpv)에 넣지 않는다
+        if entries and not rest:
+            self._show_model(entries[0].path)
+            return
+        if len(rest) < len(entries):
+            self.say(tr("br.m3d_skip", n=len(entries) - len(rest)))
+            entries = rest
+        self._leave_model()
         c, s = self.canvas, self.sync
         slots = list(range(first_slot, min(MAX_SLOTS, first_slot + len(entries))))
         empty_before = [c.player(i) is None for i in range(MAX_SLOTS)]
@@ -1163,16 +1319,16 @@ class MainWindow(QMainWindow):
         return es, next((k for k, e in enumerate(es) if e.matches(src)), -1)
 
     def step_entry(self, delta: int):
-        """선택 슬롯의 이전/다음 파일(시퀀스는 한 항목)"""
+        """선택 슬롯의 이전/다음 파일(시퀀스는 한 항목, 3D 포함)"""
         slot = self.canvas.active_slot
-        p = self.canvas.player(slot)
-        if p is None or p.source is None:
+        src = self.current_source()
+        if src is None:
             return
         pend = self._step_pending
         if self._key_repeat and pend is not None and pend[0] == slot:
             es, i = pend[1], pend[2]   # 꾹 누르는 중: 열지 않고 목적지만 앞으로 옮긴다
         else:
-            es, i = self._neighbors(p.source)
+            es, i = self._neighbors(src)
         if i < 0 or not es:
             return
         j = (i + delta) % len(es)
@@ -1382,7 +1538,8 @@ class MainWindow(QMainWindow):
         if ref is not None and isinstance(ref.source, Sequence):
             self._missing = [n - ref.source.first for n in ref.source.missing]
         self.act_frame_all.setChecked(self.all_frames_now())
-        self.panel.mark_current([p.source for p in self.canvas.players() if p is not None and p.source])
+        self.panel.mark_current([p.source for p in self.canvas.players() if p is not None and p.source]
+                                + ([self.model_path] if self.model_path is not None else []))
         self.sync.set_audio_slot(self.canvas.active_slot)
         if self.deinterlace:
             self._apply_deinterlace()
@@ -1400,6 +1557,8 @@ class MainWindow(QMainWindow):
             return
         p = self.canvas.player(self.canvas.active_slot)
         name = (seq_label(p.source) if isinstance(p.source, Sequence) else p.title) if p and p.source else ""
+        if self.model_path is not None:
+            name = disp(self.model_path.name)
         self.setWindowTitle(f"{name} — {tr('app.name')}" if name else tr("app.name"))
 
     def _ref(self):
@@ -1465,7 +1624,7 @@ class MainWindow(QMainWindow):
                 w.setText("")
             self.st_res.setToolTip(AC.plain_tip(tr("st.res"), tr("st.res.d")))
             return
-        if self.mode == "browser":   # 썸네일 화면: 직전 영상 정보를 남기지 않는다(항목 수는 썸네일 위 줄에 있다)
+        if self.mode == "browser" or self.model_path is not None:   # 썸네일·3D 화면: 직전 영상 정보를 남기지 않는다
             for w in (self.st_zoom, self.st_res, self.st_fps, self.st_seq, self.st_cache, self.st_frame, self.st_pix):
                 w.setText("")
             return
@@ -1545,7 +1704,11 @@ class MainWindow(QMainWindow):
                                   f"{timefmt.fmt_time(t)[:-4]} / {timefmt.fmt_time(dur)[:-4]}")
 
     def toggle_play(self):
-        """재생/정지 + 화면 표시(OSD)"""
+        """재생/정지 + 화면 표시(OSD). 3D 화면에서는 동작 재생/멈춤."""
+        if self._in_3d():
+            g = self.model_view.gl
+            g.set_playing(not g.playing)
+            return
         self.sync.toggle()
         self.overlay.show_osd("pause" if not self.sync.playing else "play", "")
 
@@ -1566,6 +1729,7 @@ class MainWindow(QMainWindow):
 
     def stop_and_clear(self):
         """재생을 멈추고 슬롯·파일 목록을 모두 비운다"""
+        self._leave_model()
         self.sync.pause()
         for i in range(MAX_SLOTS):
             if self.canvas.player(i) is not None:
@@ -2059,7 +2223,9 @@ class MainWindow(QMainWindow):
                            if w.isVisible()]
         for w in self._fs_hidden:
             w.hide()
-        self._fs_ctl_was = self.controls.isVisible()
+        self._fs_ctl_was = self.controls.isVisible() or self._in_3d()
+        if self.model_view is not None:
+            self.model_view.set_immersive(True)     # 3D 도 그림만: 단추·정보는 마우스를 움직일 때만
         self._root.removeWidget(self.controls)      # 레이아웃에서 빼 영상 크기를 바꾸지 않고 겹친다
         self.controls.hide()
         self.overlay.fullscreen = True              # 슬롯 라벨·테두리 숨김(OSD 만 남음)
@@ -2095,10 +2261,12 @@ class MainWindow(QMainWindow):
         box.setAutoFillBackground(False)
         box.setPalette(QPalette())
         self._root.insertWidget(2, self.controls)   # 원래 자리(화면 아래)로
-        self.controls.setVisible(self._fs_ctl_was and self.mode == "viewer")
+        self.controls.setVisible(self._fs_ctl_was and self.mode == "viewer" and self.model_path is None)
+        if self.model_view is not None:
+            self.model_view.set_immersive(False)
         self.overlay.update()
         self._layout_split(fullscreen=False)
-        self.canvas.setFocus()
+        self._focus_viewer()
 
     def isFullScreen(self) -> bool:  # noqa: N802
         """맥 즉시 전체 화면(테두리 없는 창)도 전체 화면으로 본다(Qt 창 상태는 그대로 Normal 이라서)"""
@@ -2157,6 +2325,9 @@ class MainWindow(QMainWindow):
         self.controls.setGeometry(0, box.height() - h, box.width(), h)
 
     def _fs_show_controls(self):
+        if self._in_3d():
+            self.model_view.set_chrome(True)
+            return
         if not self.controls.isVisible():
             self._fs_place()
             self.controls.show()
@@ -2173,6 +2344,8 @@ class MainWindow(QMainWindow):
             QApplication.restoreOverrideCursor()
 
     def _fs_pointer_over_controls(self) -> bool:
+        if self._in_3d():
+            return self.model_view.pointer_over_chrome()
         c = self.controls
         return c.isVisible() and c.rect().contains(c.mapFromGlobal(QCursor.pos()))
 
@@ -2194,6 +2367,8 @@ class MainWindow(QMainWindow):
             self._fs_timer.start(self.FS_IDLE_MS)     # 컨트롤 위에 있거나 조작 중이면 유지
             return
         self.controls.hide()
+        if self._in_3d():
+            self.model_view.set_chrome(False)
         self._fs_hide_cursor()
 
     def _fs_event(self, obj, ev) -> bool:
@@ -2251,8 +2426,8 @@ class MainWindow(QMainWindow):
             self.say(tr("say.shotdir", path=d))
 
     def save_screenshot(self, path=None) -> Path | None:
-        """현재 합성 화면(라벨 제외)을 PNG 로 저장. path 가 없으면 스크린샷 폴더에 시각 이름으로."""
-        img: QImage = self.canvas.grabFramebuffer()
+        """현재 합성 화면(라벨 제외, 3D 는 그림만)을 PNG 로 저장. path 가 없으면 스크린샷 폴더에 시각 이름으로."""
+        img: QImage = self.canvas.grabFramebuffer() if self.model_path is None else self.model_view.grab_image()
         if path is None:
             d = self.screenshot_dir()
             d.mkdir(parents=True, exist_ok=True)
@@ -2315,6 +2490,8 @@ class MainWindow(QMainWindow):
             self.panel.retranslate()
             self.browser.retranslate()
             self.boards.retranslate()
+            if self.model_view is not None:
+                self.model_view.retranslate()
             self._retranslate_modebar()
             KM.save(self.cfg)
 
@@ -2331,9 +2508,9 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, e):
         k = AC.event_key(e)
         a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still(), self.mode == "board", self.mode == "browser",
-                      self._active_has_sound())
+                      self._active_has_sound(), model=self._in_3d())
         if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
-                (self.mode == "board" and not self._board_key_ok(a)):
+                (self.mode == "board" and not self._board_key_ok(a)) or (self._in_3d() and not self._model_key_ok(a)):
             return super().keyPressEvent(e)
         self._key_repeat = e.isAutoRepeat()
         try:
@@ -2344,8 +2521,15 @@ class MainWindow(QMainWindow):
         self._status()
 
     BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "sidebar_toggle", "ontop",
-                    "mode_viewer", "mode_browser", "mode_board", "mode_seq", "kind_all", "kind_image", "kind_video"}
+                    "mode_viewer", "mode_browser", "mode_board", "mode_seq", "kind_all", "kind_image", "kind_video", "kind_model"}
     BOARD_KEYS = {"browser_toggle", "exit_fullscreen", "ontop", "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
+    MODEL_KEYS = {"play_pause", "file_prev", "file_next", "img_prev", "img_next", "zoom_in", "zoom_out", "fit", "fullscreen",
+                  "exit_fullscreen", "browser_toggle", "panel_toggle", "sidebar_toggle", "ontop", "stop_clear",
+                  "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
+
+    def _model_key_ok(self, a: Action) -> bool:
+        """3D 화면에서 듣는 키: 3D 동작·파일·도움말·넘기기·확대·화면 전환(재생·비교·영상 색 키는 막는다)"""
+        return a.ctx == AC.MODEL or a.group in ("file", "help") or a.id in self.MODEL_KEYS
 
     def _board_key_ok(self, a: Action) -> bool:
         """보드 화면에서 쓰는 키: 보드 동작·파일·도움말·화면 전환(재생·비교 키는 막는다)"""
@@ -2396,6 +2580,8 @@ class MainWindow(QMainWindow):
         self.panel.retranslate()
         self.browser.retranslate()
         self.boards.retranslate()
+        if self.model_view is not None:
+            self.model_view.retranslate()
         self._retranslate_modebar()
         self._update_title()
         self.overlay.update()

@@ -6,6 +6,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .model3d import MODEL_EXT
+
 VIDEO_EXT = frozenset(
     "mp4 m4v mov mkv webm avi wmv flv ts m2ts mts mpg mpeg vob ogv 3gp mxf f4v rm rmvb asf divx y4m".split()
 )
@@ -20,7 +22,7 @@ _SEQ_RE = re.compile(r"^(?P<prefix>.*?)(?P<sep>[._-]?)(?P<num>\d+)$")
 
 
 def classify(path) -> str:
-    """'video' | 'image' | 'audio' | 'unknown'"""
+    """'video' | 'image' | 'audio' | 'model'(3D) | 'unknown'"""
     ext = Path(path).suffix.lower().lstrip(".")
     if ext in VIDEO_EXT:
         return "video"
@@ -28,6 +30,8 @@ def classify(path) -> str:
         return "image"
     if ext in AUDIO_EXT:
         return "audio"
+    if ext in MODEL_EXT:
+        return "model"
     return "unknown"
 
 

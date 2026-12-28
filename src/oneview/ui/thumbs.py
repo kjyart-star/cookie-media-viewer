@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import threading
 import time
 from collections import OrderedDict
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QImage, QImageReader, QPixmap
+from PySide6.QtGui import QImage, QImageReader, QPainter, QPixmap
 
 from .. import decoders
 from . import waveform
@@ -25,6 +26,7 @@ SIZE = 256
 MEM_MAX = 700               # 메모리에 두는 썸네일 수
 DISK_MAX = 400 * 1024 * 1024
 MPV_TIMEOUT = 12.0
+M3D_TIMEOUT = 20.0         # 3D 한 파일 읽기
 _NO_THUMB = ("folder",)
 
 
@@ -192,10 +194,30 @@ class _Loader:
 
 # ---------------- 디스크 캐시 ----------------
 CACHE_VER = "-2"      # 2: 이전 파일의 화면이 저장됐을 수 있는 옛 캐시는 쓰지 않는다(용량 정리 때 지워진다)
+M3D_VER = "-m3d2"     # 3D 썸네일의 그리는 방식(시점·바탕·크기)을 바꾸면 올린다
+M3D_FILL = 0.85       # 3D 썸네일에서 물체가 차지하는 비율
+
+
+def _framed(img: QImage) -> QImage:
+    """투명 바탕에 그린 3D 에서 물체만 잘라 긴 변이 칸의 M3D_FILL 이 되는 정사각 그림으로"""
+    import numpy as np
+
+    a = np.frombuffer(img.constBits(), np.uint8).reshape(img.height(), img.width(), 4)[:, :, 3]
+    ys, xs = np.nonzero(a > 8)
+    if not len(ys):
+        return img
+    w, h = int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1
+    side = round(max(w, h) / M3D_FILL)
+    out = QImage(side, side, QImage.Format_ARGB32_Premultiplied)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.drawImage((side - w) // 2 - int(xs.min()), (side - h) // 2 - int(ys.min()), img)
+    p.end()
+    return out.scaled(SIZE, SIZE, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
 
 
 def _paths(req: Req) -> tuple[Path, Path, Path]:
-    base = thumb_dir() / decoders.cache_key(req.path, CACHE_VER)
+    base = thumb_dir() / decoders.cache_key(req.path, M3D_VER if req.kind == "model" else CACHE_VER)
     return base.with_suffix(".jpg"), base.with_suffix(".png"), base.with_suffix(".dur")
 
 
@@ -289,6 +311,8 @@ class ThumbManager(QObject):
         self._mpv_keys: set[tuple] = set()  # 이미지 디코더가 못 열어 mpv 로 가야 하는 것
         self._running = 0
         self._mpv_thread: threading.Thread | None = None
+        self._m3d_thread: threading.Thread | None = None   # 3D 썸네일 전용(GL 그리기는 한 스레드)
+        self._m3d_off = None                               # Offscreen(화면 스레드에서 만든다)
         self._stop = False
         self.mem: OrderedDict[tuple, QPixmap] = OrderedDict()
         self.durations: dict[tuple, float] = {}
@@ -319,6 +343,8 @@ class ThumbManager(QObject):
                     if r.mpv:
                         self._ensure_mpv_thread()
                         break
+                if any(r.kind == "model" for r in reqs):
+                    self._ensure_m3d_thread()
                 n = min(self.pool.maxThreadCount() - self._running, need)
                 for _ in range(max(0, n)):
                     self._running += 1
@@ -331,7 +357,7 @@ class ThumbManager(QObject):
                 for r in reqs:
                     if r.key in self._inflight or r.key in self.mem or r.key in self._failed:
                         continue
-                    if r.mpv != mpv:
+                    if r.mpv != mpv or r.kind == "model":   # 3D 는 전용 스레드(_m3d_loop)
                         continue
                     self._inflight.add(r.key)
                     return r
@@ -380,6 +406,112 @@ class ThumbManager(QObject):
             self.durations[key] = duration
         while len(self.mem) > MEM_MAX:
             self.mem.popitem(last=False)
+
+    # ---- 3D ----
+    def retry(self, path):
+        """못 만들었던 썸네일을 다시 만들 수 있게(BLEND 를 열어 변환 결과가 생긴 뒤)"""
+        with self._lock:
+            for s in (self._failed, self._done):
+                s.difference_update({k for k in s if k[0] == str(path)})
+
+    def _ensure_m3d_thread(self):
+        if self._m3d_thread is None or not self._m3d_thread.is_alive():
+            if self._m3d_off is None:
+                from ..model3d.offscreen import Offscreen
+
+                self._m3d_off = Offscreen()      # 표면은 화면 스레드에서만 만들 수 있다
+            self._m3d_thread = threading.Thread(target=self._m3d_loop, name="oneview-thumb-3d", daemon=True)
+            self._m3d_thread.start()
+
+    def _take_locked_m3d(self) -> Req | None:
+        for _owner, (_p, reqs) in sorted(self._wants.items(), key=lambda kv: kv[1][0]):
+            for r in reqs:
+                if r.kind == "model" and r.key not in self._inflight and r.key not in self.mem and r.key not in self._failed:
+                    self._inflight.add(r.key)
+                    return r
+        return None
+
+    def _m3d_loop(self):
+        from ..model3d.worker import Loader
+
+        box: queue.Queue = queue.Queue()
+        loader = Loader(lambda *msg: box.put(msg))     # 읽기는 별도 프로세스(손상 파일이 앱을 죽이지 않게)
+        idle_since, resting = time.time(), True
+        try:
+            while not self._stop:
+                with self._cond:
+                    req = self._take_locked_m3d()
+                    if req is None:
+                        self._cond.wait(0.5)
+                if req is None:
+                    if not resting and time.time() - idle_since > 20:     # 오래 쉬면 읽기 프로세스와 GL 메모리를 돌려준다
+                        loader.close()
+                        self._m3d_off.end()
+                        resting = True
+                    continue
+                resting = False
+                try:
+                    hit = _cache_read(req)
+                    if hit:
+                        self.stats["cached"] += 1
+                        self._finish(req, hit[0])
+                    else:
+                        img = self._m3d_image(loader, box, req.path)
+                        if img is not None:
+                            _cache_write(req, img)
+                            self.stats["made"] += 1
+                        if not self._stop:
+                            self._finish(req, img)
+                except Exception:  # noqa: BLE001  (손상 파일·GL 없음: 종류 아이콘)
+                    if not self._stop:
+                        self._finish(req, None)
+                idle_since = time.time()
+        finally:
+            loader.close()
+            self._m3d_off.end()
+
+    def _m3d_image(self, loader, box, path: Path) -> QImage | None:
+        """BLEND 는 이미 변환해 둔 것이나 파일 안 미리보기만 쓴다(폴더를 여는 것만으로 Blender 를 띄우지 않는다)."""
+        if path.suffix.lower() == ".blend":
+            from ..model3d import blend
+            from .model_view import cache_dir
+
+            done = cache_dir() / decoders.cache_key(path, blend.CACHE_EXT)
+            if done.is_file():
+                return self._m3d_draw(blend.read_cache(done))
+        rid = loader.request(path)
+        end = time.time() + M3D_TIMEOUT
+        got = None
+        while not self._stop:
+            try:
+                r, kind, meta, arr = box.get(timeout=0.1)
+            except queue.Empty:
+                if time.time() > end:
+                    loader.cancel()
+                    return None
+                continue
+            if r != rid:
+                continue
+            if kind == "model":
+                got = (meta, arr)
+            elif kind in ("done", "error"):     # done 까지 기다려야 다음 요청이 프로세스를 새로 띄우지 않는다
+                break
+        if got is None or self._stop:
+            return None
+        meta, arr = got
+        if meta.get("preview_only"):
+            a = arr.get("preview")
+            if a is None:
+                return None
+            h, w = a.shape[:2]
+            return _fit(QImage(a.tobytes(), w, h, w * 4, QImage.Format_RGBA8888).copy(), SIZE)
+        from ..model3d.scene import Model
+
+        return self._m3d_draw(Model(meta, arr))
+
+    def _m3d_draw(self, model) -> QImage | None:
+        img = self._m3d_off.render(model, SIZE * 2, bg="none")      # 크게 그려 잘라 낸 뒤 줄인다
+        return None if img is None else _framed(img)
 
     # ---- mpv 헤드리스 ----
     def _ensure_mpv_thread(self):
@@ -475,9 +607,9 @@ class ThumbManager(QObject):
         with self._cond:
             self._wants.clear()
             self._cond.notify_all()
-        t = self._mpv_thread
-        if t is not None:
-            t.join(3.0)
+        for t in (self._mpv_thread, self._m3d_thread):
+            if t is not None:
+                t.join(3.0)
         self.pool.clear()
         self.pool.waitForDone(2000)
         shutdown_grab()

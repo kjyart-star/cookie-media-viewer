@@ -5,9 +5,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from oneview.media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT  # noqa: E402
+from oneview.media import AUDIO_EXT, IMAGE_EXT, MODEL_EXT, VIDEO_EXT  # noqa: E402
 
-exts = sorted(VIDEO_EXT | IMAGE_EXT | AUDIO_EXT)
+exts = sorted(VIDEO_EXT | IMAGE_EXT | AUDIO_EXT | MODEL_EXT)
 lines = [
     'Root: HKA; Subkey: "Software\\Classes\\CookieMediaViewer.File"; ValueType: string; ValueName: ""; ValueData: "쿠키미디어 뷰어 미디어"; Flags: uninsdeletekey; Tasks: assoc',
     'Root: HKA; Subkey: "Software\\Classes\\CookieMediaViewer.File\\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\\CookieMediaViewer.exe,0"; Tasks: assoc',

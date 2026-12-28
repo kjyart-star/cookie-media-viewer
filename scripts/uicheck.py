@@ -3234,11 +3234,305 @@ win.undo_batch_rename(); wait(lambda: _snap() == _orig and not b._loading); pump
 check("메뉴 동작으로 되돌리기", _snap() == _orig and not _warns, str(_warns))
 _FOr.warn = _warn0
 
+# ================= 3D =================
+import subprocess as _sp  # noqa: E402
+from PySide6.QtCore import QEvent  # noqa: E402
+from PySide6.QtGui import QImage, QMouseEvent  # noqa: E402
+from PySide6.QtWidgets import QAbstractButton, QApplication, QComboBox, QLabel, QSlider  # noqa: E402
+from oneview import qa as _qa  # noqa: E402
+from oneview.ui import browser as _bt  # noqa: E402
+
+b = win.browser
+
+
+def children(word):
+    """이 점검이 띄운 자식 프로세스 가운데 명령줄에 word 가 있는 것"""
+    out = _sp.run(["ps", "-A", "-o", "ppid=,command="], capture_output=True, text=True).stdout if os.name != "nt" else ""
+    return [x for x in out.splitlines() if x.split(None, 1)[0] == str(os.getpid()) and word in x]
+
+
+use_os("win")
+i18n.set_language("ko"); win.set_language("ko")
+D3 = Path(tempfile.mkdtemp(prefix="m3d-"))
+F3 = D3 / "models"
+F3.mkdir()
+glb, stl = _qa.make_models(D3 / "make")
+_sh.copy(MEDIA / "a_1280x720.mp4", F3 / "a_video.mp4")
+_sh.copy(glb, F3 / "b_box.glb")
+_sh.copy(MEDIA / "big_6000x4000.jpg", F3 / "c_photo.jpg")
+_sh.copy(stl, F3 / "d_pyramid.stl")
+(F3 / "e_broken.glb").write_bytes(b"glTF\x02\x00\x00\x00" + b"\0" * 40)
+(F3 / "f_scene.blend").write_bytes(b"BLENDER-v400" + b"REND" + struct.pack("<iqii", 0, 0, 0, 0)
+                                   + b"TEST" + struct.pack("<iqii", 8 + 64, 0, 0, 1) + struct.pack("<ii", 4, 4) + bytes((200, 80, 40, 255)) * 16)
+MARK = D3 / "blender-ran"
+FAKE = D3 / "blender"                                    # Blender 대신: 불렸다는 표시를 남기고 오래 걸리는 척
+FAKE.write_text(f"#!/bin/sh\necho run >> '{MARK}'\nexec sleep 30\n")
+FAKE.chmod(0o755)
+os.environ["CMV_BLENDER"] = str(FAKE)
+
+win.set_open_autoplay(True)
+win.show_viewer()
+for _i in range(4):
+    win.clear_slot(_i)
+cv.set_layout("single"); cv.set_active_slot(0)
+win.set_seq_mode(False)
+win.resize(1280, 780)
+win.show_browser(F3)
+b.set_kind_filter("all"); b.set_view_kind("grid"); b.set_sort("name", False)
+check("3D: 폴더에 6개", wait(lambda: b.folder == F3 and not b._loading and len(_items()) == 6, 10), str([i.name for i in _items()]))
+check("3D: 종류 단추 「전체|이미지|영상|3D」", [x.text() for x in b.kind_btns.values()] == ["전체", "이미지", "영상", "3D"]
+      and all(x.isVisible() and len(plain(x.toolTip())) > 3 for x in b.kind_btns.values()), str([x.text() for x in b.kind_btns.values()]))
+pos_grid = b.kind_btns["model"].mapTo(win, QPoint(0, 0))
+b.set_view_kind("table"); pump(300)
+check("3D: 종류 단추가 두 보기에서 같은 자리", b.kind_btns["model"].mapTo(win, QPoint(0, 0)) == pos_grid)
+check("3D: 목록 보기의 종류 이름", {it.path.suffix: _bt.kind_text(it) for it in _items() if it.kind == "model"}
+      == {".glb": "GLB 3D", ".stl": "STL 3D", ".blend": "BLEND 3D"})
+b.set_view_kind("grid"); pump(200)
+click(b.kind_btns["model"])
+check("3D: 「3D」 단추는 3D 만", [i.name for i in _items()] == ["b_box.glb", "d_pyramid.stl", "e_broken.glb", "f_scene.blend"], str([i.name for i in _items()]))
+check("3D: 보기 메뉴도 같은 상태", win.qact["kind_model"].isChecked())
+click(b.kind_btns["all"])
+by = {i.name: i for i in _items()}
+check("3D: 썸네일(GLB·STL·BLEND 미리보기)", wait(lambda: all(by[n].req.key in b.mgr.mem for n in ("b_box.glb", "d_pyramid.stl", "f_scene.blend")), 40),
+      str({n: by[n].req.key in b.mgr.mem for n in by}))
+check("3D: 손상 파일은 썸네일 실패(앱은 그대로)", wait(lambda: b.mgr.failed(by["e_broken.glb"].req.key), 30))
+check("3D: GLB 썸네일이 빈 그림이 아님", by["b_box.glb"].req.key in b.mgr.mem and len({b.mgr.mem[by["b_box.glb"].req.key].toImage().pixel(x, x)
+                                                                        for x in range(8, 248, 8)}) > 1)
+check("3D: 폴더를 여는 것만으로 Blender 를 띄우지 않음", not MARK.exists())
+_ti = b.mgr.mem[by["b_box.glb"].req.key].toImage()
+_xy = [(x, y) for x in range(_ti.width()) for y in range(_ti.height()) if _ti.pixelColor(x, y).alpha() > 128]
+_fill = max(max(x for x, _y in _xy) - min(x for x, _y in _xy), max(y for _x, y in _xy) - min(y for _x, y in _xy)) / _ti.width()
+check("3D: 썸네일은 투명 바탕에 물체가 85%", _ti.pixelColor(1, 1).alpha() == 0 and 0.8 < _fill < 0.88, f"{_fill:.2f}")
+shot("3d_01_thumbs")
+
+# 비교·보드에서 빼기
+b.select_all(); pump(150)
+got = []
+b.compareRequested.disconnect(win.send_compare)
+b.compareRequested.connect(got.append)
+b.send_compare()
+b.compareRequested.disconnect(got.append)
+b.compareRequested.connect(win.send_compare)
+check("3D: 섞어 고른 비교는 3D 를 빼고 알림", [e.kind for e in got[0]] == ["video", "image"] and win.st_msg.text() == tr("br.m3d_skip", n=4),
+      f"{[e.kind for e in got[0]]} {win.st_msg.text()}")
+b.clear_selection()
+b.set_kind_filter("model"); b.select_all(); pump(150)
+check("3D: 3D 만 고르면 비교·보드 단추 꺼짐", not b.b_compare.isEnabled() and not b.b_board.isEnabled())
+b.clear_selection(); b.set_kind_filter("all"); pump(150)
+
+# 넘기기: 영상 → 3D → 이미지 → 3D
+win.open_from_browser(by["a_video.mp4"].entry); ready([0]); wait(lambda: sync.playing, 4)
+check("3D: 영상은 재생 중", sync.playing)
+mkey(Qt.Key_Down)
+mv = win.model_view
+g = mv.gl
+check("3D: ↓ 영상 → 3D, 영상은 닫히고 멈춤", win.mode == "viewer" and win.model_path == F3 / "b_box.glb" and win.stack.currentWidget() is mv
+      and not sync.playing and all(p is None for p in cv.players()) and ct.isHidden() and "b_box.glb" in win.windowTitle(),
+      f"{win.model_path} {sync.playing} {win.windowTitle()}")
+check("3D: 형태·동작이 올라옴", wait(lambda: mv.model is not None and mv.model.meta["anims"] and g.playing, 10))
+pump(500)
+check("3D: 왼쪽 패널·다음 파일 순서에 3D 포함", win.panel.folder == F3 and win.panel.index_of(win.model_path) == 1)
+
+
+def mk(k, mod=Qt.NoModifier):
+    QTest.keyClick(g, k, mod)
+    pump(120)
+
+
+def move3(w):
+    win._fs_gpos = None
+    p = QPointF(120, 90)
+    QApplication.sendEvent(w, QMouseEvent(QEvent.MouseMove, p, w.mapToGlobal(p), Qt.NoButton, Qt.NoButton, Qt.NoModifier))
+    pump(80)
+
+
+mk(Qt.Key_Space)
+check("3D: Space 동작 멈춤", not g.playing)
+mk(Qt.Key_Space)
+check("3D: Space 동작 재생", g.playing)
+mk(Qt.Key_Space)
+d0 = g.cam.dist
+mk(Qt.Key_Equal); d1 = g.cam.dist
+mk(Qt.Key_Minus)
+check("3D: = 확대, - 축소", d1 < d0 and abs(g.cam.dist - d0) < 1e-6 * d0, f"{d0} {d1} {g.cam.dist}")
+mk(Qt.Key_Equal, Qt.ControlModifier); d2 = g.cam.dist
+mk(Qt.Key_0, Qt.ControlModifier); pump(400)
+check("3D: Ctrl+= 확대, Ctrl+0 화면에 맞추기", d2 < d0 and g.cam.dist > d2, f"{d2} {g.cam.dist}")
+mk(Qt.Key_S); a0 = g.spin; mk(Qt.Key_S)
+mk(Qt.Key_E); n0 = g.grid; mk(Qt.Key_E)
+mk(Qt.Key_W); w0 = g.mode; mk(Qt.Key_W); mk(Qt.Key_W)
+mk(Qt.Key_I); i0 = mv.info.isVisible(); mk(Qt.Key_I)
+check("3D: S 자동 회전·E 격자·W 보기 방식·I 정보 칸", a0 and not g.spin and not n0 and g.grid and w0 == "clay" and g.mode == "material"
+      and not i0 and mv.info.isVisible(), f"{a0} {n0} {w0} {g.mode} {i0}")
+g.cam.rotate(30, 5); mk(Qt.Key_H); pump(400)
+check("3D: H 처음 시점 「기본」", g.cam.preset() == "home" and mv.view_box.currentText() == "기본" and mv.view_box.itemText(1) == "등각",
+      str(g.cam.preset()))
+
+
+def model_ys():
+    """물체 상자 꼭짓점들의 화면 y"""
+    m_ = g.cam.proj(g.width() / g.height()) @ g.cam.view()
+    out = []
+    for c_ in ((x, y, z, 1) for x in (g.cam.lo[0], g.cam.hi[0]) for y in (g.cam.lo[1], g.cam.hi[1]) for z in (g.cam.lo[2], g.cam.hi[2])):
+        q = m_ @ c_
+        out.append((1 - q[1] / q[3]) / 2 * g.height())
+    return out
+
+
+def clear_of_bars():
+    return min(model_ys()) >= mv.modes.geometry().bottom() and max(model_ys()) <= min(mv.anim.y(), mv.bar.y())
+
+
+check("3D: 모델이 위 목록·아래 막대에 가리지 않음", clear_of_bars(), f"{min(model_ys()):.0f} {max(model_ys()):.0f} {mv.anim.y()}")
+yaw, pos0 = g.cam.yaw, win.pos()
+QTest.mousePress(g, Qt.LeftButton, Qt.NoModifier, QPoint(300, 300))
+for _x in (320, 360, 420):
+    QApplication.sendEvent(g, QMouseEvent(QEvent.MouseMove, QPointF(_x, 300), g.mapToGlobal(QPointF(_x, 300)), Qt.NoButton, Qt.LeftButton, Qt.NoModifier))
+QTest.mouseRelease(g, Qt.LeftButton, Qt.NoModifier, QPoint(420, 300))
+check("3D: 왼쪽 끌기 = 회전(창은 그대로)", g.cam.yaw != yaw and win.pos() == pos0)
+mk(Qt.Key_H); pump(400)
+_bad = [f"{type(x).__name__} {x.objectName()}" for t_ in (QAbstractButton, QSlider, QComboBox) for x in mv.findChildren(t_)
+        if not x.objectName().startswith("qt_") and len(plain(x.toolTip())) < 3]
+check("3D: 모든 단추·슬라이더·목록에 풍선", not _bad, str(_bad))
+sd3 = D3 / "shots"
+win.cfg.setValue("screenshot_dir", str(sd3))
+win.save_screenshot()
+_pngs = list(sd3.glob("*.png"))
+_si = QImage(str(_pngs[0])) if _pngs else QImage()
+check("3D: 스크린샷은 3D 그림", not _si.isNull() and len({_si.pixel(x, _si.height() // 2) for x in range(0, _si.width(), 7)}) > 2)
+shot("3d_02_viewer")
+mkey(Qt.Key_Down)
+check("3D: ↓ 3D → 이미지", ready([0]) and win.model_path is None and win.stack.currentWidget() is cv and cv.player(0).title == "c_photo.jpg")
+mkey(Qt.Key_Down)
+check("3D: ↓ 이미지 → STL", wait(lambda: mv.model is not None and mv.model.meta["format"] == "STL", 10) and win.model_view is mv)
+mk(Qt.Key_PageDown)
+check("3D: PageDown 손상 파일 → 안내", wait(lambda: mv.status.isVisible() and mv.status.text() == tr("m3d.err.bad"), 10), mv.status.text())
+mk(Qt.Key_Up)
+check("3D: ↑ 손상 파일 뒤에도 정상", wait(lambda: mv.model is not None, 10))
+mk(Qt.Key_Left)
+check("3D: ← 이전 파일", ready([0]) and cv.player(0).title == "c_photo.jpg")
+mkey(Qt.Key_Up)
+check("3D: ↑ 이미지 → 3D", wait(lambda: win.model_path == F3 / "b_box.glb" and mv.model is not None, 10))
+mk(Qt.Key_Up)
+check("3D: ↑ 3D → 영상(다시 재생)", ready([0]) and win.model_path is None and wait(lambda: sync.playing, 4) and ct.isVisible())
+mkey(Qt.Key_Down); wait(lambda: mv.model is not None, 10); pump(400)
+
+# 전체 화면
+_over0 = mv.pointer_over_chrome
+mv.pointer_over_chrome = lambda: False                 # 진짜 마우스 위치와 상관없이
+info_w, gl_w = mv.info.width(), g.width()
+mk(Qt.Key_Return)
+check("3D 전체 화면: Enter, 3D 만 보임", wait(lambda: win.isFullScreen(), 4) and not any(x.isVisible() for x in (mv.modes, mv.bar, mv.nav, mv.info, mv.hint, mv.anim, mv.note))
+      and not ct.isVisible() and not win.modebar.isVisible() and QApplication.overrideCursor() is not None)
+pump(400)
+check("3D 전체 화면: 그림이 화면 전체", g.width() == win.width() and g.height() == win.height(), f"{g.width()}x{g.height()} {win.width()}x{win.height()}")
+shot("3d_03_fullscreen")
+w_full = g.width()
+move3(g)
+check("3D 전체 화면: 마우스를 움직이면 단추·정보·커서", mv.bar.isVisible() and mv.info.isVisible() and QApplication.overrideCursor() is None
+      and g.width() == w_full, f"{mv.bar.isVisible()} {mv.info.isVisible()} {g.width()}")
+shot("3d_03b_fullscreen_controls")
+check("3D 전체 화면: 2.5초 뒤 사라짐", wait(lambda: not mv.bar.isVisible() and not mv.info.isVisible(), 5) and QApplication.overrideCursor() is not None)
+for _n in range(6):
+    QTest.keyClick(QApplication.focusWidget() or win, Qt.Key_Return); pump(500)
+    if win.isFullScreen() != bool(_n % 2):
+        break
+check("3D 전체 화면: Enter 반복이 끊기지 않음", _n == 5 and win.isFullScreen(), f"{_n} {win.isFullScreen()}")
+mk(Qt.Key_Down)
+check("3D 전체 화면에서 이미지로 넘기면 막대 없이 그림만", ready([0]) and win.isFullScreen() and not ct.isVisible())
+mkey(Qt.Key_Up)
+check("3D 전체 화면에서 3D 로 넘기면 그림만", wait(lambda: mv.model is not None, 10) and not mv.bar.isVisible() and not ct.isVisible())
+mk(Qt.Key_Escape)
+check("3D 전체 화면: Esc 는 전체 화면만 해제, 원래대로", wait(lambda: not win.isFullScreen(), 4) and win.mode == "viewer" and win.model_path is not None
+      and mv.bar.isVisible() and mv.info.isVisible() and mv.info.width() == info_w and not ct.isVisible() and win.modebar.isVisible())
+mv.pointer_over_chrome = _over0
+pump(300)
+
+# 돌아가기
+mk(Qt.Key_Escape)
+check("3D: Esc → 썸네일, 그 파일 선택", win.mode == "browser" and wait(lambda: [i.name for i in b.selected_items()] == ["b_box.glb"], 6),
+      str([i.name for i in b.selected_items()]))
+b.open_current(); wait(lambda: mv.model is not None, 10); pump(900)
+QTest.mouseDClick(g, Qt.LeftButton, Qt.NoModifier, QPoint(200, 200)); pump(200)
+check("3D: 더블클릭 → 썸네일", win.mode == "browser")
+b.open_current(); wait(lambda: mv.model is not None, 10); pump(300)
+QTest.mouseClick(win.windowHandle(), Qt.BackButton, Qt.NoModifier, g.mapTo(win, QPoint(200, 200))); pump(300)
+check("3D: 마우스 뒤로 → 썸네일", win.mode == "browser", win.mode)
+win.open_paths([str(F3 / "d_pyramid.stl")]); pump(200)
+check("3D: 열기(명령줄·최근 파일)와 최근 목록", win.model_path == F3 / "d_pyramid.stl" and win._recent()[0] == str(F3 / "d_pyramid.stl"))
+dnd(g, QPointF(200, 200), [QUrl.fromLocalFile(str(F3 / "b_box.glb"))], "3D 화면 위에 3D"); pump(300)
+check("3D: 끌어다 놓아 열기", win.model_path == F3 / "b_box.glb")
+
+# BLEND
+win.open_paths([str(F3 / "f_scene.blend")])
+check("3D BLEND: 직접 열면 미리보기 + 변환(진행 표시·취소)", wait(lambda: mv.converting and mv.convert.isVisible() and mv.preview.isVisible(), 10) and wait(MARK.exists, 5))
+shot("3d_04_blend")
+click(mv.b_cancel)
+check("3D BLEND: 취소", not mv.converting and not mv.convert.isVisible() and mv.status.text() == tr("m3d.blend.cancelled")
+      and wait(lambda: not children("sleep 30"), 5), f"{children('sleep 30')}")
+win.open_paths([str(F3 / "f_scene.blend")]); wait(lambda: mv.converting and children("sleep 30"), 8)
+win.open_paths([str(F3 / "c_photo.jpg")]); ready([0])
+check("3D BLEND: 다른 파일로 넘기면 변환 중단", not mv.converting and wait(lambda: not children("sleep 30"), 5), str(children("sleep 30")))
+os.environ["CMV_BLENDER"] = str(D3 / "no-such-blender")
+win.open_paths([str(F3 / "f_scene.blend")])
+check("3D BLEND: Blender 가 없으면 미리보기 + 안내", wait(lambda: mv.preview.isVisible() and mv.status.text() == tr("m3d.err.no_blender"), 10), mv.status.text())
+
+# 언어
+win.open_paths([str(F3 / "b_box.glb")]); wait(lambda: mv.model is not None, 10); pump(300)
+for _lang in ("en", "zh", "ja"):
+    win.set_language(_lang); pump(250)
+    app.sendPostedEvents(None, QEvent.DeferredDelete)   # 갈아 끼운 옛 글 칸
+    _ko = [x.text() for x in mv.findChildren(QLabel) if HANGUL.search(x.text() or "")] if _lang == "en" else []
+    check(f"3D 언어 {_lang}: 화면 글", mv.mode_head.text() == tr("m3d.mode") and mv.bg_lab.text() == tr("m3d.bg") and not _ko, str(_ko[:6]))
+shot("3d_05_japanese")
+mv.set_info(True, user=False)      # 위에서 I 키로 직접 켠 상태를 푼다(직접 켠 것은 좁아도 보인다)
+win.resize(900, 700); pump(400)
+
+
+def boxes_ok(label):
+    _boxes = [x.geometry() for x in (mv.modes, mv.bar, mv.nav, mv.anim) if x.isVisible()]
+    check(label, len(_boxes) == 4 and all(g.rect().contains(r) for r in _boxes)
+          and not any(r.intersects(q) for i, r in enumerate(_boxes) for q in _boxes[i + 1:]), str(_boxes))
+
+
+boxes_ok("3D 창 폭 900: 단추 묶음·동작 줄이 겹치지 않고 화면 안")
+check("3D 창 폭 900: 정보 칸 접힘·발이 막대에 안 가림", not mv.info.isVisible() and mv.b_mode.isHidden() and clear_of_bars(),
+      f"{g.width()} {max(model_ys()):.0f} {mv.anim.y()}")
+shot("3d_06_width900")
+click(mv.tools["info"])
+check("3D 창 폭 900: 직접 켜면 정보 칸 표시, 좁아진 3D 에서는 보기 방식이 한 줄 단추",
+      mv.info.isVisible() and mv.b_mode.isVisible() and mv.b_mode.text() == tr("m3d.mode.material") and clear_of_bars(),
+      f"{g.width()} {max(model_ys()):.0f} {mv.anim.y()}")
+boxes_ok("3D 창 폭 900 + 정보 칸: 겹치지 않고 화면 안")
+shot("3d_06b_width900_info")
+click(mv.tools["info"])
+mv.set_info(True, user=False)
+win.resize(760, 480); pump(400)
+boxes_ok("3D 최소 창: 겹치지 않고 화면 안")
+check("3D 최소 창: 정보 칸은 잠시 접힘", not mv.info.isVisible() and mv.info_on)
+win.resize(900, 700); pump(300)
+win.show_browser(F3); wait(lambda: not b._loading); pump(400)
+check("3D 창 폭 900: 종류 단추 글자 안 잘림", all(x.width() >= x.sizeHint().width() for x in b.kind_btns.values()))
+shot("3d_07_thumbs900")
+win.set_language("ko"); win.resize(1280, 780); pump(300)
+
+# 새 창·종료
+w2 = win.new_window(); pump(300)
+w2.open_paths([str(F3 / "b_box.glb")]); wait(lambda: w2.model_view.model is not None, 10)
+_p2 = w2.model_view._loader._p
+w2.close(); pump(300)
+check("3D: 새 창을 닫으면 그 창의 읽기 프로세스도 끝", _p2 is not None and _p2.wait(5) is not None)
+check("3D: 보드로 스냅숏은 안내만", (win.open_paths([str(F3 / "b_box.glb")]), win.snapshot_to_board(), win.mode == "viewer" and win.st_msg.text() == tr("say.m3d_no_board"))[-1])
+win.open_paths([str(MEDIA / "big_6000x4000.jpg")]); ready([0])
+os.environ.pop("CMV_BLENDER", None)
+
 # 설정 저장
 win.set_policy("ask")
 win.close()
 pump(100)
 check("설정 저장(ini)", (Path(CFG) / "oneview.ini").exists())
 check("설정 저장: 시퀀스 캐시 모드·용량", "seq_cache_mode" in (Path(CFG) / "oneview.ini").read_text(encoding="utf-8") and "seq_cache_limit_gb" in (Path(CFG) / "oneview.ini").read_text(encoding="utf-8"))
+check("설정 저장: 3D 정보 칸·배경·조명", all(k in (Path(CFG) / "oneview.ini").read_text(encoding="utf-8") for k in ("m3d_info", "m3d_bg", "m3d_light")))
+check("3D: 종료 뒤 남은 읽기·Blender 프로세스 0", wait(lambda: not children("model3d") and not children("sleep 30"), 8), str(children("model3d") + children("sleep 30")))
 print(f"\n{sum(results)}/{len(results)} 통과")
 sys.exit(0 if all(results) else 1)

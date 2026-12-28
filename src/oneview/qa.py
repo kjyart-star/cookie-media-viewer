@@ -65,6 +65,43 @@ def make_minimal_media(root: Path) -> Path:
     return root
 
 
+def make_models(root: Path) -> tuple[Path, Path]:
+    """시험용 3D: 움직이는 주황 정육면체 GLB 와 삼각뿔 STL 을 코드로 만든다."""
+    import struct
+
+    root.mkdir(parents=True, exist_ok=True)
+    pos = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], np.float32)
+    idx = np.array([0, 1, 3, 0, 3, 2, 4, 6, 7, 4, 7, 5, 0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3], np.uint16)
+    times = np.array([0.0, 1.0, 2.0], np.float32)
+    turns = np.array([[0, 0, 0, 1], [0, 1, 0, 0], [0, 0, 0, -1]], np.float32)     # 세로축 한 바퀴
+    blob, views = b"", []
+    for a in (pos, idx, times, turns):
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": a.nbytes})
+        blob += a.tobytes() + b"\0" * (-a.nbytes % 4)
+    gltf = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": "box"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorFactor": [0.9, 0.45, 0.1, 1], "metallicFactor": 0.0}}],
+        "animations": [{"name": "idle", "samplers": [{"input": 2, "output": 3}],
+                        "channels": [{"sampler": 0, "target": {"node": 0, "path": "rotation"}}]}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 8, "type": "VEC3", "min": [-1, -1, -1], "max": [1, 1, 1]},
+                      {"bufferView": 1, "componentType": 5123, "count": len(idx), "type": "SCALAR"},
+                      {"bufferView": 2, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0], "max": [2]},
+                      {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC4"}],
+        "bufferViews": views, "buffers": [{"byteLength": len(blob)}]}
+    js = json.dumps(gltf).encode()
+    js += b" " * (-len(js) % 4)
+    glb = root / "box.glb"
+    glb.write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(js) + len(blob)) + struct.pack("<II", len(js), 0x4E4F534A) + js
+                    + struct.pack("<II", len(blob), 0x004E4942) + blob)
+    pts = ((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+    stl = root / "pyramid.stl"
+    stl.write_text("solid p\n" + "".join(
+        "facet normal 0 0 0\nouter loop\n" + "".join(f"vertex {pts[i][0]} {pts[i][1]} {pts[i][2]}\n" for i in f) + "endloop\nendfacet\n"
+        for f in ((0, 2, 1), (0, 1, 3), (0, 3, 2), (1, 2, 3))) + "endsolid p\n", encoding="ascii")
+    return glb, stl
+
+
 # ---------------------------------------------------------------- 한글 경로 (창·GL 없음)
 def path_checks(log=print) -> list[tuple[str, bool, str]]:
     """한글·일본어·공백·괄호 경로·NFD 자모 분리 이름·한글 시퀀스를 mpv(vo=null)로 연다. [(이름, 통과, 상세)]"""
@@ -871,6 +908,32 @@ class QA:
             self.check(f"미디어 폴더 첫 파일 열기: {ents[0].label}", ok and std > 3, f"size={cv.source_size(0)} std={std:.1f}", gl=True)
             win.clear_slot(0)
 
+    def models(self):
+        """3D 열기·회전·닫기. 읽기는 별도 프로세스라 GL 이 없어도 「읽었는가」는 확인한다(묶인 앱에서 그 프로세스가 도는지)."""
+        win = self.win
+        glb, stl = make_models(self.out / "_work" / "3d")
+        win.open_paths([str(glb)])
+        v = win.model_view
+        ok = v is not None and self.wait(lambda: v.model is not None, 60)
+        self.check("3D: 별도 읽기 프로세스가 GLB 를 읽음", ok, v.status.text() if v is not None else "")
+        if ok:
+            if self.gl_ok:
+                self.wait(lambda: bool(v.model.meta["anims"]), 20)
+                v.gl.set_playing(False)
+                self.pump(400)
+                a = v.grab_image()
+                v.gl.cam.rotate(120, 40)
+                v.gl.update()
+                self.pump(200)
+                b = v.grab_image()
+                self.check("3D: GLB 가 그려지고 돌리면 화면이 바뀜", not a.isNull() and a != b, f"{a.width()}x{a.height()}", gl=True)
+                self.shot("model_glb")
+            win.open_paths([str(stl)])
+            self.check("3D: STL 열기", self.wait(lambda: v.model is not None and v.model.meta["format"] == "STL", 60), v.status.text())
+        win.back_to_browser()
+        self.check("3D: 닫고 썸네일로", self.wait(lambda: win.mode == "browser", 5))
+        win.stop_and_clear()      # 뒤의 점검은 영상·이미지 뷰어를 전제로 한다
+
     def board(self, br: Path):
         from .ui.entries import list_entries
 
@@ -1091,6 +1154,7 @@ def run_installed(app, args: list[str]) -> int:
         qa.browser(br, expected)
         if qa.media is not None and qa.media.is_dir():
             qa.media_folder()
+        qa.models()
         qa.board(br)
         qa.language()
         qa.shortcut()

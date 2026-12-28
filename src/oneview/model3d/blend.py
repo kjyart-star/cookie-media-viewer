@@ -130,6 +130,11 @@ def convert(path: Path, dst: Path, on_start=lambda p: None, timeout: float = 180
             tmp.unlink(missing_ok=True)
             raise ModelError("blender_failed", str(code))
         os.replace(tmp, dst)
+    return read_cache(dst)
+
+
+def read_cache(dst: Path) -> Model:
+    """변환해 둔 결과 읽기(Blender 를 띄우지 않는다)"""
     with dst.open("rb") as f:
         got = wire.read(f)
     if got is None:

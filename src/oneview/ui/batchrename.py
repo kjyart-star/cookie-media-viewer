@@ -243,8 +243,7 @@ class RenameDialog(QDialog):
 def targets(win) -> tuple[list[Path], str, int]:
     """(대상 파일들, 범위 설명, 제외한 수). 뷰어에서는 열려 있는 것, 그 밖에는 썸네일 선택(없으면 보이는 파일 전부)."""
     paths: list[Path] = []
-    p = win.canvas.player(win.canvas.active_slot) if win.mode == "viewer" else None
-    src = p.source if p is not None else None
+    src = win.current_source() if win.mode == "viewer" else None
     if isinstance(src, Sequence):
         paths = [src.path_for(n) for n in src.numbers]
         key, folder = "bn.scope.open", src.folder
@@ -344,6 +343,8 @@ def _notify(win, n: int):
 
 def _close_open(win, paths: set[Path]):
     """대상 파일을 열어 둔 칸은 닫는다(윈도우는 열린 파일의 이름을 못 바꾼다)"""
+    if win.model_path in paths:
+        win._leave_model()
     for i in range(MAX_SLOTS):
         p = win.canvas.player(i)
         src = p.source if p is not None else None
@@ -387,8 +388,7 @@ def _refresh(win, keep: set[Path]):
         win.panel.br.reload()
     b = win.browser
     if win.mode == "viewer":
-        p = win.canvas.player(win.canvas.active_slot)
-        if p is None or p.source is None:      # 보던 것을 닫았으면 썸네일로
+        if win.current_source() is None:      # 보던 것을 닫았으면 썸네일로
             first = min(keep)
             seq = detect_sequence(first)
             win.show_browser(first.parent, seq or first)

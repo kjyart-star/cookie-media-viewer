@@ -71,7 +71,7 @@ GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 
 
 ## media (`oneview.media`, Qt·mpv 무관)
 
-`classify(path) -> 'video'|'image'|'audio'|'unknown'` · `detect_sequence(path) -> Sequence|None`(같은 폴더 3장 이상) ·
+`classify(path) -> 'video'|'image'|'audio'|'model'|'unknown'` · `detect_sequence(path) -> Sequence|None`(같은 폴더 3장 이상) ·
 `Sequence`: `first last count length missing label frame_files() path_for(n) start_index_of(path)` ·
 `neighbors(path) -> (files, index)` · `step_neighbor(path, ±1)`(순환) · `natural_key(name)`.
 
@@ -80,6 +80,9 @@ GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 
 `main_window.MainWindow`: `open_paths(paths, first_slot=None)`(파일·폴더, 폴더는 안의 시퀀스를 목록으로), `save_screenshot(path=None)`, `set_always_on_top(on)`(QWindow 플래그, GL 유지), `set_policy('always'|'ask'|'never')`(낱장→시퀀스, 기본 `always`; 옛 저장값 ask 는 always 로 옮김), `set_open_autoplay(on)`(설정 `open_autoplay`, 기본 켜짐: 영상·시퀀스·오디오를 열면 바로 재생, 이미지 한 장은 해당 없음. 이후 사용자 정지는 유지), `_open_single(slot)`(우클릭 「낱장으로 열기」), `step_entry(±1)`, `clear_slot(i)`, `replace_slot(i)`.
 부품: `controls.ControlBar`(타임라인·버튼·`ColorPopup`), `timeline.Timeline`, `overlay.SlotOverlay`(슬롯 라벨·선택 테두리, 캡처에 안 들어감), `filepanel.FilePanel`, `entries.list_entries(folder)`(시퀀스 한 줄 묶기), `settings.make_settings()`(환경변수 `ONEVIEW_SETTINGS_DIR` 로 ini 위치 변경).
 `__main__.CookieApp.fileOpened(str)`: macOS 파일 열기 이벤트.
+3D: `MainWindow.current_source()` `model_path` `model_view` `model_call("spin"|"grid"|"info"|"shade"|"home"|"fit")` `zoom_view(f)` `fit_view()`.
+`model_view.ModelView`: `open(path)` `warm()` `close_model()` `shutdown()` `grab_image()` `retranslate()` `set_immersive(on)` `set_chrome(on)` `set_info(on)` `set_mode/set_view/set_grid/set_spin/set_background` `cancel_convert()`; 신호 `shown` `failed(code)` `fullscreenRequested`, `gl.doubleClicked`.
+`model3d.load_model(path)` · `model3d.worker.Loader/load_sync` · `model3d.offscreen.Offscreen` · `model3d.blend.convert/read_cache/find_blender`.
 
 ## 동작 표·문구 표 (`ui/actions.py`, `ui/i18n.py`)
 

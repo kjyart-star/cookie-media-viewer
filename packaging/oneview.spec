@@ -6,7 +6,7 @@ from pathlib import Path
 ROOT = Path(SPECPATH).parent
 sys.path.insert(0, str(ROOT / "src"))
 import certifi  # noqa: E402
-from oneview.media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT  # noqa: E402
+from oneview.media import AUDIO_EXT, IMAGE_EXT, MODEL_EXT, VIDEO_EXT  # noqa: E402
 
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
 ICONS = ROOT / "build" / "icons"
@@ -33,7 +33,10 @@ a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT / "src")],
     binaries=BINARIES,
-    datas=[(certifi.where(), "certifi"), (str(ROOT / "src" / "oneview" / "assets"), "oneview/assets")],
+    datas=[(certifi.where(), "certifi"), (str(ROOT / "src" / "oneview" / "assets"), "oneview/assets")]
+    # Blender 가 파일로 읽어 실행하는 것들(묶음 속 바이트코드로는 안 된다)
+    + [(str(ROOT / "src" / "oneview" / "model3d" / n), "oneview/model3d") for n in ("scene.py", "wire.py", "blender_dump.py")]
+    + [(str(ROOT / "docs" / "third-party.md"), "."), (str(ROOT / "docs" / "licenses" / "Apache-2.0.txt"), "licenses")],
     hiddenimports=["PySide6.QtSvg", "PySide6.QtOpenGLWidgets", "OpenGL.platform.darwin", "OpenGL.platform.win32",
                    "oneview.qa", "oneview.updater", "oneview.migrate"],
     runtime_hooks=[str(ROOT / "packaging" / "rthook_libmpv.py")],
@@ -51,7 +54,7 @@ coll = COLLECT(exe, a.binaries, a.datas, name="CookieMediaViewer")
 
 if IS_MAC:
     _types = []
-    for label, exts, role in (("영상", VIDEO_EXT, "Viewer"), ("이미지", IMAGE_EXT, "Viewer"), ("오디오", AUDIO_EXT, "Viewer")):
+    for label, exts, role in (("영상", VIDEO_EXT, "Viewer"), ("이미지", IMAGE_EXT, "Viewer"), ("오디오", AUDIO_EXT, "Viewer"), ("3D", MODEL_EXT, "Viewer")):
         _types.append({
             "CFBundleTypeName": f"쿠키미디어 뷰어 {label}",
             "CFBundleTypeRole": role,

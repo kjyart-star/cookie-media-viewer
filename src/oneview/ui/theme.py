@@ -47,6 +47,7 @@ QToolButton#textbtn[popupMode="2"] {{ padding-right: 20px; }}
 QToolButton#textbtn:checked {{ color: {ACCENT}; }}
 QToolButton#kindbtn {{ padding: 0 9px; background: {BG2}; border: 1px solid {LINE}; border-radius: 0; }}
 QToolButton#kindbtn[seg="first"] {{ border-right: none; border-top-left-radius: 4px; border-bottom-left-radius: 4px; }}
+QToolButton#kindbtn[seg="mid2"] {{ border-left: none; }}
 QToolButton#kindbtn[seg="last"] {{ border-left: none; border-top-right-radius: 4px; border-bottom-right-radius: 4px; }}
 QToolButton#kindbtn:hover {{ background: {BG3}; }}
 QToolButton#kindbtn:checked {{ background: {ACCENT}; color: #1a1a1a; border-color: {ACCENT}; }}

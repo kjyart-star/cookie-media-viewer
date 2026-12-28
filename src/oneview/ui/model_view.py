@@ -13,10 +13,10 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRectF, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QImage, QPainter, QPen, QPixmap, QSurfaceFormat
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QFont, QImage, QPainter, QPen, QPixmap, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
-from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QSlider, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QProgressBar, QSlider,
+                               QToolButton, QVBoxLayout, QWidget)
 
 from .. import decoders
 from ..media import disp
@@ -24,8 +24,9 @@ from ..model3d import blend, textures
 from ..model3d.camera import PRESETS, Orbit
 from ..model3d.scene import Model, ModelError
 from ..model3d.worker import Loader
+from . import actions as AC
 from . import icons, theme
-from .model_text import t as tr
+from .i18n import tr
 
 CLICK_PX = 4                       # 이만큼 움직이면 클릭이 아니라 끌기
 SPIN = 2 * math.pi / 12            # 자동 회전: 12초에 한 바퀴
@@ -33,58 +34,9 @@ EASE = 0.22                        # 부드러운 이동 시간(초)
 TICK = 16
 TEX_TIME = 0.005                   # 한 프레임에서 텍스처 올리기에 쓰는 시간(초). 남은 조각은 다음 프레임에
 MODES = ("material", "clay", "wire")
-VIEWS = ("iso", "front", "back", "left", "right", "top", "bottom")
+VIEWS = tuple(PRESETS)             # 시점 목록의 순서(맨 위가 처음 시점 「기본」)
 BLEND_CACHE = 1024 ** 3
-
-
-def _draw(name):
-    def deco(fn):
-        icons._DRAW.setdefault(name, fn)       # 본 앱에 이을 때 icons.py 로 옮긴다
-        return fn
-    return deco
-
-
-@_draw("m3d_plus")
-def _i_plus(p):
-    p.drawLine(QPointF(9, 3.5), QPointF(9, 14.5))
-    p.drawLine(QPointF(3.5, 9), QPointF(14.5, 9))
-
-
-@_draw("m3d_minus")
-def _i_minus(p):
-    p.drawLine(QPointF(3.5, 9), QPointF(14.5, 9))
-
-
-@_draw("m3d_fit")
-def _i_fit(p):
-    for x, y, a, b in ((2.5, 2.5, 1, 1), (15.5, 2.5, -1, 1), (2.5, 15.5, 1, -1), (15.5, 15.5, -1, -1)):
-        p.drawLine(QPointF(x, y), QPointF(x + 3.5 * a, y))
-        p.drawLine(QPointF(x, y), QPointF(x, y + 3.5 * b))
-    p.drawRect(QRectF(6, 6, 6, 6))
-
-
-@_draw("m3d_grid")
-def _i_grid(p):
-    for a, b in (((1.5, 14.5), (5.5, 4.5)), ((16.5, 14.5), (12.5, 4.5)), ((9, 14.5), (9, 4.5)), ((1.5, 14.5), (16.5, 14.5)), ((3.7, 9), (14.3, 9)), ((5.5, 4.5), (12.5, 4.5))):
-        p.drawLine(QPointF(*a), QPointF(*b))
-
-
-@_draw("m3d_spin")
-def _i_spin(p):
-    p.drawLine(QPointF(9, 1.5), QPointF(9, 6))
-    p.drawLine(QPointF(9, 13.5), QPointF(9, 16.5))
-    p.drawArc(QRectF(2, 6, 14, 7), 130 * 16, 290 * 16)
-    p.setBrush(p.pen().color())
-    p.drawPolygon([QPointF(4.0, 4.2), QPointF(8.0, 5.9), QPointF(4.6, 8.4)])
-
-
-@_draw("m3d_help")
-def _i_help(p):
-    f = p.font()
-    f.setPixelSize(14)
-    f.setBold(True)
-    p.setFont(f)
-    p.drawText(QRectF(0, 0, 18, 18), Qt.AlignCenter, "?")
+NARROW = 560                       # 3D 영역이 이보다 좁으면 정보 칸을 접고 보기 방식 목록을 한 줄 단추로
 
 
 # ================= 그리는 칸 =================
@@ -95,6 +47,7 @@ class ModelCanvas(QOpenGLWidget):
     playChanged = Signal(bool)
     glFailed = Signal(str)
     glReset = Signal()                  # GL 이 새로 만들어짐: 텍스처를 다시 보내야 한다
+    doubleClicked = Signal()            # 왼쪽 더블클릭(본 앱: 썸네일로)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -125,6 +78,8 @@ class ModelCanvas(QOpenGLWidget):
         self._timer.setInterval(TICK)
         self._timer.timeout.connect(self._tick)
         self._watched: list = []
+        self.insets = (0, 0)            # 위·아래에 얹은 것이 가리는 높이(px): 그 사이에 맞춰 놓는다
+        self._auto = True               # 사용자가 옮기거나 확대하지 않았다: 칸·가리는 곳이 바뀌면 다시 맞춘다
         self.setMinimumSize(160, 120)
         self.setFocusPolicy(Qt.ClickFocus)
         self.setContextMenuPolicy(Qt.PreventContextMenu)
@@ -137,8 +92,9 @@ class ModelCanvas(QOpenGLWidget):
         self._ease, self._play, self.clip, self.time, self._pose = None, False, -1, 0.0, False
         if m is not None:
             self.cam.set_bounds(*m.meta["bounds"])
-        self.cam.set_preset("iso")
-        self.cam.fit(self._aspect())
+        self.cam.set_preset("home")
+        self._auto = True
+        self.cam.dist, self.cam.pivot = self.framed(self.cam)
         self._changed()
 
     def add_texture(self, i: int, tex: tuple):
@@ -219,29 +175,53 @@ class ModelCanvas(QOpenGLWidget):
             self.cam.set_state(b)
             self._changed()
 
+    def framed(self, cam: Orbit) -> tuple:
+        """그 방향에서 가려지지 않는 자리에 물체를 놓는 (거리, 회전 중심)"""
+        return cam.framed(self.width(), self.height(), *self.insets)
+
+    def set_insets(self, top: int, bottom: int):
+        if (top, bottom) != self.insets:
+            self.insets = (top, bottom)
+            self.refit()
+
+    def refit(self):
+        if not self._auto or self.model is None:
+            return
+        if self._ease is not None:       # 옮기는 중이면 도착할 방향에서 바로
+            self.cam.yaw, self.cam.pitch = self._ease[1][:2]
+            self._ease = None
+        self.cam.dist, self.cam.pivot = self.framed(self.cam)
+        self._changed()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.refit()
+
     def set_view(self, name: str):
         c = Orbit()
         c.set_bounds(self.cam.lo, self.cam.hi)
         c.set_preset(name)
-        c.fit(self._aspect())
-        self.go(*c.state())
+        self._auto = True
+        self.go(c.yaw, c.pitch, *self.framed(c))
 
     def home(self):
-        self.set_view("iso")
+        self.set_view("home")
 
     def fit(self):
         """보는 방향은 두고 물체 전체가 들어오게"""
-        self.go(dist=self.cam.fitted(self._aspect()), pivot=self.cam.center)
+        self._auto = True
+        self.go(None, None, *self.framed(self.cam))
 
     def zoom_by(self, factor: float, pos: QPointF | None = None):
         p = pos if pos is not None else QPointF(self.width() / 2, self.height() / 2)
-        self._ease = None
+        self._ease, self._auto = None, False
         self.cam.zoom(factor, p.x(), p.y(), self.width(), self.height())
         self._changed()
 
     def focus_at(self, pos: QPointF):
         """누른 지점(표면, 빈 곳이면 회전 중심 깊이)을 화면 가운데이자 회전 중심으로"""
         p = self.pick(pos)
+        self._auto = False
         self.go(pivot=p if p is not None else self.cam.plane_point(pos.x(), pos.y(), self.width(), self.height()))
 
     # ---- GL ----
@@ -275,6 +255,13 @@ class ModelCanvas(QOpenGLWidget):
     def shutdown(self):
         self._timer.stop()
         self._drop_gl()
+
+    def release(self):
+        """모델이 올려 둔 그래픽 메모리를 바로 놓는다(가려진 동안에는 paintGL 이 오지 않는다)"""
+        if self._r is not None:
+            self.makeCurrent()
+            self._r.clear()
+            self.doneCurrent()
 
     def paintGL(self):
         r = self._r
@@ -418,6 +405,12 @@ class ModelCanvas(QOpenGLWidget):
         self._drag = [kind, e.button(), e.position(), e.position(), e.button() == Qt.LeftButton]
         self._sync_timer()               # 잡고 있는 동안 자동 회전을 멈춘다
 
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.doubleClicked.emit()
+        else:
+            self.mousePressEvent(e)
+
     def mouseMoveEvent(self, e):
         d, p = self._drag, e.position()
         if d is None:
@@ -429,7 +422,7 @@ class ModelCanvas(QOpenGLWidget):
                 return
             d[4] = True
         dx, dy = p.x() - d[3].x(), p.y() - d[3].y()
-        d[3] = p
+        d[3], self._auto = p, False
         if d[0] == "rotate":
             self.cam.rotate(dx, dy)
         else:
@@ -567,6 +560,8 @@ QSS = f"""
 #m3dnote {{ color: {theme.FG}; background: rgba(23,23,26,225); border: 1px solid {theme.LINE}; border-radius: 6px; padding: 6px 12px; }}
 #m3dstatus {{ color: {theme.FG}; background: rgba(23,23,26,225); border-radius: 6px; padding: 9px 16px; font-size: 13px; }}
 #m3dpreview {{ background: transparent; }}
+#m3dcard QProgressBar {{ border: none; border-radius: 2px; background: {theme.BG3}; max-height: 4px; }}
+#m3dcard QProgressBar::chunk {{ background: {theme.ACCENT}; border-radius: 2px; }}
 #m3dhead {{ color: {theme.FG_DIM}; font-size: 11px; }}
 #m3dinfo {{ background: {theme.BG1}; border-left: 1px solid {theme.LINE}; }}
 #m3dinfo QLabel#key {{ color: {theme.FG_DIM}; }}
@@ -585,7 +580,6 @@ def _tool(name: str, checkable: bool = False) -> QToolButton:
     b.setIcon(icons.icon(name))
     b.setFixedSize(28, 28)
     b.setCheckable(checkable)
-    b.setFocusPolicy(Qt.NoFocus)
     return b
 
 
@@ -667,6 +661,7 @@ class _InfoPanel(QFrame):
                 g.addWidget(b, r, 1)
             r += 1
         self._box.replaceWidget(old, self._rows)
+        old.hide()               # 지워지기 전까지 새 글과 겹쳐 보이지 않게
         old.deleteLater()
 
     def add_bottom(self, w: QWidget):
@@ -695,6 +690,7 @@ class ModelView(QWidget):
     _msg = Signal(int, str, object, object)
     _tex = Signal(int, int, object)
     _blend = Signal(int, object)
+    fullscreenRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -704,6 +700,11 @@ class ModelView(QWidget):
         self._id = 0                     # 지금 기다리는 읽기 요청
         self._gen = 0                    # 파일을 열 때마다 +1(늦게 온 텍스처·변환 결과를 버린다)
         self._proc = None                # 돌고 있는 Blender
+        self._thread = None              # Blender 를 기다리는 스레드
+        self.info_on = True              # 정보 칸을 보일 것인가(본 앱이 설정에 기억)
+        self._info_forced = False        # 사용자가 직접 켰다: 좁아도 접지 않는다
+        self._immersive = False          # 전체 화면: 단추·정보는 마우스를 움직일 때만, 정보 칸은 3D 위에 겹친다
+        self._chrome = True              # 지금 단추·정보를 보이는가
         self._loader = Loader(self._msg.emit)
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(4)
@@ -711,7 +712,7 @@ class ModelView(QWidget):
         self._tex.connect(self._on_texture)
         self._blend.connect(self._on_blend)
         self.setStyleSheet(QSS)
-        lay = QHBoxLayout(self)
+        lay = self._lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         self.gl = ModelCanvas()
@@ -726,10 +727,14 @@ class ModelView(QWidget):
         self.gl.playChanged.connect(self._play_changed)
         self.gl.glFailed.connect(lambda _e: self._fail("gl"))
         self.gl.glReset.connect(self._decode_textures)
+        for w in [self.gl, self.info, *self.gl.findChildren(QWidget), *self.info.findChildren(QWidget)]:
+            w.setMouseTracking(True)     # 전체 화면에서 어느 위에서 움직여도 본 앱이 알게
+            if isinstance(w, QAbstractButton | QSlider | QComboBox):
+                w.setFocusPolicy(Qt.NoFocus)   # 키는 늘 본 앱 단축키로(Space·Enter 가 단추를 누르지 않게)
         self._slow = QTimer(self)        # 금방 열리는 파일에서 「불러오는 중」이 번쩍이지 않게
         self._slow.setSingleShot(True)
         self._slow.setInterval(200)
-        self._slow.timeout.connect(lambda: self._status(tr("m3d.loading")))
+        self._slow.timeout.connect(lambda: self._status("m3d.loading"))
         self.retranslate()
         self._view_changed()
         self._reset()
@@ -753,6 +758,21 @@ class ModelView(QWidget):
             grp.addButton(b)
             v.addWidget(b)
         self.mode_btns["material"].setChecked(True)
+        self.b_mode = QToolButton()      # 좁을 때: 고른 방식 이름의 한 줄 단추
+        self.b_mode.setObjectName("textbtn")
+        self.b_mode.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self.b_mode)
+        menu.setToolTipsVisible(True)
+        acts = QActionGroup(menu)
+        self.mode_acts = {}
+        for m in MODES:
+            a = self.mode_acts[m] = menu.addAction("", lambda m=m: self.set_mode(m))
+            a.setCheckable(True)
+            acts.addAction(a)
+        self.mode_acts["material"].setChecked(True)
+        self.b_mode.setMenu(menu)
+        self.b_mode.hide()
+        v.addWidget(self.b_mode)
 
         self.bar = _card()
         h = QHBoxLayout(self.bar)
@@ -761,7 +781,8 @@ class ModelView(QWidget):
         self.tools = {}
         for key, ic, fn, chk in (("zoom_in", "m3d_plus", lambda: g.zoom_by(1.25), False), ("zoom_out", "m3d_minus", lambda: g.zoom_by(0.8), False),
                                  ("home", "home", g.home, False), ("fit", "m3d_fit", g.fit, False), ("grid", "m3d_grid", self.set_grid, True),
-                                 ("spin", "m3d_spin", self.set_spin, True), ("help", "m3d_help", self._toggle_help, True)):
+                                 ("spin", "m3d_spin", self.set_spin, True), ("info", "m3d_info", self.set_info, True),
+                                 ("full", "fullscreen", self.fullscreenRequested.emit, False), ("help", "m3d_help", self._toggle_help, True)):
             b = self.tools[key] = _tool(ic, chk)
             b.clicked.connect((lambda on, fn=fn: fn(on)) if chk else (lambda _c=False, fn=fn: fn()))
             h.addWidget(b)
@@ -775,7 +796,6 @@ class ModelView(QWidget):
         self.gizmo.picked.connect(self.set_view)
         self.view_box = _Combo()
         self.view_box.setFixedWidth(104)
-        self.view_box.setFocusPolicy(Qt.NoFocus)
         self.view_box.activated.connect(lambda i: self.set_view(VIEWS[i]))
         n.addWidget(self.gizmo, 0, Qt.AlignHCenter)
         n.addWidget(self.view_box, 0, Qt.AlignHCenter)
@@ -790,14 +810,9 @@ class ModelView(QWidget):
         self.b_play.clicked.connect(lambda: g.set_playing(not g.playing))
         self.b_loop.toggled.connect(lambda on: setattr(g, "loop", on))
         self.clip_box = _Combo()
-        self.clip_box.setFocusPolicy(Qt.NoFocus)
-        self.clip_box.setMinimumWidth(150)
-        self.clip_box.setMaximumWidth(260)
         self.clip_box.activated.connect(self.set_clip)
         self.seek = QSlider(Qt.Horizontal)
-        self.seek.setFixedWidth(170)
         self.seek.setRange(0, 1000)
-        self.seek.setFocusPolicy(Qt.NoFocus)
         self.seek.sliderMoved.connect(lambda x: g.seek(g.duration * x / 1000))
         self.seek.sliderPressed.connect(lambda: g.set_playing(False))
         self.time = QLabel()
@@ -814,10 +829,25 @@ class ModelView(QWidget):
         self.help_grid = QGridLayout(self.help_card)
         self.help_grid.setContentsMargins(14, 10, 14, 12)
         self.help_grid.setHorizontalSpacing(18)
-        self._over = (self.preview, self.modes, self.bar, self.nav, self.hint, self.anim, self.note, self.status, self.help_card)
+        self.convert = _card()           # Blender 변환 중: 진행 표시와 취소
+        c = QHBoxLayout(self.convert)
+        c.setContentsMargins(12, 6, 6, 6)
+        c.setSpacing(10)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedSize(160, 4)
+        self.b_cancel = QToolButton()
+        self.b_cancel.setObjectName("textbtn")
+        self.b_cancel.clicked.connect(self.cancel_convert)
+        c.addWidget(self.progress)
+        c.addWidget(self.b_cancel)
+        self._over = (self.preview, self.modes, self.bar, self.nav, self.hint, self.anim, self.note, self.status, self.convert, self.help_card)
         for w in self._over:
             w.setParent(g)
-        for w in (self.anim, self.note, self.status, self.help_card, self.preview):
+            if not w.testAttribute(Qt.WA_TransparentForMouseEvents):
+                w.setAttribute(Qt.WA_NoMousePropagation)      # 빈 곳 클릭·더블클릭이 3D 회전·돌아가기가 되지 않게
+        for w in (self.anim, self.note, self.status, self.convert, self.help_card, self.preview):
             w.hide()
 
         low = QWidget()
@@ -831,7 +861,6 @@ class ModelView(QWidget):
         self.light = QSlider(Qt.Horizontal)
         self.light.setRange(20, 250)
         self.light.setValue(100)
-        self.light.setFocusPolicy(Qt.NoFocus)
         self.light.valueChanged.connect(lambda x: g.set_light(x / 100))
         s.addWidget(self.screen_head, 0, 0, 1, 2)
         s.addWidget(self.light_lab, 1, 0)
@@ -847,7 +876,6 @@ class ModelView(QWidget):
             b.setProperty("seg", ("first", "mid", "last")[i])
             b.setCheckable(True)
             b.setFixedHeight(24)
-            b.setFocusPolicy(Qt.NoFocus)
             b.clicked.connect(lambda _c=False, k=k: self.set_background(k))
             grp.addButton(b)
             row.addWidget(b)
@@ -858,20 +886,33 @@ class ModelView(QWidget):
     def retranslate(self):
         """언어를 바꾼 뒤 글을 다시 넣는다"""
         self.mode_head.setText(tr("m3d.mode"))
-        for b in self.mode_btns.values():
+        for m, b in self.mode_btns.items():
             b.update()
-        for k, b in self.tools.items():
-            b.setToolTip(tr(f"m3d.{k}"))
-        self.b_loop.setToolTip(tr("m3d.loop"))
+            self.mode_acts[m].setText(tr(f"m3d.mode.{m}"))
+            self.mode_acts[m].setToolTip(tr(f"m3d.mode.{m}.d"))
+        self.b_mode.setText(tr(f"m3d.mode.{self.gl.mode}"))
+        self.b_mode.setToolTip(AC.plain_tip(tr("m3d.mode"), tr(f"m3d.mode.{self.gl.mode}.d"), AC.KM.first_key("m3d_shade")))
+        for k, aid in (("zoom_in", "zoom_in"), ("zoom_out", "zoom_out"), ("home", "m3d_home"), ("fit", "m3d_fit"), ("grid", "m3d_grid"),
+                       ("spin", "m3d_spin"), ("info", "m3d_info"), ("full", "fullscreen")):
+            self.tools[k].setToolTip(AC.tip(aid))
+        self.tools["help"].setToolTip(AC.plain_tip(tr("m3d.help"), tr("m3d.help.d")))
+        for m, b in self.mode_btns.items():
+            b.setToolTip(AC.plain_tip(tr(f"m3d.mode.{m}"), tr(f"m3d.mode.{m}.d"), AC.KM.first_key("m3d_shade")))
+        for w, k in ((self.b_loop, "loop"), (self.clip_box, "clips"), (self.seek, "seek"), (self.light, "light"), (self.b_cancel, "cancel"),
+                     *((b, "bg") for b in self.bg_btns.values())):
+            w.setToolTip(AC.plain_tip(tr(f"m3d.{k}"), tr(f"m3d.{k}.d")))
+        self.b_cancel.setText(tr("m3d.cancel"))
         self.hint.setText(tr("m3d.hint"))
         self.view_box.blockSignals(True)
         self.view_box.clear()
         self.view_box.addItems([tr(f"m3d.view.{v}") for v in VIEWS])
         self.view_box.setPlaceholderText(tr("m3d.view.free"))
         self.view_box.blockSignals(False)
-        self.view_box.setToolTip(tr("m3d.view"))
+        self.view_box.setToolTip(AC.plain_tip(tr("m3d.view"), tr("m3d.view.d")))
         while self.help_grid.count():
-            self.help_grid.takeAt(0).widget().deleteLater()
+            old = self.help_grid.takeAt(0).widget()
+            old.hide()
+            old.deleteLater()
         for r, line in enumerate(tr("m3d.help.text").split("\n")):
             for c, s in enumerate(line.split("\t")):
                 w = QLabel(s)
@@ -883,6 +924,12 @@ class ModelView(QWidget):
         for k, b in self.bg_btns.items():
             b.setText(tr(f"m3d.bg.{k}"))
         self._play_changed(self.gl.playing)
+        if not self.status.isHidden():
+            self._status(*self._status_keys)
+        if self.model is not None:
+            for i, a in enumerate(self.model.meta["anims"][:self.clip_box.count()]):
+                if not a["name"]:
+                    self.clip_box.setItemText(i, tr("m3d.clip", n=i + 1))
         self._refresh()
         self._view_changed()
 
@@ -906,11 +953,14 @@ class ModelView(QWidget):
         self._loader.cancel()
         self._id, self._gen, self.path = 0, self._gen + 1, None
         self._reset()
+        self.gl.release()
 
     def shutdown(self):
+        self._gen += 1                   # 막 시작하는 Blender 도 started() 에서 바로 끈다
         self._stop_blend()
+        if self._thread is not None:
+            self._thread.join(3.0)
         self._loader.close()
-        self._gen += 1
         self._pool.clear()
         self._pool.waitForDone(3000)
         self.gl.shutdown()
@@ -919,8 +969,9 @@ class ModelView(QWidget):
         self.model = None
         self.gl.set_model(None)
         self._slow.stop()
-        for w in (self.anim, self.note, self.status, self.preview):
+        for w in (self.anim, self.note, self.status, self.convert, self.preview):
             w.hide()
+        self.status.clear()      # 가려진 옛 안내가 언어를 바꾼 뒤에 남지 않게
         self._refresh()
 
     def _on_message(self, rid: int, kind: str, meta: dict, arr: dict):
@@ -942,6 +993,7 @@ class ModelView(QWidget):
     def _show(self, m: Model):
         self._slow.stop()
         self.status.hide()
+        self.status.clear()
         self.preview.hide()
         self.model = m
         self.gl.set_model(m)
@@ -951,11 +1003,12 @@ class ModelView(QWidget):
 
     def _fail(self, code: str):
         self._slow.stop()
-        self._status(tr(f"m3d.err.{code}"))
+        self._status(f"m3d.err.{code}")
         self.failed.emit(code)
 
-    def _status(self, text: str):
-        self.status.setText(text)
+    def _status(self, *keys: str):
+        self._status_keys = keys         # 언어를 바꾸면 다시 옮긴다
+        self.status.setText("\n".join(tr(k) for k in keys))
         self.status.show()
         self._place()
 
@@ -964,8 +1017,7 @@ class ModelView(QWidget):
         m = self.model
         self.info.set_rows(info_rows(self.path, m) if m is not None and self.path is not None else [])
         self.note.setText("\n".join(tr(f"m3d.note.{c}", n=n) for c, n in m.meta["notes"]) if m is not None else "")
-        self.note.setVisible(bool(self.note.text()))
-        self._place()
+        self._apply_chrome()
 
     # ---- 텍스처 ----
     def _decode_textures(self):
@@ -1000,7 +1052,7 @@ class ModelView(QWidget):
             self.preview.show()
         self._refresh()
         if blend.find_blender() is None:
-            self._status(tr("m3d.err.no_blender") if a is not None else tr("m3d.blend.none") + "\n" + tr("m3d.err.no_blender"))
+            self._status(*(() if a is not None else ("m3d.blend.none",)), "m3d.err.no_blender")
             self.failed.emit("no_blender")
         else:
             self._convert_blend()
@@ -1012,7 +1064,9 @@ class ModelView(QWidget):
         except OSError:
             return self._fail("missing")
         if not dst.is_file():
-            self._status(tr("m3d.blend.busy"))
+            self._status("m3d.blend.busy")
+            self.convert.show()
+            self._place()
         self._proc = "start"
 
         def run():
@@ -1031,12 +1085,25 @@ class ModelView(QWidget):
                 r = ModelError("blender_failed", str(e))
             self._blend.emit(gen, r)
 
-        threading.Thread(target=run, name="oneview-blender", daemon=True).start()
+        self._thread = threading.Thread(target=run, name="oneview-blender", daemon=True)
+        self._thread.start()
+
+    def cancel_convert(self):
+        if self._proc is None:
+            return
+        self._gen += 1                   # 늦게 오는 결과는 버린다
+        self._stop_blend()
+        self._status("m3d.blend.cancelled")
+
+    @property
+    def converting(self) -> bool:
+        return self._proc is not None
 
     def _on_blend(self, gen: int, r):
         if gen != self._gen:
             return
         self._proc = None
+        self.convert.hide()
         if isinstance(r, ModelError):
             self._fail(r.code)
             return
@@ -1045,6 +1112,7 @@ class ModelView(QWidget):
 
     def _stop_blend(self):
         p, self._proc = self._proc, None
+        self.convert.hide()
         if p is not None and p != "start":
             try:
                 p.kill()
@@ -1058,7 +1126,6 @@ class ModelView(QWidget):
         self.clip_box.addItems(names)
         i = next((k for k, s in enumerate(names) if "idle" in s.lower()), 0)
         self.set_clip(i)
-        self.anim.show()
         self._refresh()
 
     def set_clip(self, i: int):
@@ -1074,12 +1141,16 @@ class ModelView(QWidget):
 
     def _play_changed(self, on: bool):
         self.b_play.setIcon(icons.icon("pause" if on else "play"))
-        self.b_play.setToolTip(tr("m3d.pause" if on else "m3d.play"))
+        self.b_play.setToolTip(AC.plain_tip(tr("m3d.pause" if on else "m3d.play"), tr("m3d.play.d"), AC.KM.first_key("play_pause")))
 
     # ---- 보기 설정(단추·메뉴·본 앱이 같이 쓴다) ----
     def set_mode(self, mode: str):
         self.mode_btns[mode].setChecked(True)
+        self.mode_acts[mode].setChecked(True)
         self.gl.set_mode(mode)
+        self.b_mode.setText(tr(f"m3d.mode.{mode}"))
+        self.b_mode.setToolTip(AC.plain_tip(tr("m3d.mode"), tr(f"m3d.mode.{mode}.d"), AC.KM.first_key("m3d_shade")))
+        self._place()
 
     def set_view(self, name: str):
         self.gl.set_view(name)
@@ -1099,10 +1170,54 @@ class ModelView(QWidget):
     def grab_image(self) -> QImage:
         return self.gl.grab_image()
 
-    def _toggle_help(self, on: bool):
-        self.help_card.setVisible(on)
-        self.help_card.raise_()
+    def cycle_mode(self):
+        self.set_mode(MODES[(MODES.index(self.gl.mode) + 1) % len(MODES)])
+
+    def set_info(self, on: bool, user: bool = True):
+        """user=True: 사용자가 직접 고른 것(좁아도 켠 대로 보인다)"""
+        self.info_on = bool(on)
+        self._info_forced = self.info_on and user
+        self._apply_chrome()
+
+    @property
+    def info_shown(self) -> bool:
+        return self.info_on and (self._info_forced or self.width() - self.info.width() >= NARROW)
+
+    # ---- 전체 화면 ----
+    def set_immersive(self, on: bool):
+        """on: 3D 만 보이고 단추·정보는 set_chrome(True) 동안만. 정보 칸은 3D 위에 겹쳐 그림 크기가 바뀌지 않게 한다."""
+        if on != self._immersive:
+            self._immersive = on
+            if on:
+                self._lay.removeWidget(self.info)
+                self.info.setAttribute(Qt.WA_NoMousePropagation)
+            else:
+                self._lay.addWidget(self.info)
+        self.set_chrome(not on)
+
+    def set_chrome(self, on: bool):
+        self._chrome = bool(on)
+        self._apply_chrome()
+
+    def pointer_over_chrome(self) -> bool:
+        p = QCursor.pos()
+        return any(w.isVisible() and w.rect().contains(w.mapFromGlobal(p))
+                   for w in (self.modes, self.bar, self.nav, self.anim, self.info, self.help_card, self.convert))
+
+    def _apply_chrome(self):
+        c, m = self._chrome, self.model
+        for w in (self.modes, self.bar, self.nav):
+            w.setVisible(c)
+        self.info.setVisible(c and self.info_shown)
+        self.tools["info"].setChecked(self.info_shown)
+        self.anim.setVisible(c and m is not None and bool(m.meta["anims"]))
+        self.note.setVisible(c and bool(self.note.text()))
+        self.help_card.setVisible(c and self.tools["help"].isChecked())
         self._place()
+
+    def _toggle_help(self, on: bool):
+        self._apply_chrome()
+        self.help_card.raise_()
 
     def _view_changed(self):
         self.gizmo.update()
@@ -1152,19 +1267,55 @@ class ModelView(QWidget):
             self._place()
         return False
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._apply_chrome()
+
     def _place(self):
         g, m = self.gl, 12
         W, H = g.width(), g.height()
+        if self._immersive:
+            self.info.setGeometry(self.width() - self.info.width(), 0, self.info.width(), self.height())
+            self.info.raise_()
+            if not self.info.isHidden():
+                W -= self.info.width()
+        # 동작 재생 줄: 좁으면 시각 글을 빼고 슬라이더·목록을 줄인다
+        for narrow in (False, True):
+            self.time.setVisible(not narrow)
+            self.seek.setFixedWidth(70 if narrow else 170)
+            self.clip_box.setMinimumWidth(80 if narrow else 150)
+            self.clip_box.setMaximumWidth(120 if narrow else 260)
+            self.anim.layout().activate()
+            if self.anim.sizeHint().width() <= W - 2 * m:
+                break
+        narrow = W < NARROW              # 보기 방식 목록은 한 줄 단추로
+        for w in (self.mode_head, *self.mode_btns.values()):
+            w.setVisible(not narrow)
+        self.b_mode.setVisible(narrow)
+        self.modes.layout().activate()
         for w in self._over:
             w.adjustSize()
         self.modes.move(m, m)
         self.bar.move(m, H - self.bar.height() - m)
-        self.nav.move(W - self.nav.width() - m, H - self.nav.height() - m)
+        if self.bar.width() + self.nav.width() + 3 * m <= W:
+            self.nav.move(W - self.nav.width() - m, H - self.nav.height() - m)
+        else:                        # 좁으면 축 표시·시점 목록은 오른쪽 위로
+            self.nav.move(max(self.modes.geometry().right() + m, W - self.nav.width() - m), m)
         self.help_card.move(m, self.bar.y() - self.help_card.height() - 8)
         free = (self.bar.geometry().right() + m, self.nav.x() - m)                       # 아래쪽 가운데에 남는 폭
-        self.hint.setVisible(self.hint.width() <= free[1] - free[0] and self.model is not None and not self.model.meta.get("preview_only"))
+        self.hint.setVisible(self._chrome and self.hint.width() <= free[1] - free[0] and self.model is not None and not self.model.meta.get("preview_only"))
         self.hint.move(max(free[0], min(free[1] - self.hint.width(), (W - self.hint.width()) // 2)), H - self.hint.height() - m)
         self.anim.move(max(m, (W - self.anim.width()) // 2), self.hint.y() - self.anim.height() - 10)
+        for w in (self.bar, self.nav):             # 가운데에 두면 겹칠 때는 그 위로
+            if self.anim.geometry().intersects(w.geometry()):
+                self.anim.move(self.anim.x(), w.y() - self.anim.height() - 8)
         self.note.move(max(self.modes.geometry().right() + m, (W - self.note.width()) // 2), m)
         self.preview.move((W - self.preview.width()) // 2, (H - self.preview.height()) // 2 - 20)
         self.status.move((W - self.status.width()) // 2, self.preview.geometry().bottom() + 14 if self.preview.isVisible() else (H - self.status.height()) // 2)
+        self.convert.move((W - self.convert.width()) // 2, self.status.geometry().bottom() + 8)
+        # 3D 는 위의 목록·알림과 아래 막대 사이에 놓는다(전체 화면은 얹은 것이 잠깐이라 화면 전체)
+        top = bottom = 0
+        if not self._immersive:
+            top = max((w.geometry().bottom() for w in (self.modes, self.note) if not w.isHidden()), default=0)
+            bottom = H - min((w.y() for w in (self.bar, self.anim) if not w.isHidden()), default=H)
+        g.set_insets(top, bottom)

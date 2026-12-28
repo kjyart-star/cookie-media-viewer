@@ -245,7 +245,61 @@ def _trash(p):
     p.drawPolyline([QPointF(4.5, 5), QPointF(5.5, 15.5), QPointF(12.5, 15.5), QPointF(13.5, 5)])
 
 
+# ---- 3D 보기 ----
+def _cube(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawPolygon(_poly((9, 2), (15.5, 5.5), (15.5, 12.5), (9, 16), (2.5, 12.5), (2.5, 5.5)))
+    p.drawPolyline([QPointF(2.5, 5.5), QPointF(9, 9), QPointF(15.5, 5.5)])
+    p.drawLine(QPointF(9, 9), QPointF(9, 16))
+
+
+def _plus(p):
+    p.drawLine(QPointF(9, 3.5), QPointF(9, 14.5))
+    p.drawLine(QPointF(3.5, 9), QPointF(14.5, 9))
+
+
+def _minus(p):
+    p.drawLine(QPointF(3.5, 9), QPointF(14.5, 9))
+
+
+def _fit_box(p):
+    for x, y, a, b in ((2.5, 2.5, 1, 1), (15.5, 2.5, -1, 1), (2.5, 15.5, 1, -1), (15.5, 15.5, -1, -1)):
+        p.drawLine(QPointF(x, y), QPointF(x + 3.5 * a, y))
+        p.drawLine(QPointF(x, y), QPointF(x, y + 3.5 * b))
+    p.drawRect(QRectF(6, 6, 6, 6))
+
+
+def _floor(p):
+    for a, b in (((1.5, 14.5), (5.5, 4.5)), ((16.5, 14.5), (12.5, 4.5)), ((9, 14.5), (9, 4.5)), ((1.5, 14.5), (16.5, 14.5)),
+                 ((3.7, 9), (14.3, 9)), ((5.5, 4.5), (12.5, 4.5))):
+        p.drawLine(QPointF(*a), QPointF(*b))
+
+
+def _spin(p):
+    p.drawLine(QPointF(9, 1.5), QPointF(9, 6))
+    p.drawLine(QPointF(9, 13.5), QPointF(9, 16.5))
+    p.drawArc(QRectF(2, 6, 14, 7), 130 * 16, 290 * 16)
+    p.setBrush(p.pen().color())
+    p.drawPolygon(_poly((4.0, 4.2), (8.0, 5.9), (4.6, 8.4)))
+
+
+def _letter(p, ch):
+    f = p.font()
+    f.setPixelSize(14)
+    f.setBold(True)
+    p.setFont(f)
+    p.drawText(QRectF(0, 0, 18, 18), Qt.AlignCenter, ch)
+
+
+def _info(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(2, 3, 14, 12), 1, 1)
+    p.drawLine(QPointF(11, 3), QPointF(11, 15))
+
+
 _DRAW = {
+    "model": _cube, "m3d_plus": _plus, "m3d_minus": _minus, "m3d_fit": _fit_box, "m3d_grid": _floor, "m3d_spin": _spin,
+    "m3d_help": lambda p: _letter(p, "?"), "m3d_info": _info,
     "trash": _trash,
     "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,

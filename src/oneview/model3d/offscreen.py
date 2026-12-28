@@ -34,7 +34,7 @@ class Offscreen:
             self.r = Renderer()
         return True
 
-    def render(self, m: Model, size: int = 256, tex_limit: int = 512, preset: str = "iso", height: int = 0, **kw) -> QImage | None:
+    def render(self, m: Model, size: int = 256, tex_limit: int = 512, preset: str = "home", height: int = 0, **kw) -> QImage | None:
         """모델 한 장을 정한 시점에서 화면에 꽉 차게. 텍스처까지 다 읽고 그린다."""
         if not self.begin():
             return None
@@ -54,7 +54,8 @@ class Offscreen:
         grid = kw.get("grid")
         a = r.image(cam.view(), cam.proj(size / h, grid[3] if grid else 0.0), size, h, **kw)
         r.clear()
-        return QImage(a.data, size, h, size * 4, QImage.Format_RGBX8888).copy()
+        fmt = QImage.Format_RGBA8888_Premultiplied if kw.get("bg") == "none" else QImage.Format_RGBX8888
+        return QImage(a.data, size, h, size * 4, fmt).copy()
 
     def end(self):
         """그린 스레드에서 정리"""

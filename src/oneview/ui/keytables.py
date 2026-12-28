@@ -132,6 +132,13 @@ WIN = {
     "browser_close_tab": "Ctrl+W",
     "browser_next_tab": "Ctrl+Alt+Right",
     "browser_prev_tab": "Ctrl+Alt+Left",
+    # 3D 화면에서만 듣는 키(두 표가 같다)
+    "m3d_spin": "S",
+    "m3d_home": "H",
+    "m3d_fit": "V",
+    "m3d_grid": "E",
+    "m3d_shade": "W",
+    "m3d_info": "I",
 }
 WIN_FRAME = {
     "play_rev": "J",
@@ -267,6 +274,12 @@ MAC = {
     "browser_close_tab": "Ctrl+W",
     "browser_next_tab": "Ctrl+Alt+]",
     "browser_prev_tab": "Ctrl+Alt+[",
+    "m3d_spin": "S",
+    "m3d_home": "H",
+    "m3d_fit": "V",
+    "m3d_grid": "E",
+    "m3d_shade": "W",
+    "m3d_info": "I",
 }
 MAC_FRAME = {
     "play_rev": "J",

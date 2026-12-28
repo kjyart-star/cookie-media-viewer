@@ -14,6 +14,9 @@ dependencies = [
     "pillow>=13.0.0",
     "tifffile>=2026.12.12",
     "certifi>=2026.11.20",
+    "ufbx==0.0.13",
+    "tinyusdz==0.9.4",
+    "DracoPy==2.2.0",
 ]
 
 [dependency-groups]

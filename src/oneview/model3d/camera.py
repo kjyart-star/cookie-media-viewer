@@ -5,14 +5,15 @@ import math
 
 import numpy as np
 
-PRESETS = {"iso": (45.0, 35.264), "front": (0.0, 0.0), "back": (180.0, 0.0), "left": (-90.0, 0.0), "right": (90.0, 0.0),
+PRESETS = {"home": (30.0, 12.0),        # 처음 시점: 정면에서 조금 돌아 살짝 위에서(얼굴이 가려지지 않게)
+           "iso": (45.0, 35.264), "front": (0.0, 0.0), "back": (180.0, 0.0), "left": (-90.0, 0.0), "right": (90.0, 0.0),
            "top": (0.0, 90.0), "bottom": (0.0, -90.0)}
 TURN = math.radians(0.4)       # 끌기 1픽셀에 도는 각도
 
 
 class Orbit:
     def __init__(self):
-        self.yaw, self.pitch = (math.radians(v) for v in PRESETS["iso"])
+        self.yaw, self.pitch = (math.radians(v) for v in PRESETS["home"])
         self.dist = 3.0
         self.pivot = np.zeros(3)
         self.fov = math.radians(35)
@@ -82,12 +83,19 @@ class Orbit:
         self.pivot = p + (self.pivot - p) * (d / self.dist)
         self.dist = d
 
-    def fitted(self, aspect: float, margin: float = 1.15) -> float:
-        """지금 방향에서 물체가 화면에 꽉 차는 거리"""
+    def fitted(self, aspect: float, margin: float = 1.15, tall: float = 1.0) -> float:
+        """지금 방향에서 물체가 화면에 꽉 차는 거리. tall: 높이 가운데 쓸 수 있는 비율"""
         c = np.array([[x, y, z] for x in (self.lo[0], self.hi[0]) for y in (self.lo[1], self.hi[1]) for z in (self.lo[2], self.hi[2])]) - self.center
         v = c @ self.basis().T
         t = math.tan(self.fov / 2)
-        return max(float((v[:, 2] + margin * np.maximum(np.abs(v[:, 0]) / (t * aspect), np.abs(v[:, 1]) / t)).max()), self.radius * 0.01, 1e-6)
+        return max(float((v[:, 2] + margin * np.maximum(np.abs(v[:, 0]) / (t * aspect), np.abs(v[:, 1]) / (t * tall))).max()), self.radius * 0.01, 1e-6)
+
+    def framed(self, w: float, h: float, top: float = 0.0, bottom: float = 0.0) -> tuple[float, np.ndarray]:
+        """화면 w×h 에서 위 top·아래 bottom 픽셀(얹은 것이 가리는 곳)을 뺀 자리 가운데에 물체가 들어오는 (거리, 회전 중심)"""
+        h = max(h, 1)
+        d = self.fitted(max(w, 1) / h, 1.1, max(h - top - bottom, h * 0.3) / h)
+        unit = 2 * d * math.tan(self.fov / 2) / h
+        return d, self.center + self.basis()[1] * (top - bottom) / 2 * unit
 
     def fit(self, aspect: float):
         self.pivot = self.center.copy()

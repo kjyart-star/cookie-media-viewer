@@ -101,6 +101,7 @@ win.show()
 spin(200)
 v.path = Path(__file__)
 v._show(quad(png4()))
+v.set_immersive(True)          # 얹은 것 없이: 물체가 화면 가운데에 놓인다
 v.set_view("front")
 spin(500)
 out["canvas_ready"] = c._ready

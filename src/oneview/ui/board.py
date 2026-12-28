@@ -1156,6 +1156,9 @@ class Board(QWidget):
         self._add_items(items, at, tr("board.cmd.add"))
         if items:
             self.say(tr("say.board_added", n=len(items)))
+        skipped = sum(e.kind == "model" for e in entries)
+        if skipped:
+            self.say(tr("say.board_skipped", n=skipped))
         return items
 
     @staticmethod

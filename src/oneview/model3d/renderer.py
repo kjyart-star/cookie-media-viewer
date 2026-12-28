@@ -16,7 +16,8 @@ from OpenGL import GL  # noqa: E402
 from .scene import LINE, POINT, TEX_SLOTS, TRI, Model  # noqa: E402
 
 MODES = ("material", "clay", "wire")
-BACKGROUNDS = {"dark": (0.098, 0.104, 0.118), "mid": (0.29, 0.30, 0.32), "light": (0.85, 0.86, 0.875)}
+BACKGROUNDS = {"dark": (0.098, 0.104, 0.118), "mid": (0.29, 0.30, 0.32), "light": (0.85, 0.86, 0.875),
+               "none": (0.0, 0.0, 0.0)}      # 투명 바탕(썸네일). 결과의 색은 알파를 곱한 값이다
 _SRGB = {"base", "emis"}
 _ATTR = (("pos", 3, GL.GL_FLOAT), ("nrm", 3, GL.GL_FLOAT), ("uv0", 2, GL.GL_FLOAT), ("uv1", 2, GL.GL_FLOAT),
          ("col", 4, GL.GL_UNSIGNED_SHORT), ("jnt", 4, GL.GL_UNSIGNED_SHORT), ("wgt", 4, GL.GL_FLOAT))
@@ -476,7 +477,7 @@ class Renderer:
         GL.glDepthMask(True)
         GL.glDepthFunc(GL.GL_LEQUAL)
         GL.glColorMask(True, True, True, True)
-        GL.glClearColor(*BACKGROUNDS[bg], 1.0)
+        GL.glClearColor(*BACKGROUNDS[bg], float(bg != "none"))
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         m = self.model
         parts = m.meta["parts"] if m is not None and "idx" in self.vbo else []

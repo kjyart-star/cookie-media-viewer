@@ -41,21 +41,39 @@ def _serve(out, path: str, rid: dict):
         wire.write(out, "error", {"code": "too_big", "detail": "메모리"} | rid, {})
 
 
-def main() -> int:
-    if os.name == "nt":                                  # 묶인 exe 에서는 글자 모드로 남아 \n 이 \r\n 으로 바뀔 수 있다
-        import msvcrt
+def _std_fd(n: int) -> int:
+    """0(입력)·1(출력)의 파일 번호. 콘솔 없는 윈도우 exe 는 0·1 이 안 열려 있을 수 있어 부모가 준 파이프 핸들에서 직접 연다."""
+    if os.name != "nt":
+        return n
+    import msvcrt
 
-        for fd in (0, 1):
-            msvcrt.setmode(fd, os.O_BINARY)
-    out = os.fdopen(os.dup(1), "wb", buffering=1 << 20)
+    try:
+        os.fstat(n)
+        fd = n
+    except OSError:
+        import ctypes
+        from ctypes import wintypes
+
+        get = ctypes.windll.kernel32.GetStdHandle
+        get.argtypes, get.restype = [wintypes.DWORD], wintypes.HANDLE
+        fd = msvcrt.open_osfhandle(get((-10 - n) & 0xFFFFFFFF), os.O_RDONLY if n == 0 else 0)
+    msvcrt.setmode(fd, os.O_BINARY)                      # 글자 모드면 \n 이 \r\n 으로 바뀐다
+    return fd
+
+
+def main() -> int:
+    inp, outp = _std_fd(0), _std_fd(1)
+    out = os.fdopen(os.dup(outp), "wb", buffering=1 << 20)
     null = os.open(os.devnull, os.O_WRONLY)
     os.dup2(null, 1)                                     # 라이브러리가 찍는 글이 결과에 섞이지 않게
     os.dup2(null, 2)
+    if sys.stdout is None or sys.stderr is None:         # 콘솔 없는 앱: 파이썬 쪽에서 글을 찍는 라이브러리가 죽지 않게
+        sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
     try:
         from . import fbx, gltf, simple  # noqa: F401  (첫 파일이 빨리 열리게 미리 불러 둔다)
     except Exception:  # noqa: BLE001
         pass
-    for line in os.fdopen(os.dup(0), "rb"):
+    for line in os.fdopen(os.dup(inp), "rb"):
         req = json.loads(line)
         _serve(out, req["path"], {"id": req["id"]})
         try:

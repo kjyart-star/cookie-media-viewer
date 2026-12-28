@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication
 
 from oneview.model3d import blend
 from oneview.model3d.scene import Builder, Model
-from oneview.ui import i18n, model_text, model_view
+from oneview.ui import i18n, model_view
 from oneview.ui.model_view import SPIN, VIEWS, ModelView, info_rows
 
 
@@ -172,6 +172,51 @@ def test_second_button_during_drag_is_ignored(view):
     assert g._drag is None
 
 
+# ---------------- 가려지지 않는 자리에 맞추기 ----------------
+def on_screen(g, p):
+    q = g.cam.proj(g.width() / g.height()) @ g.cam.view() @ np.array([*p, 1])
+    return (q[0] / q[3] + 1) / 2 * g.width(), (1 - q[1] / q[3]) / 2 * g.height()
+
+
+def inside_free(v):
+    """물체 상자의 모든 꼭짓점이 위 목록과 아래 막대 사이에 있다"""
+    g = v.gl
+    top, bottom = g.insets
+    lo, hi = g.cam.lo, g.cam.hi
+    ys = [on_screen(g, (x, y, z))[1] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+    return top > 0 and bottom > 0 and top <= min(ys) and max(ys) <= g.height() - bottom
+
+
+def test_fits_between_the_overlays(view):
+    view.open(view.path)
+    give(view, box(), [("a", 1.0)])
+    assert inside_free(view) and view.gl.insets[1] >= view.gl.height() - view.anim.y()
+    view.resize(500, 400)
+    QApplication.processEvents()
+    assert inside_free(view)                     # 손대지 않았으면 칸이 바뀔 때 다시 맞춘다
+    view.gl.zoom_by(3)
+    d = view.gl.cam.dist
+    view.resize(900, 700)
+    QApplication.processEvents()
+    assert view.gl.cam.dist == d                 # 사용자가 확대한 뒤에는 그대로
+    view.gl.home()
+    settle(view)
+    assert inside_free(view)
+
+
+def test_narrow_folds_info_and_shading_list(view):
+    assert view.info.isVisible() and view.b_mode.isHidden() and not view.mode_btns["clay"].isHidden()
+    view.resize(700, 600)
+    QApplication.processEvents()
+    assert view.info.isHidden() and view.info_on and not view.tools["info"].isChecked()
+    view.tools["info"].click()                   # 직접 켜면 좁아도 보인다
+    assert view.info.isVisible() and view.tools["info"].isChecked()
+    QApplication.processEvents()
+    assert view.gl.width() < 560 and not view.b_mode.isHidden() and view.mode_btns["clay"].isHidden()
+    view.mode_acts["clay"].trigger()
+    assert view.gl.mode == "clay" and view.b_mode.text() == "클레이" and view.mode_btns["clay"].isChecked()
+
+
 # ---------------- 자동 회전과 타이머 ----------------
 def test_idle_view_has_no_timer(view):
     assert not view.gl._timer.isActive()
@@ -184,7 +229,7 @@ def test_auto_rotate_pause_resume_stop(view):
     assert g.spin and g._timer.isActive()
     y = g.cam.yaw
     QTest.qWait(120)
-    assert g.cam.yaw != y and g.cam.pitch == pytest.approx(math.radians(35.264))      # 세로축으로만
+    assert g.cam.yaw != y and g.cam.pitch == pytest.approx(math.radians(12))          # 세로축으로만
     end = drag(g, Qt.LeftButton, [(30, 0)])                       # 잡으면 멈추고
     assert not g._timer.isActive()
     y = g.cam.yaw
@@ -227,7 +272,8 @@ def test_hidden_view_jumps_instead_of_easing(view):
 
 # ---------------- 시점 ----------------
 def test_view_list_and_axis_widget(view):
-    assert [view.view_box.itemText(i) for i in range(7)] == ["등각", "앞", "뒤", "왼쪽", "오른쪽", "위", "아래"]
+    assert [view.view_box.itemText(i) for i in range(8)] == ["기본", "등각", "앞", "뒤", "왼쪽", "오른쪽", "위", "아래"]
+    assert view.gl.cam.preset() == "home" and view.view_box.currentText() == "기본"
     view.view_box.activated.emit(VIEWS.index("top"))
     settle(view)
     assert view.view_box.currentText() == "위" and view.gl.cam.preset() == "top"
@@ -249,10 +295,13 @@ def test_home_and_fit(view):
     yaw = g.cam.yaw
     QTest.mouseClick(view.tools["fit"], Qt.LeftButton)            # 맞추기: 보는 방향은 두고 전체가 들어오게
     settle(view)
-    assert g.cam.yaw == pytest.approx(yaw) and np.allclose(g.cam.pivot, g.cam.center)
+    dist, pivot = g.framed(g.cam)
+    assert g.cam.yaw == pytest.approx(yaw) and np.allclose(g.cam.pivot, pivot) and g.cam.dist == pytest.approx(dist)
     QTest.mouseClick(view.tools["home"], Qt.LeftButton)
     settle(view)
-    assert np.allclose(np.hstack(cam(view)), np.hstack(start))
+    y, *rest = cam(view)
+    assert math.cos(y - start[0]) == pytest.approx(1)             # 한 바퀴 차이는 같은 방향
+    assert np.allclose(np.hstack(rest), np.hstack(start[1:]))
 
 
 def test_new_file_resets_view_but_keeps_choices(view):
@@ -262,7 +311,7 @@ def test_new_file_resets_view_but_keeps_choices(view):
     view.gl.zoom_by(4)
     view.open(view.path)
     give(view, box())
-    assert view.gl.cam.preset() == "iso" and (view.gl.mode, view.gl.spin, view.gl.bg) == ("wire", True, "light")
+    assert view.gl.cam.preset() == "home" and (view.gl.mode, view.gl.spin, view.gl.bg) == ("wire", True, "light")
 
 
 def test_light_background_grid(view):
@@ -279,7 +328,7 @@ def test_menu_has_everything(view):
     text = [a.text() for a in m.actions() if not a.isSeparator()]
     assert text == ["화면에 맞추기", "처음 시점으로", "보기 방식", "시점", "배경", "바닥 격자", "자동 회전"] and extra == [m]
     subs = {a.text(): [b.text() for b in a.menu().actions()] for a in m.actions() if a.menu()}
-    assert subs["보기 방식"] == ["재질", "클레이", "와이어프레임"] and len(subs["시점"]) == 7
+    assert subs["보기 방식"] == ["재질", "클레이", "와이어프레임"] and len(subs["시점"]) == 8 and subs["시점"][0] == "기본"
     next(b for a in m.actions() if a.text() == "보기 방식" for b in a.menu().actions() if b.text() == "클레이").trigger()
     assert view.gl.mode == "clay" and view.mode_btns["clay"].isChecked()
 
@@ -355,7 +404,7 @@ def test_error_and_late_results(view):
     view._on_message(old, "model", box().meta, box().arr)
     assert codes == [] and view.model is None
     view._on_message(view._id, "error", {"code": "crash", "detail": ""}, {})
-    assert codes == ["crash"] and view.status.isVisible() and view.status.text() == model_text.STR["m3d.err.crash"][0]
+    assert codes == ["crash"] and view.status.isVisible() and view.status.text() == i18n.STR["m3d.err.crash"][0]
 
 
 def test_blend_without_blender_shows_preview(view, monkeypatch):
@@ -389,7 +438,7 @@ def test_language_switch(view):
     i18n.set_language("en")
     try:
         view.retranslate()
-        assert view.view_box.itemText(0) == "Isometric" and view.hint.text().startswith("Drag")
+        assert view.view_box.itemText(0) == "Default" and view.hint.text().startswith("Drag")
         assert dict(info_rows(view.path, view.model))["General"][0][0] == "File name"
     finally:
         i18n.set_language("ko")
@@ -399,10 +448,9 @@ def test_text_table_is_complete():
     """표의 자리표시자가 두 언어에서 같고, 코드가 쓰는 글·오류·알림이 모두 표에 있다"""
     def fields(s):
         return {f for _, f, _, _ in string.Formatter().parse(s) if f is not None}
-    assert [k for k, (ko, en) in model_text.STR.items() if fields(ko) != fields(en)] == []
-    assert [k for k in model_text.STR if k in i18n.STR] == []
+    assert [k for k, (ko, en) in i18n.STR.items() if k.startswith("m3d.") and fields(ko) != fields(en)] == []
     root = Path(model_view.__file__).resolve().parents[1]
     src = "".join(p.read_text(encoding="utf-8") for p in [Path(model_view.__file__), *(root / "model3d").glob("*.py")])
     used = set(re.findall(r'tr\("(m3d\.[\w.]+)"', src)) | {f"m3d.err.{c}" for c in re.findall(r'ModelError\("(\w+)"', src)}
     used |= {f"m3d.note.{c}" for c in re.findall(r'\.note\("(\w+)"', src)} | {f"m3d.err.{c}" for c in re.findall(r'"code": "(\w+)"', src)}
-    assert sorted(k for k in used if k not in model_text.STR) == []
+    assert sorted(k for k in used if k not in i18n.STR) == []

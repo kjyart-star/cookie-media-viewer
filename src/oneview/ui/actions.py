@@ -6,7 +6,7 @@
   2. ui/i18n.py 에 `"act.id"` (이름) 과 `"act.id.d"` (한 문장 설명) 의 ko/en
   3. 끝. 메뉴 항목·단축키·도움말·단축키 설정 창·풍선이 자동으로 따라온다.
 메뉴 경로: "file" "play" "view" "compare" "help" 또는 "play/loop" 처럼 하위 메뉴. None 이면 메뉴에 안 나옴(풍선·도움말 전용).
-키는 공백으로 구분(최대 2개, OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / video(소리 나는 영상·오디오일 때, 같은 키의 다른 동작보다 먼저) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저) / browser(썸네일 화면일 때만, 같은 키의 다른 동작보다 먼저).
+키는 공백으로 구분(최대 2개, OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / video(소리 나는 영상·오디오일 때, 같은 키의 다른 동작보다 먼저) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저) / browser(썸네일 화면일 때만, 같은 키의 다른 동작보다 먼저) / model(3D 를 보는 화면에서만, 같은 키의 다른 동작보다 먼저).
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from PySide6.QtGui import QKeySequence
 from . import keytables
 from .i18n import has, tr
 
-ANY, STILL, MOTION, BOARD, BROWSER, VIDEO = "any", "still", "motion", "board", "browser", "video"
+ANY, STILL, MOTION, BOARD, BROWSER, VIDEO, MODEL = "any", "still", "motion", "board", "browser", "video", "model"
 PRESETS = ("potplayer", "frame")
 DEFAULT_PRESET = "potplayer"
 MAX_KEYS = 2
@@ -192,11 +192,19 @@ ACTIONS: list = [
     A("kind_all", "view/kind", lambda w: w.set_kind_filter("all"), check="kind"),
     A("kind_image", "view/kind", lambda w: w.set_kind_filter("image"), check="kind"),
     A("kind_video", "view/kind", lambda w: w.set_kind_filter("video"), check="kind"),
+    A("kind_model", "view/kind", lambda w: w.set_kind_filter("model"), check="kind"),
     Sep("view"),
-    A("fit", "view", lambda w: w.canvas.fit()),
+    A("m3d_spin", "view/model", lambda w: w.model_call("spin"), ctx=MODEL, check="toggle"),
+    A("m3d_home", "view/model", lambda w: w.model_call("home"), ctx=MODEL),
+    A("m3d_fit", "view/model", lambda w: w.model_call("fit"), ctx=MODEL),
+    A("m3d_grid", "view/model", lambda w: w.model_call("grid"), ctx=MODEL, check="toggle"),
+    A("m3d_shade", "view/model", lambda w: w.model_call("shade"), ctx=MODEL),
+    A("m3d_info", "view/model", lambda w: w.model_call("info"), ctx=MODEL, check="toggle"),
+    Sep("view"),
+    A("fit", "view", lambda w: w.fit_view()),
     A("actual", "view", lambda w: w.canvas.actual_size()),
-    A("zoom_in", "view", lambda w: w.canvas.zoom_by(1.25)),
-    A("zoom_out", "view", lambda w: w.canvas.zoom_by(1 / 1.25)),
+    A("zoom_in", "view", lambda w: w.zoom_view(1.25)),
+    A("zoom_out", "view", lambda w: w.zoom_view(1 / 1.25)),
     A("size_50", "view/size", lambda w: w.set_size_percent(50)),
     A("size_100", "view/size", lambda w: w.set_size_percent(100)),
     A("size_200", "view/size", lambda w: w.set_size_percent(200)),
@@ -518,6 +526,8 @@ def fixed_text(aid: str) -> str:
 def conflicts_ctx(a: str, b: str) -> bool:
     if BOARD in (a, b) or BROWSER in (a, b):   # 보드·썸네일 키는 그 화면에서만 쓰이고 그곳에서 다른 동작보다 앞서므로 같은 화면끼리만 겹친다
         return a == b
+    if MODEL in (a, b):                        # 3D 키는 3D 화면에서만: 그 화면에도 듣는 「항상」 동작과만 겹친다
+        return a == b or ANY in (a, b)
     if VIDEO in (a, b):                        # 영상 키는 영상에서 같은 키의 (항상·영상·시퀀스) 동작보다 먼저 쓰인다
         return STILL not in (a, b)
     return a == ANY or b == ANY or a == b
@@ -565,7 +575,7 @@ class KeyMap(QObject):
         # 사용자가 다른 동작에 새로 준 키는 (업데이트로 바뀐) 기본 키보다 먼저: 안 바꾼 동작의 기본 키에서 뺀다
         # (영상 동작에 준 키는 영상에서만 먼저 쓰이므로 다른 문맥의 기본 키는 그대로 둔다)
         me = BY_ID[aid].ctx
-        claimed = {k for x, ks in o.items() if conflicts_ctx(BY_ID[x].ctx, me) and (BY_ID[x].ctx != VIDEO or me == VIDEO)
+        claimed = {k for x, ks in o.items() if conflicts_ctx(BY_ID[x].ctx, me) and (BY_ID[x].ctx not in (VIDEO, MODEL) or me == BY_ID[x].ctx)
                    for k in ks if k not in self.default_keys(x, p)}
         return [k for k in self.default_keys(aid, p) if k not in claimed]
 
@@ -638,9 +648,9 @@ class KeyMap(QObject):
         return self._idx
 
     def lookup(self, strings: list[str], still: bool, board: bool = False, browser: bool = False,
-               sound: bool = False) -> Action | None:
+               sound: bool = False, model: bool = False) -> Action | None:
         idx = self._index()
-        want = BOARD if board else (BROWSER if browser else (STILL if still else MOTION))
+        want = BOARD if board else (BROWSER if browser else (MODEL if model else (STILL if still else MOTION)))
         wants = (VIDEO, want) if sound and want in (STILL, MOTION) else (want,)   # 활성 칸이 영상·오디오면 영상 키가 먼저
         # 「+」(숫자 키패드·Shift+=)에 따로 준 동작이 없으면 「=」 와 같은 키
         for s in [*strings, *(x[:-1] + "=" for x in strings if x.endswith("+"))]:
@@ -649,9 +659,17 @@ class KeyMap(QObject):
                 for a in cand:
                     if a.ctx == w:
                         return a
+            if model:     # 3D 화면의 Space = 동작 재생/멈춤(정지 이미지의 「다음 파일」보다 먼저)
+                for a in cand:
+                    if a.id == "play_pause":
+                        return a
             for a in cand:
                 if a.ctx == ANY:
                     return a
+            if model:     # ← → 는 정지 이미지처럼 이전·다음 파일
+                for a in cand:
+                    if a.ctx == STILL:
+                        return a
         return None
 
 
