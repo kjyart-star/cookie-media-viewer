@@ -502,6 +502,7 @@ win.open_paths([str(A)])
 ready([0])
 
 # 파일 목록
+win.prefs.set_group(MEDIA / "seq", True)   # 뷰어 기본은 낱장: 아래 시퀀스 점검은 이 폴더의 묶기를 켜고 한다
 win.open_paths([str(MEDIA / "seq")])
 pump(300)
 wait(lambda: win.panel.ready and win.panel.br.model.items)
@@ -567,6 +568,7 @@ shot("08_sequence")
 import shutil  # noqa: E402
 gap = Path(CFG) / "gap"
 gap.mkdir()
+win.prefs.set_group(gap, True)
 for f in (MEDIA / "seq").glob("*.png"):
     if f.stem[-4:] not in ("0010", "0011", "0012", "0020"):
         shutil.copy(f, gap / f.name)
@@ -1227,6 +1229,9 @@ win.set_folder_open("thumbs")
 check("설정: 폴더 열면 썸네일부터(기본) 선택 가능", win.folder_open == "thumbs")
 win.open_paths([str(BR)])
 check("폴더 열기 → 브라우저가 먼저 펼쳐짐", wait(lambda: win.mode == "browser" and not b._loading and len(b.model.items) >= 7))
+check("뷰어 화면 기본은 낱장(묶음 없음·「시퀀스 묶기」 꺼짐)",
+      len(b.model.items) == 6 + seq_frames and not any(i.kind == "seq" for i in b.model.items) and not b.chk_seq.isChecked(), str(len(b.model.items)))
+b.set_seq_group(True); wait(lambda: not b._loading and len(b.model.items) == 7); pump(200)
 kinds = sorted(i.kind for i in b.model.items)
 check("격자 항목 수(폴더 2 + 영상 2 + 이미지 2 + 시퀀스 1)", len(b.model.items) == 7, f"{len(b.model.items)} {kinds}")
 seq_it = next((i for i in b.model.items if i.kind == "seq"), None)
@@ -2121,6 +2126,7 @@ sync.pause(); pump(500)
 tp = sync.time; pump(600)
 check("사용자 정지는 열린 뒤에도 유지", not sync.playing and abs(sync.time - tp) < 0.05)
 key(Qt.Key_Escape); pump(300)
+win.prefs.set_group(AP_SEQ, True)
 win.show_browser(AP_SEQ); wait(lambda: b.folder == AP_SEQ and not b._loading); pump(300)
 seq_items = [i for i in b.model.items if i.kind == "seq"]
 check("시퀀스 폴더는 한 묶음으로 나열", len(seq_items) == 1, str(names()))
@@ -2385,7 +2391,10 @@ for _i in range(1, 7):
 def _items(br=None):
     return [i for i in (br or b).model.items if i.kind != "folder"]
 
+win.prefs.set_group(SQ2, True)
 win.show_browser(SQ); wait(lambda: b.folder == SQ and not b._loading); pump(300)
+check("묶기를 켜기 전에는 낱장 31개", len(_items()) == 31 and all(i.kind == "image" for i in _items()), str(len(_items())))
+b.set_seq_group(True); wait(lambda: not b._loading and any(i.kind == "seq" for i in _items())); pump(300)
 check("시퀀스 묶음 표시: 시퀀스 1개 + 낱장 1개", [i.kind for i in _items()].count("seq") == 1 and len(_items()) == 2, str([i.kind for i in _items()]))
 win.panel.set_folder(SQ); wait(lambda: win.panel.folder == SQ and win.panel.ready); pump(200)
 b.set_seq_group(False); wait(lambda: not b._loading and len(_items()) == 31); pump(300)
@@ -2576,6 +2585,7 @@ FO_.ask_text, FO_.confirm, FO_.trash = _fake_ask, _fake_conf, _fake_trash
 FO_.clip_set = lambda t: _rec["clip"].append(t)
 FO_.warn = lambda parent, t: _rec["warn"].append(t)
 
+win.prefs.set_group(FOD, True)
 win.set_folder_open("thumbs"); win.show_browser(); win.browser.navigate(FOD); br_ = win.browser
 wait(lambda: br_.folder == FOD and len(br_.model.items) >= 7); pump(300)
 _names = lambda: [i.name for i in br_.model.items]  # noqa: E731
@@ -2807,6 +2817,8 @@ for _i in range(12):
     if _i == 5:
         _img[10:20, 10:20] = 3.0     # 1.0 넘는 하이라이트(캐시에서 잘림)
     _td.write_exr(_CD / "exr" / f"fr_{_i + 1:04d}.exr", _img, "zip")
+for _k in ("jpg", "png", "exr"):
+    win.prefs.set_group(_CD / _k, True)
 use_os("win")
 win.set_open_autoplay(False)
 win.set_policy("always")
@@ -3024,6 +3036,7 @@ for _i in range(4):
     _k = _raw.index(b"compression\0compression\0") + len(b"compression\0compression\0") + 4
     _raw[_k] = 4
     (_CD / "pizexr" / f"fr_{_i + 1:04d}.exr").write_bytes(_raw)
+win.prefs.set_group(_CD / "pizexr", True)
 _scc.set_limit_gb(0.0)
 p = _open_seq("pizexr", "always")
 wait(lambda: _scc.state_of(p).reason, 5)
@@ -3056,6 +3069,7 @@ for n_ in range(1, 6):
 shutil.copy(MEDIA / "still.exr", SQD / "still.exr")
 shutil.copy(MEDIA / "a_1280x720.mp4", SQD / "clip.mp4")
 b = win.browser
+win.prefs.set_group(SQD, True)
 win.show_browser(SQD)
 wait(lambda: b.folder == SQD and not b._loading and len(b.model.items) == 4); pump(200)
 b.set_seq_group(False); wait(lambda: not b._loading and len(b.model.items) == 8); pump(200)
@@ -3115,6 +3129,7 @@ _orig = _snap()
 _warns = []
 _warn0, _FOr.warn = _FOr.warn, lambda parent, t: _warns.append(t)
 b = win.browser
+win.prefs.set_group(BRD, True)
 win.show_browser(BRD); b.set_view_kind("grid", save=False)
 wait(lambda: b.folder == BRD and not b._loading and len(b.model.items) == 3); pump(600)
 

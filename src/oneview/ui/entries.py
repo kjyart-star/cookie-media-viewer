@@ -42,7 +42,7 @@ def split_sequences(folder, names, group: bool = True, expand=()) -> tuple[list,
     return keep, rest, opened
 
 
-# ---- 폴더별 시퀀스 설정(QSettings: seq_group_off = 묶지 않는 폴더 목록, seq_expand = 펼친 시퀀스 목록) ----
+# ---- 폴더별 시퀀스 설정(QSettings: seq_group_on = 묶어 보기를 켠 폴더 목록(기본은 낱장), seq_expand = 펼친 시퀀스 목록) ----
 _SEP = "\x1f"
 
 
@@ -78,13 +78,13 @@ class FolderPrefs:
             self.s.remove(key)
 
     def group(self, folder) -> bool:
-        return _fkey(folder) not in self._get("seq_group_off")
+        return _fkey(folder) in self._get("seq_group_on")
 
     def set_group(self, folder, on: bool):
-        off = [f for f in self._get("seq_group_off") if f != _fkey(folder)]
-        if not on:
-            off.append(_fkey(folder))
-        self._put("seq_group_off", off)
+        keep = [f for f in self._get("seq_group_on") if f != _fkey(folder)]
+        if on:
+            keep.append(_fkey(folder))
+        self._put("seq_group_on", keep)
 
     def expand(self, folder) -> frozenset:
         f = _fkey(folder)

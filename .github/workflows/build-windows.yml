@@ -79,6 +79,16 @@ jobs:
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv run pytest -q
 
+      - name: 마우스 뒤로·앞으로 실제 창 점검 (scripts/winnavcheck.py) - 실패하면 빌드 실패
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          QT_OPENGL: software
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run python scripts/winnavcheck.py
+          if ($LASTEXITCODE -ne 0) { throw "winnavcheck 실패: 마우스 뒤로·앞으로가 윈도우에서 동작하지 않는다" }
+
       - name: 한글 경로 점검 (scripts/pathcheck.py) - 실패하면 빌드 실패
         shell: pwsh
         run: |

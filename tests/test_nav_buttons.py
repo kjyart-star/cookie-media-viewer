@@ -7,13 +7,14 @@ os.environ.setdefault("CMV_TEST_HIDE", "1")
 import time
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QImage, QNativeGestureEvent, QPointingDevice
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QNativeGestureEvent, QPointingDevice
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog
 
-from oneview.ui import macfs
-from oneview.ui.main_window import MainWindow
+from oneview.ui import actions as AC, macfs, main_window
+from oneview.ui.actions import KM
+from oneview.ui.main_window import MainWindow, app_command_nav
 
 NAMES = ("a.png", "g.png", "m.png", "t.png")
 
@@ -246,3 +247,145 @@ def test_double_click_opens_in_select_mode_but_circle_toggles(env):
     QTest.mouseDClick(b.view.viewport(), Qt.LeftButton, Qt.NoModifier, _pos(w, "m.png"))
     _pump()
     assert w.mode == "viewer"
+
+
+# ---- 마우스 프로그램이 버튼 대신 보내는 신호: 「뒤로」 키, WM_APPCOMMAND, Alt+←/→ ----
+def _key(w, key, mod=Qt.NoModifier):
+    QTest.keyClick(w.windowHandle(), key, mod)
+    _pump()
+
+
+def _calls(w, monkeypatch):
+    calls = []
+    monkeypatch.setattr(w, "nav", calls.append)
+    return calls
+
+
+def test_back_forward_keys(env):
+    w, _ = env
+    _open(w, "m.png")
+    _key(w, Qt.Key_Back)
+    assert w.mode == "browser"
+    _pump(350)
+    _key(w, Qt.Key_Forward)
+    assert w.mode == "viewer"
+
+
+def test_autorepeat_back_key_is_ignored(env, monkeypatch):
+    w, _ = env
+    calls = _calls(w, monkeypatch)
+    QApplication.sendEvent(w.windowHandle(), QKeyEvent(QEvent.KeyPress, Qt.Key_Back, Qt.NoModifier, "", True))
+    assert calls == []
+
+
+def test_one_press_sending_two_kinds_counts_once(env, monkeypatch):
+    w, _ = env
+    calls = _calls(w, monkeypatch)
+    _back(w)
+    _key(w, Qt.Key_Back)                 # 같은 누름의 키 신호
+    w._nav_press(True, "appcommand")     # 같은 누름의 앱 명령
+    assert calls == [True]
+    _back(w)                             # 같은 종류를 빠르게 다시 누르면 또 한 번
+    _key(w, Qt.Key_Back)
+    assert calls == [True, True]
+    _fwd(w)                              # 방향이 다르면 따로
+    assert calls == [True, True, False]
+    time.sleep(0.35)
+    _key(w, Qt.Key_Forward)
+    assert calls == [True, True, False, False]
+
+
+def test_same_key_twice_counts_twice(env, monkeypatch):
+    w, _ = env
+    calls = _calls(w, monkeypatch)
+    _key(w, Qt.Key_Back)
+    _key(w, Qt.Key_Back)
+    assert calls == [True, True]
+
+
+@pytest.fixture
+def winkeys(monkeypatch):
+    """윈도우 키표 + Alt+←/→ 뒤로·앞으로(맥에서 돌려도 같게)"""
+    monkeypatch.setattr(main_window, "ALT_ARROW_NAV", True)
+    monkeypatch.setattr(AC, "KEY_OS", "win")
+    monkeypatch.setattr(AC, "IS_MAC", False)
+    KM._idx = None
+    yield
+    KM._idx = None
+
+
+def test_alt_arrows_navigate_on_windows_in_all_screens(env, winkeys):
+    w, root = env
+    sub = root / "sub"
+    w.browser.navigate(sub)
+    assert _loaded(w, sub)
+    w.browser.view.setFocus()
+    _key(w, Qt.Key_Left, Qt.AltModifier)      # 썸네일: 한 번만(목록 위젯의 Alt+← 와 겹쳐 두 번 가지 않는다)
+    assert _loaded(w, root)
+    _key(w, Qt.Key_Right, Qt.AltModifier)
+    assert _loaded(w, sub)
+    _go(w, root)
+    _open(w, "m.png")
+    _key(w, Qt.Key_Left, Qt.AltModifier)
+    assert w.mode == "browser"
+    _key(w, Qt.Key_Right, Qt.AltModifier)
+    assert w.mode == "viewer"
+    w.show_board()
+    _key(w, Qt.Key_Left, Qt.AltModifier)
+    assert w.mode == "browser"
+
+
+def test_alt_arrow_left_to_text_field(env, monkeypatch, winkeys):
+    w, _ = env
+    calls = _calls(w, monkeypatch)
+    w.browser.search.setFocus()
+    assert w.focusWidget() is w.browser.search
+    _key(w, Qt.Key_Left, Qt.AltModifier)
+    assert calls == []
+
+
+def test_alt_arrow_bound_action_wins(env, monkeypatch, winkeys):
+    w, _ = env
+    calls = _calls(w, monkeypatch)
+    KM.set_keys("mode_board", ["Alt+Left"])
+    try:
+        w.browser.view.setFocus()
+        _key(w, Qt.Key_Left, Qt.AltModifier)
+        assert w.mode == "board" and calls == []
+    finally:
+        KM.reset("mode_board")
+
+
+def test_alt_arrow_is_untouched_off_windows(env, monkeypatch):
+    w, _ = env
+    monkeypatch.setattr(main_window, "ALT_ARROW_NAV", False)
+    _open(w, "m.png")
+    calls = _calls(w, monkeypatch)
+    _key(w, Qt.Key_Left, Qt.AltModifier)
+    assert calls == [] and w.mode == "viewer"
+
+
+def test_app_command_message():
+    from ctypes import addressof, wintypes
+
+    def nav(message, cmd, device=0, event_type=b"windows_generic_MSG"):
+        m = wintypes.MSG()
+        m.message, m.lParam = message, (device | cmd) << 16
+        return app_command_nav(event_type, addressof(m))
+
+    for device in (0, 0x1000, 0x8000):      # 키·OEM·마우스 표시 모두
+        assert nav(0x0319, 1, device) is True and nav(0x0319, 2, device) is False
+    assert nav(0x0319, 8) is None           # 음량 등 다른 명령
+    assert nav(0x0100, 1) is None
+    assert nav(0x0319, 1, event_type=b"mac_generic_NSEvent") is None
+
+
+def test_filter_reattaches_when_window_handle_changes(env):
+    w, _ = env
+    w._nav_win.removeEventFilter(w)
+    w._nav_win = None
+    QApplication.sendEvent(w, QEvent(QEvent.WinIdChange))
+    assert w._nav_win is w.windowHandle()
+    _open(w, "a.png")
+    _back(w)
+    assert w.mode == "browser"

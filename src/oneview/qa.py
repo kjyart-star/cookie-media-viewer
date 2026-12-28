@@ -862,7 +862,10 @@ class QA:
         win.show_browser(br)
         b = win.browser
         items = lambda: [i for i in b.model.items if i.kind not in ("folder", "audio")]  # noqa: E731
-        ok = self.wait(lambda: win.mode == "browser" and not b._loading and len(b.model.items) >= expected, 30)
+        self.wait(lambda: win.mode == "browser" and not b._loading and bool(b.model.items), 30)
+        self.check("썸네일 브라우저: 뷰어 기본은 낱장", not any(i.kind == "seq" for i in b.model.items) and not b.chk_seq.isChecked())
+        b.set_seq_group(True)
+        ok = self.wait(lambda: win.mode == "browser" and not b._loading and len(b.model.items) == expected, 30)
         self.check("썸네일 브라우저: 폴더 항목 수", ok and len(b.model.items) == expected, f"{len(b.model.items)} / 기대 {expected}")
         self.check("썸네일 브라우저: 한글(NFD) 폴더 이름이 NFC 로 표시", any(i.name == "한글 폴더" for i in b.model.items))
         seq_it = next((i for i in b.model.items if i.kind == "seq"), None)
