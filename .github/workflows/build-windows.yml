@@ -79,6 +79,20 @@ jobs:
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv run pytest -q
 
+      - name: 고치기 전(v0.2.15) 뒤로·앞으로 동작 비교 - 결과만 본다
+        if: github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        shell: pwsh
+        timeout-minutes: 6
+        env:
+          QT_OPENGL: software
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          git fetch -q --depth 1 origin tag v0.2.15
+          git worktree add -q build/old v0.2.15
+          Copy-Item scripts/winnavcheck.py build/old/scripts/
+          uv run python build/old/scripts/winnavcheck.py --report-only
+
       - name: 마우스 뒤로·앞으로 실제 창 점검 (scripts/winnavcheck.py) - 실패하면 빌드 실패
         shell: pwsh
         timeout-minutes: 8
