@@ -62,6 +62,10 @@ def test_seq_only_shows_folders_and_sequences_then_restores(env):
 
 def test_seq_only_does_not_touch_folder_prefs(env):
     b, settle, root = env
+    assert "seq" not in _kinds(b) and not b.chk_seq.isChecked()     # 「뷰어」 화면 기본은 낱장
+    b.set_seq_group(True)
+    settle()
+    assert "seq" in _kinds(b) and b.chk_seq.isChecked()
     b.set_seq_group(False)
     settle()
     assert "seq" not in _kinds(b)
@@ -87,6 +91,44 @@ def test_seq_only_name_filter_tabs_and_empty_message(env):
     b.prev_tab()
     settle()
     assert _kinds(b) == ["folder", "seq"]
+
+
+def test_open_and_step_follow_the_screen(tmp_path, monkeypatch):
+    """파일 열기·넘기기: 「뷰어」는 낱장, 「시퀀스」 화면·묶기를 켠 폴더는 시퀀스. 열어 둔 시퀀스는 낱장 화면에서도 넘길 수 있다."""
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("ONEVIEW_SETTINGS_DIR", str(tmp_path / "cfg"))
+    d = tmp_path / "m"
+    d.mkdir()
+    for n in ("shot_0001.png", "shot_0002.png", "shot_0003.png", "take_01.png", "take_02.png", "take_03.png", "z.mp4"):
+        (d / n).write_bytes(b"x")
+    w = MainWindow()
+    try:
+        e = w._resolve_file(d / "shot_0002.png")
+        assert e.seq is None and e.path.name == "shot_0002.png"
+        es, i = w._neighbors(e.path)
+        assert len(es) == 7 and es[i].path == e.path and all(x.seq is None for x in es)
+
+        w.set_seq_mode(True)
+        s = w._resolve_file(d / "shot_0002.png")
+        assert s.kind == "seq" and s.start == 1
+        es, i = w._neighbors(s.seq)
+        assert [x.kind for x in es] == ["seq", "seq"] and i == 0
+
+        w.set_seq_mode(False)                    # 「시퀀스」에서 연 것을 「뷰어」로 돌아와 넘긴다
+        es, i = w._neighbors(s.seq)
+        assert i == 0 and es[0].kind == "seq"
+        assert [x.path.name for x in es[1:]] == ["take_01.png", "take_02.png", "take_03.png", "z.mp4"]
+
+        w.show_browser(d, s.seq)                 # 낱장 목록으로 돌아가면 첫 장이 선택된다
+        assert _wait(app, lambda: [x.name for x in w.browser.selected_items()] == ["shot_0001.png"])
+
+        w.prefs.set_group(d, True)
+        assert w._resolve_file(d / "shot_0002.png").kind == "seq"
+        es, i = w._neighbors(s.seq)
+        assert [x.kind for x in es] == ["seq", "seq", "video"]
+    finally:
+        w.close()
+        app.processEvents()
 
 
 @pytest.mark.parametrize("mode,seq,want", [("browser", False, "viewer"), ("viewer", False, "viewer"), ("board", False, "board"),

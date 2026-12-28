@@ -700,6 +700,7 @@ class ThumbDelegate(QStyledItemDelegate):
         if self.show_names:
             f = QFont(p.font())
             f.setPixelSize(11)
+            f.setBold(False)           # 배지의 굵은 글꼴이 이름까지 이어지지 않게
             p.setFont(f)
             fm = QFontMetrics(f)
             nr = QRect(round(box.left()), round(box.bottom()) + 5, tw, 16)
@@ -2191,9 +2192,9 @@ class Browser(QWidget):
             a.setToolTip(tr("br.menu.seq_regroup.d"))
         targets = [i.path for i in sel if i.kind == "folder"] or ([self.folder] if self.folder is not None else [])
         if targets and not self.seq_only:
-            a = m.addAction(tr("br.menu.seq_off" if self.prefs.group(targets[0]) else "br.menu.seq_on"),
-                            lambda: self.toggle_folder_group(targets))
-            a.setToolTip(tr("br.menu.seq_off.d"))
+            key = "br.menu.seq_off" if self.prefs.group(targets[0]) else "br.menu.seq_on"
+            a = m.addAction(tr(key), lambda: self.toggle_folder_group(targets))
+            a.setToolTip(tr(key + ".d"))
         a = m.addAction(tr("br.menu.compare"), self.send_compare)
         a.setEnabled(len(self.compare_entries()) >= 2)
         a.setToolTip(T("browser_compare"))
@@ -2316,7 +2317,7 @@ class Browser(QWidget):
 
     # ---------- 시퀀스 묶기·펼치기(폴더별 기억) ----------
     def _sync_seq_check(self):
-        on = self.prefs.group(self.folder) if self.folder is not None else True
+        on = self.folder is not None and self.prefs.group(self.folder)
         self.chk_seq.blockSignals(True)
         self.chk_seq.setChecked(on)
         self.chk_seq.blockSignals(False)
@@ -2332,7 +2333,7 @@ class Browser(QWidget):
             self.reload()
 
     def set_seq_group(self, on: bool):
-        """이 폴더의 시퀀스 묶기 켜기/끄기(끄면 전부 낱장)"""
+        """이 폴더의 시퀀스 묶기 켜기/끄기(기본은 끔 = 전부 낱장)"""
         if self.folder is None:
             return
         self.prefs.set_group(self.folder, bool(on))
@@ -2340,7 +2341,7 @@ class Browser(QWidget):
         self._seq_prefs_changed(self.folder)
 
     def toggle_folder_group(self, folders):
-        """우클릭 「이 폴더는 묶지 않기」: 첫 폴더의 현재 상태 반대로 모두 맞춘다"""
+        """우클릭 「이 폴더를 시퀀스로 묶기/묶지 않기」: 첫 폴더의 현재 상태 반대로 모두 맞춘다"""
         folders = [Path(f) for f in folders]
         if not folders:
             return

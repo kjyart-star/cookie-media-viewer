@@ -42,25 +42,32 @@ def test_folder_prefs_roundtrip_and_isolation(tmp_path):
     st = QSettings(str(ini), QSettings.IniFormat)
     pr = folder_prefs(st)
     f1, f2 = tmp_path / "x", tmp_path / "y"
-    assert pr.group(f1) and pr.expand(f1) == frozenset()
-    pr.set_group(f1, False)
-    assert not pr.group(f1) and pr.group(f2)
+    assert not pr.group(f1) and pr.expand(f1) == frozenset()     # 기본은 낱장
+    pr.set_group(f1, True)
+    assert pr.group(f1) and not pr.group(f2)
     sid = ("a", "_", ".png", 4)
     pr.set_expanded(f1, sid, True)
     pr.set_expanded(f2, ("b", ".", ".png", 3), True)
     st.sync()
     pr2 = folder_prefs(QSettings(str(ini), QSettings.IniFormat))   # 다시 읽어도 남는다(목록 1개짜리도)
-    assert not pr2.group(f1) and pr2.group(f2)
+    assert pr2.group(f1) and not pr2.group(f2)
     assert pr2.expand(f1) == {sid}
     assert pr2.expand(f2) == {("b", ".", ".png", 3)}
-    pr2.set_group(f1, True)
+    pr2.set_group(f1, False)
     pr2.set_expanded(f1, sid, False)
-    assert pr2.group(f1) and pr2.expand(f1) == frozenset()
+    assert not pr2.group(f1) and pr2.expand(f1) == frozenset()
+
+
+def test_old_group_off_list_is_not_read(tmp_path):
+    st = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    st.setValue("seq_group_off", [str(tmp_path / "x")])
+    pr = folder_prefs(st)
+    assert not pr.group(tmp_path / "x") and not pr.group(tmp_path / "y")
 
 
 def test_folder_prefs_kwargs_feed_list_entries(tmp_path):
     _mk(tmp_path)
     pr = folder_prefs(None)
-    assert len(list_entries(tmp_path, **pr.kwargs(tmp_path))) == 3
-    pr.set_group(tmp_path, False)
     assert len(list_entries(tmp_path, **pr.kwargs(tmp_path))) == 8
+    pr.set_group(tmp_path, True)
+    assert len(list_entries(tmp_path, **pr.kwargs(tmp_path))) == 3

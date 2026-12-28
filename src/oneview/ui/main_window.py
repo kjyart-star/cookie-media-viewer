@@ -13,6 +13,7 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServic
 from PySide6.QtWidgets import (
     QButtonGroup, QToolButton, QApplication, QFileDialog, QInputDialog, QToolTip, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
     QPushButton, QSplitter, QStackedWidget, QVBoxLayout, QWidget,
+    QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit,
 )
 
 from .. import app_version, media
@@ -46,6 +47,20 @@ CROP_IDS = {"none": "crop_none", "16:9": "crop_169", "4:3": "crop_43", "1:1": "c
 RECENT_MAX = 10
 POLICIES = ("always", "ask", "never")
 SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub"
+ALT_ARROW_NAV = sys.platform == "win32"   # Alt+←/→ = 뒤로·앞으로(맥의 ⌥←/→ 는 프레임 이동 등이라 그대로)
+
+
+def app_command_nav(event_type, address: int) -> bool | None:
+    """윈도우 메시지가 WM_APPCOMMAND 「브라우저 뒤로/앞으로」면 뒤로=True·앞으로=False, 아니면 None.
+    Qt 는 이 명령 중 「마우스」·「키」 표시가 붙은 것을 버리고 Key_Back 도 만들지 않는다(qwindowskeymapper.cpp) — 원본 메시지를 읽는다."""
+    if bytes(event_type) != b"windows_generic_MSG":
+        return None
+    from ctypes import wintypes
+
+    msg = wintypes.MSG.from_address(address)
+    if msg.message != 0x0319:                   # WM_APPCOMMAND
+        return None
+    return {1: True, 2: False}.get((msg.lParam >> 16) & 0x0FFF)   # APPCOMMAND_BROWSER_BACKWARD / FORWARD
 
 
 def _media_filter() -> str:
@@ -112,6 +127,7 @@ class MainWindow(QMainWindow):
         self._nav_win = None            # 마우스 뒤로·앞으로를 받는 창(QWindow)
         self._nav_fwd = None            # 「뒤로」로 떠난 화면 (모드, 폴더): 「앞으로」가 되돌아갈 곳
         self._nav_swipe_at = 0.0
+        self._nav_last = ("", None, 0.0)   # 마지막으로 받아들인 뒤로·앞으로 신호 (종류, 뒤로?, 시각)
         self._fs_gpos = None            # 마지막으로 마우스가 있던 전역 좌표
         self._fs_timer = QTimer(self)
         self._fs_timer.setSingleShot(True)
@@ -613,11 +629,30 @@ class MainWindow(QMainWindow):
             self.pv_acts[mode].setChecked(True)
             self.act_panel_thumbs.setChecked(mode != "list")
 
+    def _hook_nav_window(self):
+        """뒤로·앞으로 신호는 창(QWindow) 단위로 받아 어느 위젯 위에서 눌러도 같게(앱 전체 필터보다 이벤트가 적다).
+        Qt 가 창 핸들을 새로 만들면(WinIdChange) 다시 붙인다."""
+        h = self.windowHandle()
+        if h is not None and hasattr(self, "_nav_win"):
+            self._nav_win = h
+            h.installEventFilter(self)     # 이미 붙어 있으면 Qt 가 한 번만 둔다
+
+    def event(self, e):
+        if e.type() == QEvent.WinIdChange:
+            self._hook_nav_window()
+        return super().event(e)
+
+    if sys.platform == "win32":
+        def nativeEvent(self, event_type, message):
+            back = app_command_nav(event_type, int(message))
+            if back is None:
+                return super().nativeEvent(event_type, message)
+            QTimer.singleShot(0, lambda: self._nav_press(back, "appcommand"))   # 창 메시지 처리 안에서는 화면을 바꾸지 않는다
+            return True, 1
+
     def showEvent(self, e):
         super().showEvent(e)
-        if self._nav_win is not self.windowHandle():    # 창 단위로 받아 어느 위젯 위에서 눌러도 같게(앱 전체 필터보다 이벤트가 적다)
-            self._nav_win = self.windowHandle()
-            self._nav_win.installEventFilter(self)
+        self._hook_nav_window()
         if getattr(self, "_want_top", False):
             self._want_top = False
             self.set_always_on_top(True)
@@ -772,11 +807,16 @@ class MainWindow(QMainWindow):
         elif self.panel.folder is not None:
             self.panel.br.reload()
 
+    def _list_kwargs(self, folder) -> dict:
+        """list_entries 인자: 「시퀀스」 화면은 항상 묶고, 「뷰어」 화면은 폴더 설정(기본 낱장)을 따른다"""
+        return {} if self.seq_mode else self.prefs.kwargs(folder)
+
     def _resolve_file(self, p: Path) -> Entry | None:
-        """파일 하나 -> 항목. 낱장이 시퀀스의 일부면 설정에 따라 시퀀스로."""
-        seq = detect_sequence(p) if classify(p) == "image" else None
-        if seq and (not self.prefs.group(p.parent) or seq_id(seq) in self.prefs.expand(p.parent)):
-            seq = None   # 이 폴더는 묶지 않기 / 이 시퀀스는 낱장으로 펼침
+        """파일 하나 -> 항목. 「시퀀스」 화면이거나 묶기를 켠 폴더면 시퀀스의 일부인 낱장은 시퀀스로."""
+        grouped = classify(p) == "image" and (self.seq_mode or self.prefs.group(p.parent))
+        seq = detect_sequence(p) if grouped else None    # 낱장으로 열 때는 폴더를 훑지 않는다
+        if seq and not self.seq_mode and seq_id(seq) in self.prefs.expand(p.parent):
+            seq = None   # 이 시퀀스는 낱장으로 펼침
         if seq and self._seq_policy != "never":
             use = True
             if self._seq_policy == "ask":
@@ -803,7 +843,7 @@ class MainWindow(QMainWindow):
         for raw in paths:
             p = Path(raw)
             if p.is_dir():
-                es = list_entries(p, **self.prefs.kwargs(p))
+                es = list_entries(p, **self._list_kwargs(p))
                 entries += es
                 folder = folder or p
                 if len(paths) == 1:
@@ -1055,6 +1095,8 @@ class MainWindow(QMainWindow):
         folder = Path(folder)
         if not folder.is_dir():
             folder = Path.home()
+        if isinstance(select, Sequence) and not (self.seq_mode or self.prefs.group(folder)):
+            select = select.path_for(select.first)     # 낱장 목록에는 묶음이 없다: 첫 장을 고른다
         self.sync.pause()
         self.mode = "browser"
         self._from_board = False
@@ -1128,19 +1170,55 @@ class MainWindow(QMainWindow):
             self.show_browser()
 
     def _nav_event(self, ev) -> bool:
-        """마우스 옆 버튼(뒤로·앞으로). 맥에서는 마우스 프로그램이 버튼 대신 쓸기 동작으로 보내기도 한다(왼쪽 180 = 뒤로, 오른쪽 0 = 앞으로)."""
+        """뒤로·앞으로 신호: 마우스 옆 버튼, 「뒤로」·「앞으로」 키(마우스 프로그램이 버튼 대신 보낸다), 윈도우의 Alt+←/→.
+        맥에서는 마우스 프로그램이 버튼 대신 쓸기 동작으로 보내기도 한다(왼쪽 180 = 뒤로, 오른쪽 0 = 앞으로)."""
         t = ev.type()
         if t in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseButtonDblClick) \
                 and ev.button() in (Qt.BackButton, Qt.ForwardButton):
+            back = ev.button() == Qt.BackButton
             if t == QEvent.MouseButtonPress:
-                self.nav(ev.button() == Qt.BackButton)
+                self._nav_press(back, "button")
+            elif t == QEvent.MouseButtonRelease and self._nav_last[:2] == ("button", back):
+                self._nav_last = ("button", back, time.monotonic())   # 길게 눌렀다 뗄 때 따라오는 다른 신호도 거른다
             return True
+        if t in (QEvent.KeyPress, QEvent.KeyRelease):
+            k = ev.key()
+            if k in (Qt.Key_Back, Qt.Key_Forward):
+                if t == QEvent.KeyPress and not ev.isAutoRepeat():
+                    self._nav_press(k == Qt.Key_Back, "key")
+                return True
+            return t == QEvent.KeyPress and k in (Qt.Key_Left, Qt.Key_Right) and self._alt_arrow(ev)
         if t == QEvent.NativeGesture and ev.gestureType() == Qt.SwipeNativeGesture and ev.value() in (0.0, 180.0):
             if time.monotonic() - self._nav_swipe_at > 0.05:     # 한 번 누름을 시작·끝 두 신호로 보내는 프로그램이 있다
-                self.nav(ev.value() == 180.0)
+                self._nav_press(ev.value() == 180.0, "swipe")
             self._nav_swipe_at = time.monotonic()   # nav 가 오래 걸려도 밀려 있던 둘째 신호를 거르게 끝난 뒤에 잰다
             return True
         return False
+
+    def _nav_press(self, back: bool, kind: str):
+        """한 번 누름이 두 가지 신호(버튼+키 등)로 올 수 있다: 종류가 다른 같은 방향 신호가 0.3초 안이면 한 번만.
+        같은 종류를 빠르게 두 번 누른 것은 두 번."""
+        last_kind, last_back, at = self._nav_last
+        if kind != last_kind and back == last_back and time.monotonic() - at < 0.3:
+            return
+        self._nav_last = (kind, back, time.monotonic())
+        self.nav(back)
+        self._nav_last = (kind, back, time.monotonic())
+
+    def _alt_arrow(self, ev) -> bool:
+        """윈도우 Alt+←/→. 지금 화면에서 그 키를 쓰는 동작(다른 프리셋·사용자 지정)이 있으면 그 동작, 없으면 뒤로·앞으로.
+        글자를 입력하는 칸에서는 건드리지 않는다."""
+        if not ALT_ARROW_NAV or ev.modifiers() & ~Qt.KeypadModifier != Qt.AltModifier or self._typing():
+            return False
+        if self._key_action(ev) is not None:
+            self.keyPressEvent(ev)     # 목록 위젯이 Alt+← 를 먼저 먹지 않게 여기서 실행한다
+        elif not ev.isAutoRepeat():
+            self._nav_press(ev.key() == Qt.Key_Left, "alt")
+        return True
+
+    def _typing(self) -> bool:
+        f = self.focusWidget()
+        return isinstance(f, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)) or (isinstance(f, QComboBox) and f.isEditable())
 
     def _nav_folder_changed(self, folder):
         if self._nav_fwd is not None and self._nav_fwd[1] != folder:
@@ -1311,11 +1389,15 @@ class MainWindow(QMainWindow):
             i = self.panel.index_of(src)
             if i >= 0:
                 return es, i
-        if self.seq_mode and isinstance(src, Sequence):
-            es = [e for e in list_entries(parent) if e.seq is not None]
-        else:
-            es = list_entries(parent, **self.prefs.kwargs(parent))
-        if not self.seq_mode:   # 패널 목록을 못 쓸 때도 종류 거르기는 지킨다(지금 연 파일은 남긴다)
+        es = list_entries(parent, **self._list_kwargs(parent))
+        if isinstance(src, Sequence):
+            if self.seq_mode:
+                es = [e for e in es if e.seq is not None]
+            elif not any(e.matches(src) for e in es):
+                # 낱장 목록인데 시퀀스를 보는 중(「시퀀스」 화면·「시퀀스 열기」에서 연 것): 그 시퀀스만 한 항목으로
+                others = {seq_id(e.seq) for e in list_entries(parent) if e.seq is not None and not e.matches(src)}
+                es = list_entries(parent, expand=others)
+        if not self.seq_mode:  # 패널 목록을 못 쓸 때도 종류 거르기는 지킨다(지금 연 파일은 남긴다)
             es = [e for e in es if kind_ok(self.browser.kind_filter, e.kind) or e.matches(src)]
         return es, next((k for k, e in enumerate(es) if e.matches(src)), -1)
 
@@ -2507,12 +2589,19 @@ class MainWindow(QMainWindow):
         src = p.source if p is not None else None
         return self.mode == "viewer" and src is not None and not isinstance(src, Sequence) and classify(src) in ("video", "audio")
 
-    def keyPressEvent(self, e):
+    def _key_action(self, e) -> Action | None:
+        """지금 화면에서 이 키 입력이 실행할 동작"""
         k = AC.event_key(e)
         a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still(), self.mode == "board", self.mode == "browser",
                       self._active_has_sound(), model=self._in_3d())
         if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
                 (self.mode == "board" and not self._board_key_ok(a)) or (self._in_3d() and not self._model_key_ok(a)):
+            return None
+        return a
+
+    def keyPressEvent(self, e):
+        a = self._key_action(e)
+        if a is None:
             return super().keyPressEvent(e)
         self._key_repeat = e.isAutoRepeat()
         try:

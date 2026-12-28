@@ -38,6 +38,8 @@ def env(tmp_path):
 
     b.navigate(tmp_path)
     settle()
+    b.set_seq_group(True)        # 기본은 낱장: 묶음과 함께 거르는 것을 본다
+    settle()
     yield b, settle, tmp_path
     b.shutdown()
 
@@ -162,6 +164,7 @@ def test_panel_and_viewer_neighbors(env, tmp_path, monkeypatch):
     w = MainWindow()
     try:
         br = w.browser
+        w.prefs.set_group(tmp_path, True)
         br.navigate(tmp_path)
         assert _wait(app, lambda: not br._loading and not br._rt.isActive())
         br.set_kind_filter("image")
