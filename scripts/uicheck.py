@@ -2630,6 +2630,12 @@ m_ = ctx_menu("y.png", grab="ctx_thumb_file.png")
 _a = acts(m_)
 check("썸네일 우클릭: Finder 에서 보기·경로 복사·이름 바꾸기·휴지통으로 이동", all(tr_ in _a for tr_ in (tr("br.menu.reveal_mac"), tr("br.menu.copy"), tr("br.menu.rename"), tr("br.menu.trash"))), str(list(_a)))
 check("우클릭 파일: 이름 바꾸기·휴지통 활성", _a[tr("br.menu.rename")].isEnabled() and _a[tr("br.menu.trash")].isEnabled())
+if sys.platform == "darwin":      # 윈도우 항목은 tests/test_shellmenu.py. 여기서는 앱 목록만 읽고 실행하지 않는다
+    _open = _a.get(tr("shell.openin"))
+    check("썸네일 우클릭: 「다음으로 열기」", _open is not None)
+    _open.menu().aboutToShow.emit()
+    _apps = [a for a in _open.menu().actions() if not a.isSeparator()]
+    check("다음으로 열기: 앱 이름·아이콘 + 「기타…」", len(_apps) >= 2 and _apps[-1].text() == tr("shell.other") and not _apps[0].icon().isNull() and all(a.toolTip() for a in _apps), str([a.text() for a in _apps]))
 m_ = ctx_menu("seq_")
 _a = acts(m_)
 check("시퀀스 묶음 우클릭: 이름 바꾸기 비활성·휴지통 활성", not _a[tr("br.menu.rename")].isEnabled() and _a[tr("br.menu.trash")].isEnabled())

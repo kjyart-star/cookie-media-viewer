@@ -172,6 +172,15 @@
 - **흐름 배치**: 목록은 열 최소 폭 190px 로 폭에 맞춰 1열→여러 열, 격자는 썸네일 64(작게)/128(크게) 기준으로 열 수가 폭에 따라 늘어난다(세로 스크롤바 폭을 미리 뺀다). 패널과 화면 사이 구분선(5px)을 끌어 조절하고 최대 창의 70%. 보기 방식은 `pn_mode`, 정렬은 `pn_sort` `pn_desc`, 폭은 `panel_width` 로 저장. 목록 보기에서는 썸네일을 요청하지 않고, 안 보이는 동안에도 요청하지 않는다.
 - 브라우저/보드 화면에서는 패널이 숨고 뷰어로 돌아오면 복원(`panel_want`).
 
+## 우클릭의 운영체제 항목 (ui/shellmenu.py · winshell.py · macshell.py)
+
+파일 우클릭(썸네일 아이콘·목록, 왼쪽 파일 패널, 뷰어의 영상·이미지·3D 화면)에 붙고, 빈 곳에는 없다. 사이드바와 썸네일의 폴더에는 윈도우의 「윈도우 메뉴 더 보기…」만 붙는다. ctypes 만 쓴다.
+
+- **윈도우**: 「연결 프로그램」 = `SHAssocEnumHandlers(확장자, 권장)` 의 이름·아이콘, 고르면 `IAssocHandler::Invoke`, 맨 아래 「다른 프로그램 선택…」(`SHOpenWithDialog`, `OAIF_EXEC`). 「윈도우 메뉴 더 보기…」 = `IShellFolder::GetUIObjectOf` → `IContextMenu::QueryContextMenu(CMF_NORMAL|CMF_EXPLORE)` 를 마우스 자리에 `TrackPopupMenuEx` 로 띄운다. 숨은 소유 창이 `WM_INITMENUPOPUP`·`WM_DRAWITEM`·`WM_MEASUREITEM`·`WM_MENUCHAR` 를 `IContextMenu2/3` 에 넘겨 하위 메뉴가 그려진다. 명령을 실행하면 목록을 바로, 2초 뒤 한 번 더 새로 읽고 사라진 파일을 연 칸은 닫는다. 「이름 바꾸기」는 탐색기 화면이 있어야 동작하는 항목이라 넣지 않는다(`CMF_CANRENAME` 없음). 「속성」 = verb `properties`. COM 호출은 GUI 스레드(STA)에서 하고, 실패하면 상태 줄에 안내한다.
+- **맥**: 「다음으로 열기」 = `NSWorkspace URLsForApplicationsToOpenURL:`(macOS 12+, 기본 앱 표시가 맨 위), 고르면 `open -a`, 맨 아래 「기타…」는 앱 고르기 창.
+- 프로그램 목록은 하위 메뉴를 펼칠 때 읽는다. 시퀀스 묶음은 전체 프레임 파일을 넘기며 200개를 넘으면 연결 프로그램만 둔다.
+- 점검: `tests/test_shellmenu.py`(메뉴 구성은 가짜 호출, COM 호출은 윈도우에서만).
+
 ## 이름·버전·배포 (0.2.0)
 
 - 화면 이름: ko 「쿠키미디어 뷰어」 / en 「Cookie Media Viewer」(`i18n` 의 `app.name`). 코드 패키지는 `src/oneview`(내부 이름), ASCII 이름 `APP_ID = "CookieMediaViewer"`(`oneview/__init__.py`)를 실행 파일·캐시 폴더·QSettings 조직/앱 이름에 쓴다. 버전은 `pyproject.toml` = `__version__`(테스트가 대조), `CMV_FAKE_VERSION` 환경변수는 업데이트 시험용 덮어쓰기.

@@ -30,7 +30,7 @@ from .board import Board
 from .boardtabs import BoardTabs
 from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal, kind_ok
 from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label, next_playable
-from . import seqfps, thumbs
+from . import seqfps, shellmenu, thumbs
 from .. import player as player_mod
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
@@ -944,6 +944,7 @@ class MainWindow(QMainWindow):
             m.addAction(self.qact[aid])
         self._act(m, tr("br.menu.reveal_mac" if sys.platform == "darwin" else "br.menu.reveal_win"),
                   lambda: reveal(self.model_path), tip=AC.tip("browser_reveal"))
+        shellmenu.add_viewer(m, self, self.model_path)
 
     def model_call(self, what: str):
         """동작 표의 3D 동작"""
@@ -1386,6 +1387,7 @@ class MainWindow(QMainWindow):
         a.setEnabled(has)
         a = self._act(m, AC.BY_ID["offset_reset"].name, lambda: self.sync.set_offset(slot, 0), tip=AC.tip("offset_reset"))
         a.setEnabled(has and self.sync.offsets[slot] != 0)
+        shellmenu.add_viewer(m, self, pl.source if pl else None)
         m.exec(self.canvas.mapToGlobal(pos))
 
     def _frame_file(self, slot: int | None = None) -> Path | None:

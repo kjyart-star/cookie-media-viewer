@@ -24,7 +24,7 @@ from PySide6.QtWidgets import QAbstractItemView, QMenu, QStyle, QStyledItemDeleg
 
 from ..media import disp
 from . import actions as AC
-from . import fileops, places
+from . import fileops, places, shellmenu
 from .i18n import language, tr
 from .icons import icon
 from .promo import Promo
@@ -653,6 +653,7 @@ class Sidebar(QWidget):
         a = m.addAction(tr("br.menu.trash"), lambda: self.trash_folder(path))
         a.setEnabled(not prot)
         a.setToolTip(T("browser_trash"))
+        shellmenu.add_folder(m, self, path)
         return m
 
     # ---------- 파일 작업(우클릭) ----------

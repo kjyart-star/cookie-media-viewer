@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from ..media import Sequence, classify, disp, natural_key
 from . import actions as AC
-from . import fileops, places, theme, thumbs, waveform
+from . import fileops, places, shellmenu, theme, thumbs, waveform
 from .icons import icon
 from .entries import Entry, FolderPrefs, folder_prefs, seq_id, seq_label, split_sequences
 from .i18n import language, tr
@@ -2217,6 +2217,7 @@ class Browser(QWidget):
         a.setToolTip(T("browser_reveal"))
         a = m.addAction(tr("br.menu.copy"), lambda: self.copy_selected_paths(sel))
         a.setToolTip(T("browser_copy"))
+        shellmenu.add_browser(m, self, sel, self.model.items[ix.row()])
         m.addSeparator()
         a = m.addAction(tr("br.menu.rename"), self.rename_selected)
         a.setEnabled(len(sel) == 1 and sel[0].kind != "seq")     # 시퀀스 묶음은 파일 여러 개라 이름 바꾸기 없음(낱장으로 펼치면 가능)
