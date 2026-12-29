@@ -1,0 +1,73 @@
+name: diag-close
+
+on:
+  push:
+    branches: ["diag/close-crash"]
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: libmpv
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build/dl, build/libmpv | Out-Null
+          $repo = "zhongfly/mpv-winbuild"
+          $asset = gh release view -R $repo --json assets -q '.assets[].name' | Where-Object { $_ -match '^mpv-dev-x86_64-\d.*\.(zip|7z)$' } | Select-Object -First 1
+          gh release download -R $repo -p $asset -D build/dl
+          7z x -y "build/dl/$asset" -obuild/dl/x | Out-Null
+          $dll = Get-ChildItem build/dl/x -Recurse -Include 'libmpv-2.dll','mpv-2.dll' | Select-Object -First 1
+          Copy-Item $dll.FullName build/libmpv/libmpv-2.dll
+
+      - name: 덤프 설정
+        shell: pwsh
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Force $k | Out-Null
+          New-Item -ItemType Directory -Force C:\dumps | Out-Null
+          New-ItemProperty $k -Name DumpFolder -Value 'C:\dumps' -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty $k -Name DumpCount -Value 20 -PropertyType DWord -Force | Out-Null
+
+      - name: 반복 실행
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv sync
+          git worktree add -q build/old e031bc6
+          uv run python scripts/diag_close.py 20 bare=src:bare:stuck noread=src:noread:stuck old-noread=build/old/src:noread:stuck sidebar-stuck=src:sidebar:stuck sidebar-release=src:sidebar:release browser-stuck=src:browser:stuck browser-release=src:browser:release texture-stuck=src:texture:stuck texture-release=src:texture:release thumbs-stuck=src:thumbs:stuck
+
+      - name: 덤프 분석
+        if: always()
+        shell: pwsh
+        run: |
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          $d = @(Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue)
+          Write-Host "덤프 $($d.Count)개"
+          if (-not (Test-Path $cdb)) { Write-Host "cdb 없음"; exit 0 }
+          foreach ($f in ($d | Select-Object -First 6)) {
+            Write-Host "=============== $($f.Name)"
+            & $cdb -z $f.FullName -c ".ecxr; kc 40; q" | Select-Object -Last 55
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dumps
+          path: C:\dumps
+          if-no-files-found: ignore

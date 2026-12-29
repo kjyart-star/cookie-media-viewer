@@ -1,0 +1,112 @@
+"""임시 진단(diag/close-crash 전용): 두 번째 창 닫기 충돌이 어느 단계에서 나는지 표식을 남긴다.
+
+사용: diag_probe.py <noread|bare|sidebar|browser|texture|thumbs> <임시 폴더> <stuck|release>
+noread = 두 번째 창을 열고 닫기만 한다. bare = 첫 창만 열고 닫고 끝낸다."""
+import atexit
+import faulthandler
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+faulthandler.enable(all_threads=True)
+faulthandler.dump_traceback_later(20, exit=True)
+
+
+def mark(s):
+    print("@" + s, flush=True)
+
+
+atexit.register(mark, "ATEXIT")
+case, tmp, mode = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
+
+from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
+
+from oneview.__main__ import make_app  # noqa: E402
+
+app = make_app()
+from oneview.ui import thumbs  # noqa: E402
+from oneview.ui.main_window import MainWindow  # noqa: E402
+
+slow, plain = tmp / "slow", tmp / "plain"
+(slow / "child").mkdir(parents=True)
+plain.mkdir()
+entered, release = threading.Event(), threading.Event()
+
+
+def stick(*_a):
+    entered.set()
+    release.wait()
+    return None, None
+
+
+def pump(sec, until=lambda: False):
+    end = time.time() + sec
+    while time.time() < end and not until():
+        app.processEvents()
+        time.sleep(0.01)
+
+
+win = MainWindow()
+win.show()
+mark("WIN")
+shared = case in ("thumbs", "bare")
+w = win if shared else win.new_window()
+mark("SECOND")
+w.show_browser(plain)
+pump(5, lambda: not w.browser._loading)
+mark("LOADED")
+
+if case in ("sidebar", "browser"):
+    real = os.scandir
+
+    def scandir(p="."):
+        if str(p) == str(slow) and Path(sys._getframe(1).f_code.co_filename).stem == case:
+            stick()
+        return real(p)
+
+    os.scandir = scandir
+    if case == "sidebar":
+        sb = w.browser.sidebar
+        it = sb._mk("sub", "slow", str(slow), "folder", True, "fav", True)
+        sb.heads["fav"].appendRow(it)
+        sb._load(it)
+    else:
+        w.browser.navigate(slow)
+elif case == "texture":
+    from oneview.model3d import textures
+    from oneview.ui.model_view import ModelView, _TexJob
+
+    textures.decode = stick
+    w.model_view = mv = ModelView(w)
+    mark("MODELVIEW")
+    mv._pool.start(_TexJob(mv._tex.emit, mv._gen, 0, {}, {}, 64))
+elif case == "thumbs":
+    thumbs.ThumbManager._do_image = stick
+    img = QImage(8, 8, QImage.Format_RGB32)
+    img.fill(0)
+    img.save(str(plain / "x.png"))
+    w.browser.reload()
+
+if case not in ("noread", "bare"):
+    pump(5, entered.is_set)
+    assert entered.is_set(), "읽기가 시작되지 않음"
+mark("CLOSE")
+w.close()
+mark("CLOSED")
+QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+mark("DELETED")
+pump(0.3)
+mark("PUMPED")
+if mode == "release":
+    release.set()
+    pump(0.5)
+    mark("RELEASED")
+if not shared:
+    win.close()
+    mark("WINCLOSED")
+pump(0.2)
+mark("END")
+sys.exit(0)
