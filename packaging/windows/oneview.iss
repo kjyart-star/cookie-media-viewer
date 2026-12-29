@@ -41,7 +41,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "바탕화면에 바로가기 만들기"; GroupDescription: "추가 작업:"
-Name: "assoc"; Description: "영상·이미지 파일의 「연결 프로그램」 목록에 {#MyAppName} 등록"; GroupDescription: "추가 작업:"; Flags: unchecked
 
 [Files]
 Source: "..\..\dist\CookieMediaViewer\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

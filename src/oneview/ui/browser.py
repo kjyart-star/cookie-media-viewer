@@ -2377,7 +2377,7 @@ class Browser(QWidget):
         tbl = self.delegate.mode == "table"
         base = LIST_COL if self.delegate.mode == "list" else self.delegate.thumb + 2 * PAD
         vw = self.view.viewport().width()
-        if self.compact:   # 세로 스크롤바가 나중에 생겨 폭을 줄여도 칸이 한 줄 덜 들어가 어긋나지 않게 스크롤바 폭을 미리 뺀다
+        if not tbl:   # 세로 스크롤바가 나중에 생겨 폭을 줄여도 칸이 한 줄 덜 들어가 오른쪽이 비지 않게 스크롤바 폭을 미리 뺀다
             vw = self.view.width() - self.view.verticalScrollBar().sizeHint().width() - 2
         cols = 1 if tbl else max(1, vw // base)
         self.delegate.cellw = vw // cols if vw > 0 else 0

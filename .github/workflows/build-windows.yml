@@ -196,6 +196,9 @@ jobs:
           $exe = Join-Path $dir "CookieMediaViewer.exe"
           if (-not (Test-Path $exe)) { Get-ChildItem $dir | Select-Object Name; throw "설치 폴더에 CookieMediaViewer.exe 가 없다" }
           Write-Host "설치됨: $exe"
+          # 「연결 프로그램」·「…로 열기」 등록 (선택 항목 없이 항상)
+          uv run python scripts/winassoccheck.py
+          if ($LASTEXITCODE -ne 0) { throw "winassoccheck 실패: 설치 뒤 연결 프로그램·오른쪽 클릭 등록이 잘못됐다" }
           # 설치 표시 이름(제어판 > 앱)
           $key = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' -ErrorAction SilentlyContinue |
             Where-Object { (Get-ItemProperty $_.PSPath).DisplayName -like '쿠키미디어 뷰어*' } | Select-Object -First 1
@@ -231,6 +234,8 @@ jobs:
           if ($u.ExitCode -ne 0) { throw "제거 종료 코드 $($u.ExitCode)" }
           Start-Sleep -Seconds 2
           if (Test-Path $exe) { throw "제거 뒤에도 exe 가 남아 있다" }
+          uv run python scripts/winassoccheck.py --gone
+          if ($LASTEXITCODE -ne 0) { throw "winassoccheck 실패: 제거 뒤에도 연결 항목이 남아 있다" }
           Write-Host "제거 완료"
 
       - name: SHA256SUMS.txt 만들기
