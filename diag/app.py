@@ -176,6 +176,21 @@ def swapped():
 
 cv.frameSwapped.connect(swapped)
 hwnd = int(win.winId())
+if "one" in opts:       # 크기 변경 처리에서 이미 한 번 그렸으니, 바로 뒤따르는 같은 크기의 Expose(두 번째 합성·버퍼 교체)를 건너뛴다
+    from PySide6.QtCore import QEvent, QObject
+
+    class One(QObject):
+        size = None
+
+        def eventFilter(self, o, e):  # noqa: N802
+            if e.type() == QEvent.Resize:
+                self.size = e.size()
+            elif e.type() == QEvent.Expose and self.size is not None and o.isExposed():
+                same, self.size = self.size == o.size(), None
+                return same
+            return False
+    one = One()
+    win.windowHandle().installEventFilter(one)
 if "sync" in opts:     # Qt 의 창 프로시저가 WM_SIZE 를 처리한 바로 뒤에 그린다
     cc = ctypes.WinDLL("comctl32")
     PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_size_t, ctypes.c_size_t)
