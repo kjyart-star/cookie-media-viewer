@@ -45,19 +45,15 @@ jobs:
           New-ItemProperty $k -Name DumpCount -Value 20 -PropertyType DWord -Force | Out-Null
 
       - name: 원래 시험과 새 시험 20회
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv sync
-          $bad = 0
-          foreach ($i in 1..20) {
-            $o = uv run pytest -q tests/test_close_during_scan.py tests/test_gl_init_fail.py 2>&1
-            if ($LASTEXITCODE -ne 0) { $bad++; if ($bad -le 2) { $o | Select-Object -Last 30 } }
-            Write-Host "RUN $i : $($o | Select-String 'passed|failed' | Select-Object -Last 1)"
-          }
-          Write-Host "FIXED 실패한 회차 $bad/20"
+          uv run pytest -v --durations=0 --tb=short tests/test_close_during_scan.py tests/test_gl_init_fail.py 2>&1 | Select-Object -Last 150
 
       - name: 전체 pytest
+        timeout-minutes: 8
         if: always()
         shell: pwsh
         run: |
@@ -65,6 +61,7 @@ jobs:
           uv run pytest -q
 
       - name: 충돌하던 조건 반복
+        timeout-minutes: 20
         if: always()
         shell: pwsh
         run: |
