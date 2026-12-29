@@ -2780,8 +2780,9 @@ check("단축키 표: 이름 바꾸기 윈도우 F2·맥 없음, 휴지통 윈�
 win.cfg.setValue(PL_.RECENT_KEY, [str(FOD), "/nonexistent/zzz_gone", "/nonexistent/yyy"])
 _rows = sb_._rows()["recent"]
 check("최근: 존재하지 않는 폴더는 사이드바 행에서 제외", [str(r[2]) for r in _rows] == [str(FOD)], str([str(r[2]) for r in _rows]))
-sb_.load(win.cfg)
-check("최근: 불러올 때 저장된 목록에서도 없는 폴더 삭제", PL_.recent_dirs(win.cfg) == [str(FOD)], str(PL_.recent_dirs(win.cfg)))
+sb_.load(win.cfg); wait(lambda: not any(PL_.known_dir(x) for x in ("/nonexistent/zzz_gone", "/nonexistent/yyy")))
+PL_.note_dir(win.cfg, FOD)
+check("최근: 폴더를 옮기면 저장된 목록에서도 없는 폴더 삭제", PL_.recent_dirs(win.cfg) == [str(FOD)], str(PL_.recent_dirs(win.cfg)))
 
 # 도구 줄: 한국어·영어·일본어·중국어 × 창 너비 1100/1280/1600 에서 글자가 「…」 로 잘리거나 가려진 것이 없다
 from PySide6.QtWidgets import QCheckBox as _CB, QLabel as _LB, QToolButton as _TB  # noqa: E402

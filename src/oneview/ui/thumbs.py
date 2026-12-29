@@ -253,10 +253,10 @@ def _cache_write(req: Req, img: QImage, duration: float = 0.0):
     jpg, png, dur = _paths(req)
     try:
         jpg.parent.mkdir(parents=True, exist_ok=True)
-        if img.hasAlphaChannel() and _uses_alpha(img):
-            img.save(str(png), "PNG")
-        else:
-            img.convertToFormat(QImage.Format_RGB32).save(str(jpg), "JPEG", 88)
+        alpha = img.hasAlphaChannel() and _uses_alpha(img)
+        tmp = jpg.with_suffix(f".{threading.get_ident()}.part")     # 쓰는 중에 앱이 꺼져도 반쪽 그림이 남지 않게
+        if img.save(str(tmp), "PNG") if alpha else img.convertToFormat(QImage.Format_RGB32).save(str(tmp), "JPEG", 88):
+            os.replace(tmp, png if alpha else jpg)
         if req.kind == "video":
             dur.write_text(f"{duration:.3f}")
         _writes += 1
