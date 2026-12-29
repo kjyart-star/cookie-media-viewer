@@ -8,15 +8,6 @@ jobs:
   time:
     runs-on: windows-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {dir: Blender3.6, ver: 3.6.0}
-          - {dir: Blender3.3, ver: 3.3.0}
-          - {dir: Blender4.0, ver: 4.0.0}
-          - {dir: Blender4.2, ver: 4.2.0}
-          - {dir: Blender5.0, ver: 5.0.1}
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
@@ -24,34 +15,12 @@ jobs:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - uses: astral-sh/setup-uv@v6
-      - name: Blender 받기(공식) + 해시 확인
+      - name: 시험
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          $n = "blender-${{ matrix.ver }}-windows-x64.zip"; $u = "https://download.blender.org/release/${{ matrix.dir }}"
-          curl.exe -fsSL -o "$env:RUNNER_TEMP\b.zip" "$u/$n"
-          $want = ((curl.exe -fsSL "$u/blender-${{ matrix.ver }}.sha256") | Where-Object { $_ -match [regex]::Escape($n) }).Split(' ')[0]
-          $got = (Get-FileHash "$env:RUNNER_TEMP\b.zip").Hash
-          if ($got -ne $want) { throw "해시 다름 $got $want" }
-          $d = "C:\Program Files\Blender Foundation"
-          New-Item -ItemType Directory -Force $d | Out-Null
-          7z x -y "$env:RUNNER_TEMP\b.zip" "-o$d" | Select-Object -Last 3
-          git worktree add -q ../old e031bc6
-      - name: 재기
-        shell: pwsh
-        run: |
-          $T = "$env:RUNNER_TEMP\t"; $S = "$env:RUNNER_TEMP\scenes"; $C = "$env:RUNNER_TEMP\crowd"
-          uv venv -q "$env:RUNNER_TEMP\v" --python 3.14
-          uv pip install -q --python "$env:RUNNER_TEMP\v" numpy pillow
-          $py = "$env:RUNNER_TEMP\v\Scripts\python.exe"
-          $bl = (Get-ChildItem "C:\Program Files\Blender Foundation\*\blender.exe").FullName
-          $new = "$PWD\src"; $old = (Resolve-Path ..\old\src).Path
-          (Get-MpPreference).ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
-          Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 5
-          & $bl -b --factory-startup -noaudio --python-exit-code 7 --python diag/make_scenes.py -- $S | Select-String "MADE|SKIP|Error|File"
-          & $bl -b --factory-startup -noaudio --python-exit-code 7 --python "$old\oneview\model3d\blender_dump.py" -- "$S\car.blend" "$T.x" 2>&1 | Select-Object -Last 15
-          foreach ($w in @(@("전", $old), @("후", $new))) {
-            "== $($w[0])"
-            $env:CMV_SRC = $w[1]
-            & $py diag/bench.py $S $T
-          }
+          gh release download -R zhongfly/mpv-winbuild -p 'mpv-dev-x86_64-2*.7z' -D dl
+          7z x -y (Get-ChildItem dl/*.7z | Select-Object -First 1).FullName -odl/x | Out-Null
+          $env:PATH = "$PWD\dl\x;$env:PATH"
+          uv run pytest -q
+        env:
+          GH_TOKEN: ${{ github.token }}
