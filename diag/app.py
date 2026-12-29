@@ -23,22 +23,44 @@ from PySide6.QtGui import QSurfaceFormat  # noqa: E402
 
 from oneview import __main__ as m  # noqa: E402
 
-if "swap0" in opts or "swap1" in opts:
-    orig = QSurfaceFormat.setDefaultFormat
+orig = QSurfaceFormat.setDefaultFormat
 
-    def sdf(f):
-        f.setSwapInterval(0 if "swap0" in opts else 1)
-        orig(f)
-    QSurfaceFormat.setDefaultFormat = sdf
+
+def sdf(f):
+    if "swap0" in opts:
+        f.setSwapInterval(0)
+    orig(f)
+
+
+class Fmt(QSurfaceFormat):
+    setDefaultFormat = staticmethod(sdf)
+
+    def setVersion(self, a, b):  # noqa: N802
+        super().setVersion(*((3, 3) if os.environ.get("QT_OPENGL") == "software" else (a, b)))
+
+    @staticmethod
+    def defaultFormat():  # noqa: N802
+        return Fmt(QSurfaceFormat.defaultFormat())
+
+
+m.QSurfaceFormat = Fmt
 sys.argv = sys.argv[:1]
 app = m.make_app()
-QSurfaceFormat.setDefaultFormat = QSurfaceFormat.setDefaultFormat
 from oneview import canvas as cvmod  # noqa: E402
+from oneview.model3d import renderer as mg  # noqa: E402
+from oneview.ui import model_view as mv  # noqa: E402
+
+mv.QSurfaceFormat = Fmt
+if os.environ.get("QT_OPENGL") == "software":      # 묶인 llvmpipe 는 GL 3.3 까지라 셰이더 판만 낮춘다
+    for mod in (cvmod, mg):
+        for k, v in list(vars(mod).items()):
+            if isinstance(v, str) and "#version 410 core" in v:
+                setattr(mod, k, v.replace("#version 410 core", "#version 330 core"))
 from oneview import qa  # noqa: E402
 from oneview.ui.main_window import MainWindow  # noqa: E402
 
 u = ctypes.WinDLL("user32", use_last_error=True)
-log = {"wm_size": [], "resize": [], "swap": [], "render": [], "paint": [], "posted": []}
+log = {"wm_size": [], "resize": [], "swap": [], "render": [], "paint": [], "posted": [], "comp": []}
 now = time.perf_counter
 _r = cvmod.Player.render
 
@@ -75,6 +97,8 @@ _rs = MainWindow.resizeEvent
 def resized(self, e):
     log["resize"].append(now())
     _rs(self, e)
+    if "slow" in opts:      # 양성 대조: 그리기가 늦을 때 화면에 무엇이 보이는지
+        time.sleep(0.06)
 
 
 MainWindow.resizeEvent = resized
@@ -111,7 +135,7 @@ def setup():
         win.canvas.set_layout("side" if n == 2 else "quad")
         win.canvas.fit()
     elif state == "3d":
-        win.open_paths([str(qa.make_models(TMP / "3d")[0])])
+        win.open_paths([str(qa.make_models(TMP / "3d")[1])])
     elif state == "board":
         win.show_board()
         win.board.add_paths(pngs[:4])
@@ -120,7 +144,9 @@ def setup():
 
 QTimer.singleShot(300, setup)
 cv = win.canvas
-cv.frameSwapped.connect(lambda: log["swap"].append(now()))
+_ab = [0.0]
+cv.aboutToCompose.connect(lambda: _ab.__setitem__(0, now()))
+cv.frameSwapped.connect(lambda: (log["swap"].append(now()), log["comp"].append((now() - _ab[0]) * 1000)))
 hwnd = int(win.winId())
 if "sync" in opts:     # Qt 의 창 프로시저가 WM_SIZE 를 처리한 바로 뒤에 그린다
     cc = ctypes.WinDLL("comctl32")

@@ -84,11 +84,11 @@ def vis(h):
 EDGES = {"R": (1, 0), "B": (0, 1), "L": (-1, 0), "T": (0, -1), "BR": (1, 1), "TL": (-1, -1)}
 
 
-def drag(cap, h, edge, amp=80, step=8, ms=33):
+def drag(cap, h, edge, amp=96, step=8, ms=14):
     ex, ey = EDGES[edge]
     x0, y0, x1, y1 = vis(h)
     px = {1: x1 + 1, -1: x0 - 2, 0: (x0 + x1) // 2}[ex]
-    py = {1: y1 + 1, -1: y0 - 1, 0: (y0 + y1) // 2}[ey]
+    py = {1: y1 + 1, -1: y0 + 2, 0: (y0 + y1) // 2}[ey]
     if ey == -1 and ex == 0:
         px = x0 + 300
     r0 = rect(h)
@@ -108,7 +108,7 @@ def drag(cap, h, edge, amp=80, step=8, ms=33):
     th = threading.Thread(target=grab)
     th.start()
     seq = list(range(0, amp + 1, step)) + list(range(amp - step, -1, -step))
-    for v in seq * 2:
+    for v in seq * 4:
         mouse(1, px + ex * v, py + ey * v)
         t = now() + ms / 1000
         while now() < t:
@@ -186,6 +186,15 @@ def main():
     bg = subprocess.Popen([sys.executable, str(HERE / "backdrop.py")])
     time.sleep(2)
     cap = Cap()
+    for w, hh in ((SW, SH), (SW, 100), (100, SH), (64, 64)):
+        t = now()
+        for _ in range(40):
+            g.BitBlt(cap.dc, 0, 0, w, hh, cap.sdc, 0, 0, 0x00CC0020)
+        print("bitblt", w, hh, round((now() - t) * 25, 1), "ms", flush=True)
+    t = now()
+    for _ in range(40):
+        dwm.DwmFlush()
+    print("DwmFlush", round((now() - t) * 25, 1), "ms", flush=True)
     res = []
     for st in states:
         for va in variants:
@@ -214,6 +223,7 @@ def main():
                 c, worst, dbg = analyse(frames, moves, ref)
                 u.SetWindowPos(h, None, r0[0], r0[1], r0[2] - r0[0], r0[3] - r0[1], 0x0014)
                 time.sleep(0.2)
+                comp = lg.pop('comp')
                 inn = {k: [x for x in v if t0 <= x <= t1] for k, v in lg.items()}
                 lat = []
                 for s in inn["wm_size"]:
@@ -221,7 +231,7 @@ def main():
                     if a:
                         lat.append((a[0] - s) * 1000)
                 gaps = sorted((b - a) * 1000 for a, b in zip(inn["render"], inn["render"][1:]))
-                row = dict(state=st, opt=va, edge=e, sizes=len({m[1] for m in moves}), **c, n={k: len(v) for k, v in inn.items()},
+                row = dict(comp_med=round(float(np.median(comp)), 1) if comp else None, state=st, opt=va, edge=e, sizes=len({m[1] for m in moves}), **c, n={k: len(v) for k, v in inn.items()},
                            lat_med=round(float(np.median(lat)), 1) if lat else None, lat_max=round(max(lat), 1) if lat else None,
                            gap_p95=round(gaps[int(len(gaps) * .95)], 1) if gaps else None, gap_max=round(gaps[-1], 1) if gaps else None)
                 res.append(row)
