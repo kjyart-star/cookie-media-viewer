@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 faulthandler.enable(all_threads=True)
-faulthandler.dump_traceback_later(20, exit=True)
+faulthandler.dump_traceback_later(float(os.environ.get("DIAG_LIMIT", "20")), exit=True)
 
 
 def mark(s):
@@ -60,10 +60,11 @@ def dump(tag):
 
     for cls in Canvas.__mro__:
         d = cls.__dict__
+        print(f"DICT {tag} {cls.__name__} id={id(d):x}", flush=True)
         for k in list(d):
-            print(f"DICT {tag} {cls.__name__}.{k} ...", end="", flush=True)
             v = d[k]
-            print(f" {id(v):016x} {type(v).__name__} rc={sys.getrefcount(v)}", flush=True)
+            if type(v).__name__ == "Signal":
+                print(f"DICT {tag} {cls.__name__}.{k} {id(v):016x} rc={sys.getrefcount(v)}", flush=True)
 
 
 dump("before")
