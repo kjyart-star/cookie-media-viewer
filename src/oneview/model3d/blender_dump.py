@@ -115,8 +115,9 @@ class Dump:
                 me.vertices.foreach_get("co", v)
             ob.to_mesh_clear()
             return None if v is None else {"points": v.reshape(-1, 3)}
-        if not hasattr(me, "corner_normals"):
-            me.calc_normals_split()                              # 4.0 이하
+        split = hasattr(me, "calc_normals_split")                # 4.0 이하. 3.6·4.0 에도 corner_normals 가 있지만 계산 전에는 비어 있어 읽다가 멈춘다
+        if split:
+            me.calc_normals_split()
         me.calc_loop_triangles()
         nl, nt, npoly = len(me.loops), len(me.loop_triangles), len(me.polygons)
         begin = pull(me.polygons, "loop_start", npoly, np.int32)
@@ -132,8 +133,8 @@ class Dump:
             tm = pull(me.loop_triangles, "material_index", nt, np.int32)
         tri = pull(me.loop_triangles, "loops", nt * 3, np.int32).astype(np.uint32, copy=False).reshape(-1, 3)
         g = {"pos": pull(me.vertices, "co", len(me.vertices) * 3, np.float32).reshape(-1, 3)[vi],
-             "nrm": (pull(me.corner_normals, "vector", nl * 3, np.float32) if hasattr(me, "corner_normals")
-                     else pull(me.loops, "normal", nl * 3, np.float32)).reshape(-1, 3),
+             "nrm": (pull(me.loops, "normal", nl * 3, np.float32) if split
+                     else pull(me.corner_normals, "vector", nl * 3, np.float32)).reshape(-1, 3),
              "groups": [(int(k), tri[tm == k]) for k in np.unique(tm)], "nv": len(me.vertices), "uv": None, "edge": None}
         if count.max() > 3:
             g["edge"] = S.face_edges(begin, count, nl)
