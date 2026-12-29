@@ -44,32 +44,31 @@ jobs:
           New-ItemProperty $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
           New-ItemProperty $k -Name DumpCount -Value 20 -PropertyType DWord -Force | Out-Null
 
-      - name: 반복 실행
+      - name: 페이지 힙·디버그 할당자 + cdb
         shell: pwsh
+        timeout-minutes: 30
         run: |
-          $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv sync
-          uv run python scripts/diag_close.py 40 "base=src:noread:stuck+DIAG_PUMP=1" "import-mv=src:noread:stuck+DIAG_PUMP=1+DIAG_IMPORT=oneview.ui.model_view" "import-mv-late=src:noread:stuck+DIAG_PUMP=1+DIAG_IMPORT_LATE=oneview.ui.model_view" "mv-opened=src:noread:stuck+DIAG_PUMP=1+DIAG_MV=1" "import-numpy=src:noread:stuck+DIAG_PUMP=1+DIAG_IMPORT=numpy" "import-board=src:noread:stuck+DIAG_PUMP=1+DIAG_IMPORT=oneview.ui.board" "real-exec-t2000=src:exec:stuck+DIAG_DELAY=2000" "real-exec-t2000-3d=src:exec:stuck+DIAG_DELAY=2000+DIAG_MV=1" "real-exec-t2000-3d-visible=src:exec:stuck+DIAG_DELAY=2000+DIAG_MV=1+CMV_TEST_HIDE=0" "T-as-is=src:sidebar:stuck+DIAG_SCRIPT=tests/close_scan_probe.py" "T-noimport=src:sidebar:stuck+DIAG_SCRIPT=scripts/diag_probe_noimport.py" "T-lazy0=src:sidebar:stuck+DIAG_SCRIPT=tests/close_scan_probe.py+PYSIDE6_OPTION_LAZY=0" "T-browser-lazy0=src:browser:stuck+DIAG_SCRIPT=tests/close_scan_probe.py+PYSIDE6_OPTION_LAZY=0"
-
-      - name: 네이티브 스택(cdb)
-        if: always()
-        shell: pwsh
-        timeout-minutes: 8
-        run: |
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
-          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-          if (-not (Test-Path $cdb)) { Write-Host "cdb 없음"; exit 0 }
+          $dbg = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64"
+          $env:_NT_SYMBOL_PATH = "srv*C:\sym*https://msdl.microsoft.com/download/symbols"
           $env:PYTHONPATH = "$PWD\src"; $env:CMV_TEST_HIDE = "1"; $env:ONEVIEW_NOAUDIO = "1"
           $py = "$PWD\.venv\Scripts\python.exe"
-          $got = 0
-          foreach ($i in 1..10) {
-            $t = "$env:RUNNER_TEMP\c$i"
-            $env:ONEVIEW_SETTINGS_DIR = "$t\cfg"; $env:ONEVIEW_THUMB_DIR = "$t\th"; $env:ONEVIEW_CACHE_DIR = "$t\ca"
-            git show HEAD:scripts/diag_probe.py | Out-Null
-            $o = & $cdb -hd -o -g -G -c ".ecxr;kc 60;q" $py scripts/diag_probe.py noread "$t\d" stuck 2>&1
-            if ($o | Select-String 'c0000005|ccess violation') { $got++; Write-Host "=========== 실행 $i"; $o | Where-Object { $_ -notmatch 'ModLoad|NatVis' } | Select-Object -Last 75; break }
+          function Run($label, $script, $case, $n) {
+            $got = 0
+            foreach ($i in 1..$n) {
+              $t = "$env:RUNNER_TEMP\$label$i"
+              $env:ONEVIEW_SETTINGS_DIR = "$t\cfg"; $env:ONEVIEW_THUMB_DIR = "$t\th"; $env:ONEVIEW_CACHE_DIR = "$t\ca"
+              $o = & "$dbg\cdb.exe" -hd -o -g -G -c ".ecxr;r;kn 60;!heap -p -a @rcx;q" $py $script $case "$t\d" stuck 2>&1
+              if ($o | Select-String 'c0000005|ccess violation|VERIFIER STOP|c0000374') { $got++; if ($got -eq 1) { Write-Host "=========== $label 실행 $i"; $o | Where-Object { $_ -notmatch 'ModLoad|NatVis' } | Select-Object -Last 90 } }
+            }
+            Write-Host "RESULT $label : 충돌 $got/$n"
           }
-          Write-Host "cdb 에서 잡은 충돌: $got"
+          $env:PYTHONMALLOC = "debug"; Run "mdebug" "scripts/diag_probe.py" "noread" 4
+          Remove-Item Env:PYTHONMALLOC
+          if (Test-Path "$dbg\gflags.exe") { & "$dbg\gflags.exe" /p /enable python.exe /full } else { Write-Host "gflags 없음" }
+          $env:PYTHONMALLOC = "malloc"; Run "pageheap" "scripts/diag_probe.py" "noread" 4
+          $env:DIAG_PUMP = "1"; $env:DIAG_MV = "1"; Run "pageheap3d" "scripts/diag_probe.py" "noread" 4
 
       - uses: actions/upload-artifact@v4
         if: always()
