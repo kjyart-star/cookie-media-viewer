@@ -18,6 +18,14 @@ for k in ("SETTINGS", "THUMB", "CACHE"):
 sys.path.insert(0, str(ROOT / "src"))
 state, opts, out = sys.argv[1], set(filter(None, sys.argv[2].split("+"))), sys.argv[3]
 
+if os.environ.get("QT_OPENGL") == "desktop":     # Qt 가 묶어 주는 llvmpipe 를 opengl32.dll 이름으로 먼저 올려 Qt·PyOpenGL·mpv 가 같은 GL 을 쓰게 한다
+    import shutil
+
+    import PySide6
+
+    (TMP / "gl").mkdir()
+    shutil.copy(Path(PySide6.__file__).parent / "opengl32sw.dll", TMP / "gl" / "opengl32.dll")
+    _gl = ctypes.WinDLL(str(TMP / "gl" / "opengl32.dll"))
 from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtGui import QSurfaceFormat  # noqa: E402
 

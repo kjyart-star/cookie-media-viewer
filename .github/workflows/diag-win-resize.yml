@@ -11,11 +11,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        gl: ["", "3.3", "4.1"]
+        states: ["thumbs,board", "image,3d", "play,pause", "cmp2,cmp4"]
     env:
       PYTHONUTF8: "1"
       PYTHONUNBUFFERED: "1"
-      QT_OPENGL: software
+      QT_OPENGL: desktop
+      MESA_GL_VERSION_OVERRIDE: "4.1"
+      MESA_GLSL_VERSION_OVERRIDE: "410"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -27,11 +29,7 @@ jobs:
           gh release download -R zhongfly/mpv-winbuild -p 'mpv-dev-x86_64-2*.7z' -D dl
           7z x -y (Get-ChildItem dl/*.7z | Select-Object -First 1).FullName -odl/x | Out-Null
           $env:PATH = "$PWD\dl\x;$env:PATH"
-          if ("${{ matrix.gl }}") {
-            $env:MESA_GL_VERSION_OVERRIDE = "${{ matrix.gl }}"
-            $env:MESA_GLSL_VERSION_OVERRIDE = "${{ matrix.gl }}".Replace(".", "") + "0"
-          }
-          uv run python diag/run.py "image,3d" "base" "R,T"
+          uv run python diag/run.py "${{ matrix.states }}" "base,slow" "R,B,L,T,TL"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
