@@ -225,9 +225,13 @@ class TextureFinder:
         if self._index is None:
             idx: dict[str, str] = {}
             dirs = [self.base]
+
+            def folders(d):                               # scandir: 파일이 수만 개인 폴더에서 하나씩 다시 물어보지 않게
+                with os.scandir(d) as it:
+                    return sorted((e for e in it if e.is_dir()), key=lambda e: os.path.normcase(e.name))
             try:
-                dirs += [e for e in sorted(self.base.iterdir()) if e.is_dir() and not e.name.startswith(".")][:60]
-                dirs += [e for e in sorted(self.base.parent.iterdir()) if e.is_dir() and e.name.lower() in
+                dirs += [e for e in folders(self.base) if not e.name.startswith(".")][:60]
+                dirs += [e for e in folders(self.base.parent) if e.name.lower() in
                          ("textures", "texture", "tex", "maps", "images", "materials")]
             except OSError:
                 pass
