@@ -66,17 +66,20 @@ jobs:
           }
           if (Test-Path "$dbg\gflags.exe") { & "$dbg\gflags.exe" /p /enable python.exe /full }
           $env:PYTHONMALLOC = "malloc"; $env:DIAG_DUMP = "1"; $env:DIAG_PUMP = "1"
-          $all = @()
+          Set-Content "$env:RUNNER_TEMP\q.txt" "q`nq`nq"
+          Set-Content "$env:RUNNER_TEMP\cmd.txt" '.lastevent;r;kn 8;u @rip-40 @rip;!ext.heap -p -a @rcx;!ext.heap -p -a @rax;.echo ENDCMD;q'
           foreach ($mv in @('', '1')) {
             $env:DIAG_MV = $mv
             $t = "$env:RUNNER_TEMP\h$mv"
             $env:ONEVIEW_SETTINGS_DIR = "$t\cfg"; $env:ONEVIEW_THUMB_DIR = "$t\th"; $env:ONEVIEW_CACHE_DIR = "$t\ca"
-            $o = & "$dbg\cdb.exe" -hd -o -g -G -c "r;kn 8;u @rip-40 @rip;!ext.heap -p -a @rcx;!ext.heap -p -a @rax;!ext.heap -p -a @rbx;q" $py scripts/diag_probe.py noread "$t\d" stuck 2>&1
+            $log = "C:\dumps\cdb$mv.txt"
+            $p = Start-Process "$dbg\cdb.exe" -PassThru -NoNewWindow -RedirectStandardInput "$env:RUNNER_TEMP\q.txt" -RedirectStandardOutput $log -ArgumentList "-hd -o -g -G -c `"`$`$<$env:RUNNER_TEMP\cmd.txt`" `"$py`" scripts\diag_probe.py noread `"$t\d`" stuck"
+            if (-not $p.WaitForExit(420000)) { Write-Host "시간 초과: cdb 종료"; $p.Kill($true) }
             Write-Host "=========== mv=$mv"
+            $o = Get-Content $log
             $o | Where-Object { $_ -notmatch 'ModLoad|NatVis|^DICT' } | Select-Object -Last 150
             Write-Host "--- DICT 마지막 줄"
             $o | Where-Object { $_ -match '^DICT' } | Select-Object -Last 3
-            $o | Out-File "C:\dumps\cdb$mv.txt" -Encoding utf8
           }
 
       - uses: actions/upload-artifact@v4
