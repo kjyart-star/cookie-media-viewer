@@ -44,12 +44,25 @@ jobs:
           New-ItemProperty $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
           New-ItemProperty $k -Name DumpCount -Value 20 -PropertyType DWord -Force | Out-Null
 
-      - name: 반복 실행
+      - name: 고친 시험 반복 (20회 x 10개)
         shell: pwsh
         run: |
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv sync
-          uv run python scripts/diag_close.py 30 "nopump=src:noread:stuck+CMV_TEST_HIDE=0" "sleep3=src:noread:stuck+CMV_TEST_HIDE=0+DIAG_SLEEP=3" "pump-once=src:noread:stuck+CMV_TEST_HIDE=0+DIAG_PUMP=0.001" "pump-0.3=src:noread:stuck+CMV_TEST_HIDE=0+DIAG_PUMP=0.3" "exec-t0=src:exec:stuck+CMV_TEST_HIDE=0" "exec-t0-hidden=src:exec:stuck" "exec-t300=src:exec:stuck+CMV_TEST_HIDE=0+DIAG_DELAY=300" "cycle=src:cycle:stuck+CMV_TEST_HIDE=0+DIAG_PUMP=1" "cycle-hidden=src:cycle:stuck+DIAG_PUMP=1" "sidebar-stuck-pumped=src:sidebar:stuck+DIAG_PUMP=1" "sidebar-release-pumped=src:sidebar:release+DIAG_PUMP=1" "browser-stuck-pumped=src:browser:stuck+DIAG_PUMP=1" "browser-release-pumped=src:browser:release+DIAG_PUMP=1" "texture-stuck-pumped=src:texture:stuck+DIAG_PUMP=1" "texture-release-pumped=src:texture:release+DIAG_PUMP=1"
+          $bad = 0
+          foreach ($i in 1..20) {
+            $o = uv run pytest -q tests/test_close_during_scan.py 2>&1
+            if ($LASTEXITCODE -ne 0) { $bad++; if ($bad -le 2) { $o | Select-Object -Last 30 } }
+            Write-Host "RUN $i : $($o | Select-String 'passed|failed' | Select-Object -Last 1)"
+          }
+          Write-Host "FIXED 실패한 회차 $bad/20"
+
+      - name: 전체 pytest
+        if: always()
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run pytest -q
 
       - name: 네이티브 스택(cdb)
         if: always()
@@ -62,13 +75,12 @@ jobs:
           $env:PYTHONPATH = "$PWD\src"; $env:CMV_TEST_HIDE = "1"; $env:ONEVIEW_NOAUDIO = "1"
           $py = "$PWD\.venv\Scripts\python.exe"
           $got = 0
-          foreach ($i in 1..15) {
+          foreach ($i in 1..10) {
             $t = "$env:RUNNER_TEMP\c$i"
             $env:ONEVIEW_SETTINGS_DIR = "$t\cfg"; $env:ONEVIEW_THUMB_DIR = "$t\th"; $env:ONEVIEW_CACHE_DIR = "$t\ca"
-            $o = & $cdb -hd -o -G -c "sxd -c2 `".ecxr;kc 45;r;q`" av; g; q" $py scripts/diag_probe.py noread "$t\d" stuck 2>&1
-            $hit = $o | Select-String 'ccess violation|code c0000005' | Select-Object -First 1
-            if ($i -eq 1) { $o | Select-Object -Last 15 }
-            if ($hit) { $got++; Write-Host "=========== 실행 $i"; $o | Select-Object -Last 70; if ($got -ge 2) { break } }
+            git show HEAD:scripts/diag_probe.py | Out-Null
+            $o = & $cdb -hd -o -g -G -c ".ecxr;kc 60;q" $py scripts/diag_probe.py noread "$t\d" stuck 2>&1
+            if ($o | Select-String 'c0000005|ccess violation') { $got++; Write-Host "=========== 실행 $i"; $o | Where-Object { $_ -notmatch 'ModLoad|NatVis' } | Select-Object -Last 75; break }
           }
           Write-Host "cdb 에서 잡은 충돌: $got"
 

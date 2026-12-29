@@ -45,6 +45,9 @@ def pump(sec, until=lambda: False):
 
 win = MainWindow()
 win.show()
+# 앱처럼 첫 창의 이벤트를 먼저 처리한다(「새 창」은 app.exec() 안에서만 눌린다). 이게 없으면 GPU 없는 윈도우 CI 에서
+# 두 번째 창의 QOpenGLWidget 생성자가 접근 위반(0xC0000005)으로 죽는다. 시간을 재우는 것으로는 안 되고 processEvents 여야 한다.
+pump(0.3)
 shared = case in ("thumbs", "board")
 w = win if shared else win.new_window()
 w.show_browser(plain)
