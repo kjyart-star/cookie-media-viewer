@@ -1,0 +1,68 @@
+name: diag-blend
+on:
+  push:
+    branches: ["diag/blend-win"]
+permissions:
+  contents: read
+jobs:
+  time:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {dir: Blender5.0, ver: 5.0.1}
+          - {dir: Blender4.2, ver: 4.2.0}
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Blender 받기(공식) + 해시 확인
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $n = "blender-${{ matrix.ver }}-windows-x64.zip"; $u = "https://download.blender.org/release/${{ matrix.dir }}"
+          curl.exe -fsSL -o "$env:RUNNER_TEMP\b.zip" "$u/$n"
+          $want = ((curl.exe -fsSL "$u/blender-${{ matrix.ver }}.sha256") | Where-Object { $_ -match [regex]::Escape($n) }).Split(' ')[0]
+          $got = (Get-FileHash "$env:RUNNER_TEMP\b.zip").Hash
+          if ($got -ne $want) { throw "해시 다름 $got $want" }
+          $d = "C:\Program Files\Blender Foundation"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          7z x -y "$env:RUNNER_TEMP\b.zip" "-o$d" | Select-Object -Last 3
+          Get-ChildItem $d
+          "files " + (Get-ChildItem $d -Recurse -File).Count + " cpu " + $env:NUMBER_OF_PROCESSORS
+      - name: 백신 켜기(이 임시 가상 PC 에서만)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled, AntivirusEnabled | Format-List
+          (Get-MpPreference).ExclusionPath | ForEach-Object { "제외: $_"; Remove-MpPreference -ExclusionPath $_ }
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Start-Sleep 5
+          Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled | Format-List
+      - name: 재기
+        shell: pwsh
+        run: |
+          $T = "$env:RUNNER_TEMP\t"; $S = "$env:RUNNER_TEMP\scenes"
+          uv venv -q "$env:RUNNER_TEMP\v" --python 3.14
+          uv pip install -q --python "$env:RUNNER_TEMP\v" numpy pillow
+          $py = "$env:RUNNER_TEMP\v\Scripts\python.exe"
+          $bl = (Get-ChildItem "C:\Program Files\Blender Foundation\*\blender.exe").FullName
+          "== 설치 뒤 맨 처음 실행(파일 캐시 비움)"
+          & $py diag/wintool.py purge
+          Measure-Command { & $bl -b --factory-startup -noaudio --python-expr "import numpy" } | ForEach-Object { "first run " + $_.TotalSeconds }
+          Measure-Command { & $bl -b --factory-startup -noaudio --python-expr "import numpy" } | ForEach-Object { "second run " + $_.TotalSeconds }
+          & $bl -b --factory-startup -noaudio --python-exit-code 7 --python diag/make_scenes.py -- $S | Select-String "MADE|Error|File"
+          "== 갓 켠 PC 흉내"
+          & $py diag/wintool.py purge
+          & $py diag/bench.py $S $T tiny
+          & $py diag/wintool.py purge
+          & $py diag/bench.py $S $T car
+          "== 이어서"
+          & $py diag/bench.py $S $T
+          "== 끊긴 네트워크 드라이브"
+          & $py diag/wintool.py deadq
+          & $py diag/bench.py $S $T deadpath
