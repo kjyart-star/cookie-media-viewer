@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import os
 import threading
+import time
 from collections import deque
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from . import actions as AC
 from . import icons, theme
 from .daemonpool import DaemonPool
 from .i18n import tr
+from .update_ui import log
 
 CLICK_PX = 4                       # 이만큼 움직이면 클릭이 아니라 끌기
 SPIN = 2 * math.pi / 12            # 자동 회전: 12초에 한 바퀴
@@ -739,6 +741,10 @@ class ModelView(QWidget):
         self._slow.setSingleShot(True)
         self._slow.setInterval(200)
         self._slow.timeout.connect(lambda: self._status("m3d.loading"))
+        self._since = 0.0                # Blender 변환을 시작한 때
+        self._busy = QTimer(self)        # 변환 중에만: 문구의 지난 초
+        self._busy.setInterval(1000)
+        self._busy.timeout.connect(lambda: self._status("m3d.blend.busy"))
         self.retranslate()
         self._view_changed()
         self._reset()
@@ -1012,7 +1018,7 @@ class ModelView(QWidget):
 
     def _status(self, *keys: str):
         self._status_keys = keys         # 언어를 바꾸면 다시 옮긴다
-        self.status.setText("\n".join(tr(k) for k in keys))
+        self.status.setText("\n".join(tr(k, n=int(time.monotonic() - self._since)) for k in keys))
         self.status.show()
         self._place()
 
@@ -1068,7 +1074,9 @@ class ModelView(QWidget):
         except OSError:
             return self._fail("missing")
         if not dst.is_file():
+            self._since = time.monotonic()
             self._status("m3d.blend.busy")
+            self._busy.start()
             self.convert.show()
             self._place()
         self._proc = "start"
@@ -1087,6 +1095,10 @@ class ModelView(QWidget):
                 r = e
             except Exception as e:  # noqa: BLE001
                 r = ModelError("blender_failed", str(e))
+            if isinstance(r, ModelError):
+                log(f"blend {'cancelled' if gen != self._gen else r.code}: {r.detail}")
+            elif "stages" in r.meta:
+                log(f"blend ok: {r.meta['stages']}")
             self._blend.emit(gen, r)
 
         self._thread = threading.Thread(target=run, name="oneview-blender", daemon=True)
@@ -1107,15 +1119,20 @@ class ModelView(QWidget):
         if gen != self._gen:
             return
         self._proc = None
+        self._busy.stop()
         self.convert.hide()
         if isinstance(r, ModelError):
             self._fail(r.code)
             return
         r.meta["app"] = self.model.meta.get("app") if self.model is not None else None
+        t = time.monotonic()
         self._show(r)
+        if "stages" in r.meta:
+            log(f"blend shown: {t - self._since:.1f} + {time.monotonic() - t:.1f}")       # 변환을 시작해 결과를 받기까지 + 화면에 올리기
 
     def _stop_blend(self):
         p, self._proc = self._proc, None
+        self._busy.stop()
         self.convert.hide()
         if p is not None and p != "start":
             try:

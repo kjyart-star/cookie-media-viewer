@@ -10,6 +10,7 @@ import re
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -109,28 +110,51 @@ def command(exe: str, version: tuple[int, int], src: Path, dst: Path) -> list[st
             "--python-exit-code", "7", "--python", str(script), "--", str(src), str(dst)]
 
 
+def stages(out: bytes, begin: float, end: float) -> str:
+    """blender_dump.py 가 찍은 단계 시각 -> 「start 0.4 import 0.1 open 0.0 shape 1.7 … exit 0.1」(초). 도중에 멈췄으면 마지막이 「stuck 」이다."""
+    r, extra, last = [], "", begin
+    for ln in out.decode("utf-8", "replace").splitlines():
+        if m := re.fullmatch(r"CMV (\w+) ([\d.]+)", ln):
+            r.append(f"{m[1]} {float(m[2]) - last:.1f}")
+            last = float(m[2])
+        elif ln.startswith("CMV+ "):
+            extra = f" ({ln[5:]})"
+    return " ".join([*r, f"{'exit' if r and r[-1].startswith('save ') else 'stuck'} {end - last:.1f}"]) + extra
+
+
 def convert(path: Path, dst: Path, on_start=lambda p: None, timeout: float = 180.0) -> Model:
-    """dst(캐시 파일)에 변환해 Model 로 돌려준다. 이미 있으면 바로 읽는다. on_start(Popen) 으로 중간에 끌 수 있게 넘겨준다."""
+    """dst(캐시 파일)에 변환해 Model 로 돌려준다. 이미 있으면 바로 읽는다. on_start(Popen) 으로 중간에 끌 수 있게 넘겨준다.
+    방금 변환했으면 단계별 시간이 meta["stages"], 실패하면 ModelError 의 detail 에 있다."""
+    took = None
     if not dst.is_file():
         b = find_blender()
         if b is None:
             raise ModelError("no_blender")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dst.with_suffix(f".{os.getpid()}.part")
-        p = subprocess.Popen(command(*b, path, tmp), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        on_start(p)
+        tmp, out = dst.with_suffix(f".{os.getpid()}.part"), dst.with_suffix(f".{os.getpid()}.out")
+        begin, late = time.time(), False
         try:
-            code = p.wait(timeout)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait()
-            code = -1
-        if code != 0 or not tmp.is_file():
+            with out.open("wb") as f:
+                p = subprocess.Popen(command(*b, path, tmp), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.DEVNULL,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            on_start(p)
+            try:
+                code = p.wait(timeout)
+            except subprocess.TimeoutExpired:
+                late = True
+                p.kill()
+                code = p.wait()
+            took = f"blender {b[1][0]}.{b[1][1]} " + stages(out.read_bytes(), begin, time.time())
+        finally:
+            out.unlink(missing_ok=True)
+        if late or code != 0 or not tmp.is_file():
             tmp.unlink(missing_ok=True)
-            raise ModelError("blender_failed", str(code))
+            raise ModelError("blender_timeout" if late else "blender_failed", f"code {code} {took}")
         os.replace(tmp, dst)
-    return read_cache(dst)
+    m = read_cache(dst)
+    if took:
+        m.meta["stages"] = took
+    return m
 
 
 def read_cache(dst: Path) -> Model:
