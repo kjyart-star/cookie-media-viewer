@@ -62,7 +62,9 @@ def dump(tag):
         d = cls.__dict__
         print(f"DICT {tag} {cls.__name__} id={id(d):x}", flush=True)
         for k in list(d):
+            print(f"KEY {tag} {cls.__name__}.{k}", flush=True)
             v = d[k]
+            print(f"VAL {id(v):016x} {type(v).__name__} rc={sys.getrefcount(v)}", flush=True)
             if type(v).__name__ == "Signal":
                 print(f"DICT {tag} {cls.__name__}.{k} {id(v):016x} rc={sys.getrefcount(v)}", flush=True)
 

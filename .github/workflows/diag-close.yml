@@ -64,10 +64,10 @@ jobs:
             }
             Write-Host "RESULT $label : 충돌 $got/$n"
           }
-          if (Test-Path "$dbg\gflags.exe") { & "$dbg\gflags.exe" /p /enable python.exe /full }
+          if (Test-Path "$dbg\gflags.exe") { & "$dbg\gflags.exe" /p /enable python.exe /full; & "$dbg\gflags.exe" /i python.exe +ust }
           $env:PYTHONMALLOC = "malloc"; $env:DIAG_DUMP = "1"; $env:DIAG_LIMIT = "380"; $env:DIAG_PUMP = "1"
           Set-Content "$env:RUNNER_TEMP\q.txt" "q`nq`nq"
-          Set-Content "$env:RUNNER_TEMP\cmd.txt" '.lastevent;r;kn 8;u @rip-40 @rip;!ext.heap -p -a @rcx;!ext.heap -p -a @rax;.echo ENDCMD;q'
+          Set-Content "$env:RUNNER_TEMP\cmd.txt" '.lastevent;r;kn 8;u @rip-40 @rip;!ext.heap -p -a @rax;!heap -x @rax;!address @rax;.echo ENDCMD;q'
           foreach ($mv in @('', '1')) {
             $env:DIAG_MV = $mv
             $t = "$env:RUNNER_TEMP\h$mv"
@@ -77,9 +77,9 @@ jobs:
             if (-not $p.WaitForExit(420000)) { Write-Host "시간 초과: cdb 종료"; $p.Kill($true) }
             Write-Host "=========== mv=$mv"
             $o = Get-Content $log
-            $o | Where-Object { $_ -notmatch 'ModLoad|NatVis|^DICT' } | Select-Object -Skip 40 | Select-Object -Last 130
+            $o | Where-Object { $_ -notmatch 'ModLoad|NatVis|^DICT|^KEY|^VAL' } | Select-Object -Skip 40 | Select-Object -Last 130
             Write-Host "--- DICT 마지막 줄"
-            $o | Where-Object { $_ -match '^DICT' } | Select-Object -Last 60
+            $o | Where-Object { $_ -match '^(KEY|VAL)' } | Select-Object -Last 7
           }
 
       - uses: actions/upload-artifact@v4
