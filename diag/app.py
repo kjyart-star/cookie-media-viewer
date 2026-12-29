@@ -188,6 +188,9 @@ def info():
         except OSError as e:
             gl["ext"] = str(e)
         cv.doneCurrent()
+        p0 = cv.player(0)
+        gl["canvas"] = [cv._ready, len(cv._pending_loads), str(p0 and p0.source), str(p0 and p0.size), str(c.format().version()), str(c.format().profile())]
+        gl["glsl"] = f.glGetString(0x8B8C)
     st = u.GetClassLongPtrW
     st.restype = ctypes.c_size_t
     st.argtypes = [wintypes.HWND, ctypes.c_int]

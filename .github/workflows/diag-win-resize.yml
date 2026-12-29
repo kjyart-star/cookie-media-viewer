@@ -11,9 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        states: ["thumbs,board", "image,3d", "play,pause", "cmp2,cmp4"]
+        gl: ["", "3.3", "4.1"]
     env:
       PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
       QT_OPENGL: software
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +27,11 @@ jobs:
           gh release download -R zhongfly/mpv-winbuild -p 'mpv-dev-x86_64-2*.7z' -D dl
           7z x -y (Get-ChildItem dl/*.7z | Select-Object -First 1).FullName -odl/x | Out-Null
           $env:PATH = "$PWD\dl\x;$env:PATH"
-          uv run python diag/run.py "${{ matrix.states }}" "base,slow" "R,B,L,T,TL"
+          if ("${{ matrix.gl }}") {
+            $env:MESA_GL_VERSION_OVERRIDE = "${{ matrix.gl }}"
+            $env:MESA_GLSL_VERSION_OVERRIDE = "${{ matrix.gl }}".Replace(".", "") + "0"
+          }
+          uv run python diag/run.py "image,3d" "base" "R,T"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

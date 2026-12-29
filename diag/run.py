@@ -180,6 +180,7 @@ def main():
     out = HERE / "out"
     out.mkdir(exist_ok=True)
     u.SystemParametersInfoW(0x0025, 1, None, 0)      # 끌 때 창 내용 표시
+    u.SystemParametersInfoW(0x0083, 0, None, 0)      # 화면 가장자리에 붙이기(스냅) 미리보기가 화면에 끼지 않게
     comp = ctypes.c_int()
     dwm.DwmIsCompositionEnabled(ctypes.byref(comp))
     print("screen", SW, SH, "dwm", comp.value, flush=True)
