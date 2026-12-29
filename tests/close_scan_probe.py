@@ -10,7 +10,6 @@ import threading
 import time
 from pathlib import Path
 
-faulthandler.enable(all_threads=True)
 faulthandler.dump_traceback_later(20, exit=True)     # 멈추면 어디서 멈췄는지 남기고 죽는다
 case, tmp, mode = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
 
@@ -44,24 +43,13 @@ def pump(sec, until=lambda: False):
         time.sleep(0.01)
 
 
-def mark(x):
-    print("@" + x, flush=True)
-
-
 win = MainWindow()
-mark("WIN")
 win.show()
-# 앱처럼 첫 창의 이벤트를 먼저 처리한다(「새 창」은 app.exec() 안에서만 눌린다). 이게 없으면 GPU 없는 윈도우 CI 에서
-# 두 번째 창의 QOpenGLWidget 생성자가 접근 위반(0xC0000005)으로 죽는다. 시간을 재우는 것으로는 안 되고 processEvents 여야 한다.
-pump(0.3)
-mark("SHOWN")
 shared = case in ("thumbs", "board")
 w = win if shared else win.new_window()
-mark("SECOND")
 w.show_browser(plain)
 pump(5, lambda: not w.browser._loading)
 
-mark("LOADED")
 if case in ("sidebar", "browser"):
     real = os.scandir
 
@@ -92,13 +80,10 @@ else:
     board.BoardLoader.decode = stick
     board.loader().request(board.Src("k", plain / "x.png", "image"), 256)
 
-mark("STARTED")
 pump(5, entered.is_set)
 assert entered.is_set(), "읽기가 시작되지 않음"
-mark("CLOSE")
 w.close()
 QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
-mark("DELETED")
 pump(0.3)
 if mode == "release":
     release.set()

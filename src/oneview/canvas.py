@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from dataclasses import dataclass
 
 import OpenGL
@@ -205,8 +206,13 @@ class Canvas(QOpenGLWidget):
     def initializeGL(self):
         import locale
         locale.setlocale(locale.LC_NUMERIC, "C")
-        self._prog = self._link(VERT, FRAG)
-        self._vao = GL.glGenVertexArrays(1)
+        # 여기서 예외가 밖으로 나가면 PySide 6.12 가 이 클래스 paintGL 함수의 참조 수를 깨뜨려, 나중에(새 창 등) 접근 위반으로 죽는다.
+        try:
+            self._prog = self._link(VERT, FRAG)
+            self._vao = GL.glGenVertexArrays(1)
+        except Exception as e:  # noqa: BLE001  (GL 4.1 이 안 되는 컴퓨터: 화면만 비고 앱은 계속 돈다)
+            print(f"GL 초기화 실패: {e}", file=sys.stderr)
+            return
         try:
             self.gl_limit = int(min(GL.glGetIntegerv(GL.GL_MAX_TEXTURE_SIZE), GL.glGetIntegerv(GL.GL_MAX_RENDERBUFFER_SIZE)))
         except Exception:  # noqa: BLE001
@@ -819,6 +825,8 @@ class Canvas(QOpenGLWidget):
 
     # ================= 그리기 =================
     def paintGL(self):
+        if not self._ready:
+            return
         self.frames_painted += 1
         dpr = self._dpr()
         W, H = max(1, round(self.width() * dpr)), max(1, round(self.height() * dpr))
