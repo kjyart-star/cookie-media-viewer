@@ -25,7 +25,7 @@ from . import actions as AC
 from .actions import KM, Action, Sep, Sub
 from .controls import LOOP_ALL, LOOP_MODES, LOOP_NONE, LOOP_ONE, LOOP_ORDER, LOOP_PINGPONG, SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
-from . import batchrename, i18n, macfs, timefmt, windows
+from . import batchrename, i18n, macfs, places, timefmt, windows
 from .i18n import tr
 from .board import Board
 from .boardtabs import BoardTabs
@@ -61,6 +61,15 @@ def app_command_nav(event_type, address: int) -> bool | None:
     if msg.message != 0x0319:                   # WM_APPCOMMAND
         return None
     return {1: True, 2: False}.get((msg.lParam >> 16) & 0x0FFF)   # APPCOMMAND_BROWSER_BACKWARD / FORWARD
+
+
+def device_changed(event_type, address: int) -> bool:
+    """윈도우 메시지가 WM_DEVICECHANGE(드라이브 꽂기·빼기, 네트워크 드라이브 연결)인가"""
+    if bytes(event_type) != b"windows_generic_MSG":
+        return False
+    from ctypes import wintypes
+
+    return wintypes.MSG.from_address(address).message == 0x0219
 
 
 def _media_filter() -> str:
@@ -644,6 +653,8 @@ class MainWindow(QMainWindow):
 
     if sys.platform == "win32":
         def nativeEvent(self, event_type, message):
+            if device_changed(event_type, int(message)):
+                places.recheck()
             back = app_command_nav(event_type, int(message))
             if back is None:
                 return super().nativeEvent(event_type, message)
@@ -2474,6 +2485,7 @@ class MainWindow(QMainWindow):
         super().changeEvent(e)
         if e.type() == QEvent.ActivationChange and self.isActiveWindow():
             windows.touch(self)
+            places.recheck()     # 다른 앱에서 폴더·드라이브를 바꿨을 수 있다(확인은 작업 스레드)
         # 시스템이 직접 전체 화면을 끝낸 경우(맥 ⌃⌘F·초록 단추 등)에도 UI 를 되돌린다
         if e.type() != QEvent.WindowStateChange:
             return

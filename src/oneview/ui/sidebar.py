@@ -17,7 +17,7 @@ import unicodedata
 from pathlib import Path, PurePath
 
 from PySide6.QtCore import (
-    QObject, QPersistentModelIndex, QPoint, QRect, QRunnable, QSize, QThreadPool, QTimer, Qt, Signal,
+    QFileSystemWatcher, QObject, QPersistentModelIndex, QPoint, QRect, QRunnable, QSize, QThreadPool, QTimer, Qt, Signal,
 )
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette, QPen, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView, QMenu, QStyle, QStyledItemDelegate, QTreeView, QVBoxLayout, QWidget
@@ -248,6 +248,10 @@ class Sidebar(QWidget):
         self._rt.setInterval(0)
         self._rt.timeout.connect(self.refresh)
         places.hub.changed.connect(self._rt.start)
+        self._at = None                     # _locate 가 기준으로 삼은 항목 (구역, 종류, 경로)
+        if sys.platform == "darwin":        # 드라이브 꽂기·빼기(윈도우는 메인 창의 WM_DEVICECHANGE)
+            self._volwatch = QFileSystemWatcher(["/Volumes"], self)
+            self._volwatch.directoryChanged.connect(lambda _p: places.recheck())
         self.retranslate()
 
     def minimumSizeHint(self):
@@ -258,8 +262,8 @@ class Sidebar(QWidget):
         self.cfg = cfg
         v = cfg.value("sb_fold", [])
         self._folded = set([v] if isinstance(v, str) else [str(x) for x in (v or [])])
-        places.prune_recent(cfg)
         self._sig.clear()
+        places.recheck()
         self.refresh()
 
     def save(self, cfg):
@@ -299,18 +303,21 @@ class Sidebar(QWidget):
     def _rows(self):
         """구역별 (종류, 표시 이름, 경로, 아이콘, 사용 가능) 목록"""
         cfg = self.cfg
-        recent = [("recent", disp(Path(x).name or x), Path(x), "folder", places.readable(x))
-                  for x in places.recent_dirs(cfg) if places.is_dir(x)]
-        std = places.standard_places()
-        fav = [("fav_default", n, p, "folder", places.readable(p)) for _k, n, p in std]
-        have = {_key(p) for _k, _n, p in std}
+        recent = []
+        for x in places.recent_dirs(cfg):
+            there, ok = places.dir_state(x)
+            if there:
+                recent.append(("recent", disp(Path(x).name or x), Path(x), "folder", ok))
+        std = places.cached_standard_places()
+        fav = [("fav_default", n, p, "folder", ok) for _k, n, p, ok in std]
+        have = {_key(p) for _k, _n, p, _o in std}
         mine = places.favorites(cfg)
         skip = have | {_key(x) for x in mine}
         fav += [("fav_finder", n, p, "folder", True) for n, p in places.finder_favorites() if _key(p) not in skip]
         for x in mine:
             if _key(x) not in have:
-                fav.append(("fav_user", disp(Path(x).name or x), Path(x), "folder", places.readable(x)))
-        loc = [("loc", n, p, k if k in ("cloud", "trash") else "drive", places.readable(p)) for k, n, p in places.locations()]
+                fav.append(("fav_user", disp(Path(x).name or x), Path(x), "folder", places.dir_state(x)[1]))
+        loc = [("loc", n, p, k if k in ("cloud", "trash") else "drive", ok) for k, n, p, ok in places.cached_locations()]
         return {"recent": recent, "fav": fav, "loc": loc}
 
     def refresh(self):
@@ -318,6 +325,7 @@ class Sidebar(QWidget):
             return
         rows = self._rows()
         changed = False
+        seen = self._current_in_view()
         self._building = True
         try:
             for sec, _k in SECTIONS:
@@ -330,52 +338,82 @@ class Sidebar(QWidget):
                     continue
                 self._sig[sec] = sig
                 changed = True
-                self._fill_section(sec, items)
+                if sec == "recent":
+                    self._fill_recent(items)
+                else:
+                    self._sync_section(sec, items)
             for sec, _k in SECTIONS:
                 self.tree.setExpanded(self.heads[sec].index(), sec not in self._folded)
         finally:
             self._building = False
         if changed:
-            self._locate()
+            # 뒤늦게 온 결과로 선택·스크롤·펼침이 바뀌지 않게: 선택이 사라졌거나 더 알맞은 곳이 생겼을 때만 다시 찾는다
+            if not self.tree.selectionModel().hasSelection() or self._where(self._best()) != self._at:
+                self._locate()
+            elif seen and not self._current_in_view():
+                self.tree.scrollTo(self.tree.currentIndex(), QAbstractItemView.EnsureVisible)
 
-    def _fill_section(self, sec, items):
+    def _current_in_view(self) -> bool:
+        ix = self.tree.currentIndex()
+        return ix.isValid() and self.tree.viewport().rect().intersects(self.tree.visualRect(ix))
+
+    def _sync_section(self, sec, items):
+        """즐겨찾기·위치: 바뀐 항목만 넣고 뺀다(남은 항목의 하위 트리·선택은 그대로)."""
         h = self.heads[sec]
-        was = {}
-        if sec != "recent":
-            for r in range(h.rowCount()):
-                c = h.child(r)
-                if self.tree.isExpanded(c.index()):
-                    was[(c.data(R_KIND), c.data(R_PATH))] = True
+        keys = [(kind, str(path)) for kind, _n, path, _i, _o in items]
+        for r in reversed(range(h.rowCount())):
+            if (h.child(r).data(R_KIND), h.child(r).data(R_PATH)) not in keys:
+                h.removeRow(r)
+        for row, (kind, name, path, ic, ok) in enumerate(items):
+            at = next((r for r in range(row, h.rowCount())
+                       if (h.child(r).data(R_KIND), h.child(r).data(R_PATH)) == keys[row]), None)
+            if at is None:
+                h.insertRow(row, [self._mk(kind, name, path, ic, ok, sec, True)])
+                continue
+            if at != row:
+                was_open = self.tree.isExpanded(h.child(at).index())
+                h.insertRow(row, h.takeRow(at))
+                if was_open:
+                    self.tree.setExpanded(h.child(row).index(), True)
+            c = h.child(row)
+            if c.text() != name:
+                c.setText(name)
+            if bool(c.flags() & Qt.ItemIsEnabled) != ok:
+                c.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable if ok else Qt.NoItemFlags)
+                if not ok:
+                    self.tree.setExpanded(c.index(), False)
+                    c.removeRows(0, c.rowCount())
+                    c.setData(ST_NONE, R_STATE)
+                elif not c.rowCount():
+                    c.appendRow(self._placeholder())
+        self._jobs = {j: ix for j, ix in self._jobs.items() if ix.isValid()}
+
+    def _fill_recent(self, items):
+        sec = "recent"
+        h = self.heads[sec]
         org = self._origin if self._origin is not None and self._origin.isValid() else None
         origin = (org.data(R_KIND), org.data(R_PATH), org.data(R_SEC)) if org is not None else None
         h.removeRows(0, h.rowCount())
         self._jobs = {j: ix for j, ix in self._jobs.items() if ix.isValid()}
         new_origin = None
-        if sec == "recent":
-            if not items:
-                n = QStandardItem(tr("sb.none"))
-                n.setFlags(Qt.NoItemFlags)
-                n.setData("none", R_KIND)
-                h.appendRow(n)
-            shown = items if self._recent_all else items[:RECENT_SHOW]
-            for kind, name, path, ic, ok in shown:
-                h.appendRow(self._mk(kind, name, path, ic, ok, sec, False))
-            if len(items) > RECENT_SHOW:
-                m = QStandardItem(tr("sb.less") if self._recent_all else tr("sb.more", n=len(items) - RECENT_SHOW))
-                m.setData("more", R_KIND)
-                m.setData(sec, R_SEC)
-                m.setFlags(Qt.ItemIsEnabled)
-                h.appendRow(m)
-        else:
-            for kind, name, path, ic, ok in items:
-                h.appendRow(self._mk(kind, name, path, ic, ok, sec, True))
+        if not items:
+            n = QStandardItem(tr("sb.none"))
+            n.setFlags(Qt.NoItemFlags)
+            n.setData("none", R_KIND)
+            h.appendRow(n)
+        shown = items if self._recent_all else items[:RECENT_SHOW]
+        for kind, name, path, ic, ok in shown:
+            h.appendRow(self._mk(kind, name, path, ic, ok, sec, False))
+        if len(items) > RECENT_SHOW:
+            m = QStandardItem(tr("sb.less") if self._recent_all else tr("sb.more", n=len(items) - RECENT_SHOW))
+            m.setData("more", R_KIND)
+            m.setData(sec, R_SEC)
+            m.setFlags(Qt.ItemIsEnabled)
+            h.appendRow(m)
         for r in range(h.rowCount()):
             c = h.child(r)
-            key = (c.data(R_KIND), c.data(R_PATH))
-            if origin is not None and origin[2] == sec and origin[:2] == key:
+            if origin is not None and origin[2] == sec and origin[:2] == (c.data(R_KIND), c.data(R_PATH)):
                 new_origin = QPersistentModelIndex(c.index())
-            if was.get(key):
-                self.tree.setExpanded(c.index(), True)
         if origin is not None and origin[2] == sec:
             self._origin = new_origin
 
@@ -402,7 +440,7 @@ class Sidebar(QWidget):
             self.tree.setExpanded(ix, not self.tree.isExpanded(ix))      # 화살표 영역: 펼침/접힘만
             return
         p = Path(it.data(R_PATH))
-        if not places.is_dir(p):
+        if not places.known_dir(p):
             self._rt.start()
             return
         self._origin = QPersistentModelIndex(ix)
@@ -507,6 +545,7 @@ class Sidebar(QWidget):
             oi = self._item(self.model.index(self._origin.row(), 0, self._origin.parent())) if self._origin.isValid() else None
             if oi is not None and self._current is not None and _key(oi.data(R_PATH)) == _key(self._current):
                 self._select(oi)
+                self._at = self._where(self._best())      # 누른 곳 강조를 다음 갱신이 옮기지 않게
                 return
             self._origin = None
         if self.isVisible():
@@ -514,6 +553,7 @@ class Sidebar(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        places.recheck()
         self.refresh()
         self._locate()
 
@@ -543,6 +583,31 @@ class Sidebar(QWidget):
         if cur is None:
             self._select(None)
             return
+        best = self._best()
+        self._at = self._where(best)
+        if best is None:
+            h = self.heads["recent"]
+            for r in range(h.rowCount()):
+                c = h.child(r)
+                if c.data(R_KIND) == "recent" and _key(c.data(R_PATH)) == _key(cur):
+                    self._select(c)
+                    return
+            self._select(None)
+            return
+        self._root, self._parts = best[1], best[2]
+        self._reread = set()                # 이번 걷기에서 다시 읽은 폴더
+        self._walk = True
+        self._advance()
+
+    @staticmethod
+    def _where(best):
+        return None if best is None else (best[1].data(R_SEC), best[1].data(R_KIND), best[1].data(R_PATH))
+
+    def _best(self):
+        """현재 폴더를 품은 가장 깊은 즐겨찾기/위치: (점수, 항목, 남은 경로 구성요소) 또는 None"""
+        cur = self._current
+        if cur is None:
+            return None
         ck = PurePath(_key(cur))
         best = None
         for sec, c in self._roots():
@@ -554,18 +619,7 @@ class Sidebar(QWidget):
             score = len(PurePath(_key(c.data(R_PATH))).parts) * 3 + rank
             if best is None or score > best[0]:
                 best = (score, c, rel.parts)
-        if best is None:
-            h = self.heads["recent"]
-            for r in range(h.rowCount()):
-                c = h.child(r)
-                if c.data(R_KIND) == "recent" and _key(c.data(R_PATH)) == _key(cur):
-                    self._select(c)
-                    return
-            self._select(None)
-            return
-        self._root, self._parts = best[1], best[2]
-        self._walk = True
-        self._advance()
+        return best
 
     def _advance(self):
         it = self._root
@@ -586,7 +640,12 @@ class Sidebar(QWidget):
                     nxt = c
                     break
             if nxt is None:
-                break                                       # 숨김 폴더 등 목록에 없다: 가장 가까운 윗 폴더를 선택
+                if it.data(R_PATH) not in self._reread:     # 읽은 뒤에 생긴 폴더일 수 있다: 한 번만 다시 읽는다
+                    self._reread.add(it.data(R_PATH))
+                    self._load(it)
+                    self._select(it)
+                    return
+                break                                      # 숨김 폴더 등 목록에 없다: 가장 가까운 윗 폴더를 선택
             it = nxt
         self._walk = False
         self._select(it)
