@@ -51,6 +51,10 @@ def pump(sec, until=lambda: False):
 
 win = MainWindow()
 win.show()
+if os.environ.get("DIAG_PUMP"):
+    pump(float(os.environ["DIAG_PUMP"]))
+c = win.canvas.context()
+print("GL", None if c is None else (c.format().majorVersion(), c.format().minorVersion()), "ready", win.canvas._ready, flush=True)
 mark("WIN")
 shared = case in ("thumbs", "bare")
 w = win if shared else win.new_window()

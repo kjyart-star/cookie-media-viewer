@@ -49,21 +49,42 @@ jobs:
         run: |
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv sync
-          git worktree add -q build/old e031bc6
-          uv run python scripts/diag_close.py 20 bare=src:bare:stuck noread=src:noread:stuck old-noread=build/old/src:noread:stuck sidebar-stuck=src:sidebar:stuck sidebar-release=src:sidebar:release browser-stuck=src:browser:stuck browser-release=src:browser:release texture-stuck=src:texture:stuck texture-release=src:texture:release thumbs-stuck=src:thumbs:stuck
+          uv run python scripts/diag_close.py 30 "hidden=src:noread:stuck" "visible=src:noread:stuck+CMV_TEST_HIDE=0" "visible-pumped=src:noread:stuck+CMV_TEST_HIDE=0+DIAG_PUMP=3" "hidden-pumped=src:noread:stuck+DIAG_PUMP=3" "hidden-swgl=src:noread:stuck+QT_OPENGL=software" "visible-swgl=src:noread:stuck+CMV_TEST_HIDE=0+QT_OPENGL=software"
 
-      - name: 덤프 분석
+      - name: 앱 코드 없는 최소 재현
         if: always()
         shell: pwsh
         run: |
-          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
-          $d = @(Get-ChildItem C:\dumps -Filter *.dmp -ErrorAction SilentlyContinue)
-          Write-Host "덤프 $($d.Count)개"
-          if (-not (Test-Path $cdb)) { Write-Host "cdb 없음"; exit 0 }
-          foreach ($f in ($d | Select-Object -First 6)) {
-            Write-Host "=============== $($f.Name)"
-            & $cdb -z $f.FullName -c ".ecxr; kc 40; q" | Select-Object -Last 55
+          foreach ($v in @('core41 nopump hidden','core41 pump show','default pump show','default nopump hidden')) {
+            $a = $v -split ' '; $bad = 0; $codes = @{}; $first = $null
+            foreach ($i in 1..30) {
+              $o = uv run python scripts/diag_minimal.py @a 2>&1
+              $codes["$LASTEXITCODE"]++
+              if ($i -eq 1) { $first = ($o | Select-String '^GL' | ForEach-Object Line) -join '; ' }
+              if ($LASTEXITCODE -ne 0) { $bad++; if ($bad -eq 1) { $o | Select-Object -Last 8 } }
+            }
+            Write-Host "MIN $v : 충돌 $bad/30 $($codes.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) [$first]"
           }
+
+      - name: 네이티브 스택(cdb)
+        if: always()
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          $cdb = "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe"
+          if (-not (Test-Path $cdb)) { Write-Host "cdb 없음"; exit 0 }
+          $env:PYTHONPATH = "$PWD\src"; $env:CMV_TEST_HIDE = "1"; $env:ONEVIEW_NOAUDIO = "1"
+          $py = "$PWD\.venv\Scripts\python.exe"
+          $got = 0
+          foreach ($i in 1..12) {
+            $t = "$env:RUNNER_TEMP\c$i"
+            $env:ONEVIEW_SETTINGS_DIR = "$t\cfg"; $env:ONEVIEW_THUMB_DIR = "$t\th"; $env:ONEVIEW_CACHE_DIR = "$t\ca"
+            $o = & $cdb -o -G -c "sxd -c2 `".ecxr;kc 45;r;q`" av; g; q" $py scripts/diag_probe.py noread "$t\d" stuck 2>&1
+            $hit = $o | Select-String 'Access violation' | Select-Object -First 1
+            if ($hit) { $got++; Write-Host "=========== 실행 $i"; $o | Select-Object -Last 70; if ($got -ge 2) { break } }
+          }
+          Write-Host "cdb 에서 잡은 충돌: $got"
 
       - uses: actions/upload-artifact@v4
         if: always()
