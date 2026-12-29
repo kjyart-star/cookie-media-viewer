@@ -1,6 +1,8 @@
 """슬롯들의 동기 제어. 공통 시계 t(초)를 두고 슬롯 i 는 t + offset[i]/fps[i] 위치를 보여 준다."""
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import QElapsedTimer, QObject, QTimer, Signal
 
 from .media import Sequence
@@ -348,9 +350,16 @@ class SyncController(QObject):
     def scrub_to(self, t: float):
         """끄는 중 위치(초). 슬롯마다 키프레임으로 빠르게 이동(시퀀스·이미지는 어차피 프레임 단위)."""
         t = max(0.0, t)
+        if t == self._scrub_t:      # 같은 프레임 칸 안에서 움직임 — 다시 탐색하지 않는다
+            return
         self._scrub_t = t
         for i, p in self._ctl():
-            p.seek_fast(self._target(i, p, t))
+            tgt = self._target(i, p, t)
+            if isinstance(p.source, Sequence):
+                # mpv 의 키프레임 탐색은 프레임 사이 시각을 내림한다(정확 탐색은 올림). 그대로 넘기면 끄는 동안 한 칸 앞
+                # 프레임이 보이고 놓는 순간 튄다(깜박임) -> 같은 프레임의 안쪽 시각으로 겨냥
+                tgt = (math.ceil(tgt * p.fps - 1e-6) + 0.25) / p.fps
+            p.seek_fast(tgt)
         self.changed.emit()
 
     def scrub_end(self, t: float | None = None):
