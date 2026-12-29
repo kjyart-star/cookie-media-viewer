@@ -17,6 +17,8 @@ from oneview.ui.i18n import language, set_language
 @pytest.fixture
 def env(tmp_path):
     app = QApplication.instance() or QApplication([])
+    was = language()
+    set_language("ko")          # 앞 시험이 남긴 언어에 따라 글자 폭이 달라지지 않게
     (tmp_path / "sub").mkdir()
     (tmp_path / "one.png").write_bytes(b"x")
     b = B.Browser()
@@ -35,6 +37,7 @@ def env(tmp_path):
     yield b, settle, tmp_path
     b.shutdown()
     b.close()
+    set_language(was)
 
 
 def _shown(b):
