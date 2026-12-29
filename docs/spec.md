@@ -90,7 +90,7 @@
 - **화면**: `MainWindow.mode` 는 `viewer` 그대로이고 스택의 위젯만 `ModelView` 로 바뀐다. `ModelView` 는 처음 필요할 때 만들고(`_ensure_model_view`), 3D 가 있는 폴더에 들어가면 `warm()`(`Browser.modelsFound`). 3D 를 보는 동안 `model_path` 가 있고 캔버스 슬롯은 모두 비운다(재생·소리 멈춤, 자동 재생·조작 막대 없음). 「지금 보는 파일」은 `MainWindow.current_source()` 하나로 읽는다. `_load_entries` 가 3D 를 갈라낸다.
 - **읽기**: `model3d.worker.Loader` 가 별도 프로세스에서 읽는다. 묶인 앱은 같은 실행 파일을 `--model3d-worker` 로 다시 띄우고 `packaging/entry.py` 가 Qt 보다 먼저 가로챈다. 콘솔 없는 윈도우 exe 에서 0·1 번 파일이 안 열려 있으면 파이프 핸들에서 직접 연다. Blender 가 파일로 실행하는 `scene.py`·`wire.py`·`blender_dump.py` 는 spec 의 datas.
 - **썸네일**: `ThumbManager` 의 전용 스레드 하나(`_m3d_loop`)가 `Offscreen` 으로 그린다. BLEND 는 이미 변환한 캐시나 파일 안 미리보기만 쓰고 Blender 를 띄우지 않는다. 못 만들면 정육면체 아이콘(손상 파일은 「!」).
-- **BLEND**: 직접 열면 미리보기를 보이고 Blender 가 있으면 변환(진행 표시·취소, 다른 파일로 넘기면 중단). 없으면 미리보기 + 안내.
+- **BLEND**: 직접 열면 미리보기를 보이고 Blender 가 있으면 변환(진행 표시·지난 초·취소, 다른 파일로 넘기면 중단, 3분이 넘으면 멈추고 이유 표시). 없으면 미리보기 + 안내. 단계별 시간은 임시 폴더의 `CookieMediaViewer-update.log` 에 `blend …` 줄로 남는다(start 켜기 · import · open 파일 열기 · shape 모양 꺼내기(mesh·material) · save · exit, 도중에 멈춘 단계는 stuck).
 - **키**: 문맥 `model`(3D 화면에서만). 3D 화면에서 듣는 키는 3D 동작·파일·도움말·이전/다음(↑↓ PgUp PgDn ←→)·확대(`-` `=`, ⌘/Ctrl)·화면 전환·전체 화면이고, Space 는 동작 재생/멈춤. 왼쪽 끌기는 회전(창 끌기 없음).
 - **전체 화면**: 3D 만 보이고 단추·정보 칸·커서는 마우스를 움직일 때 나타나 2.5초 뒤 사라진다. 정보 칸은 3D 위에 겹쳐 그림 크기가 변하지 않는다.
 - **제외**: 비교·보드(3D 만 고르면 단추 꺼짐, 섞어 고르면 빼고 보내며 알림).
