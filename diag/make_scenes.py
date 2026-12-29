@@ -167,7 +167,11 @@ for f in (tiny, car, car_heavy, instances, geonodes, textures, hidden, shaders, 
     if only and f.__name__ not in only:
         continue
     reset()
-    f()
+    try:
+        f()
+    except Exception as e:
+        print('SKIP', f.__name__, repr(e))
+        continue
     p = os.path.join(out, f.__name__ + ".blend")
     bpy.ops.wm.save_as_mainfile(filepath=p, compress=False)
     print("MADE", f.__name__, os.path.getsize(p))
