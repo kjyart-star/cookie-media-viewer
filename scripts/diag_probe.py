@@ -49,12 +49,21 @@ def pump(sec, until=lambda: False):
         time.sleep(0.01)
 
 
+import importlib
+
+for m in filter(None, os.environ.get("DIAG_IMPORT", "").split(",")):
+    importlib.import_module(m)
 win = MainWindow()
 win.show()
 if os.environ.get("DIAG_PUMP"):
     pump(float(os.environ["DIAG_PUMP"]))
 if os.environ.get("DIAG_SLEEP"):
     time.sleep(float(os.environ["DIAG_SLEEP"]))
+for m in filter(None, os.environ.get("DIAG_IMPORT_LATE", "").split(",")):
+    importlib.import_module(m)
+if os.environ.get("DIAG_MV"):     # 3D 파일을 한 번 연 것과 같은 상태
+    win._ensure_model_view()
+    pump(0.5)
 if case == "exec":          # 실제 앱 순서: app.exec() 안에서 가장 이른 타이머로 「새 창」
     from PySide6.QtCore import QTimer
 
