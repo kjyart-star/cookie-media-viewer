@@ -150,11 +150,18 @@ def convert(path: Path, dst: Path, on_start=lambda p: None, timeout: float = 180
         if late or code != 0 or not tmp.is_file():
             tmp.unlink(missing_ok=True)
             raise ModelError("blender_timeout" if late else "blender_failed", f"code {code} {took}")
-        os.replace(tmp, dst)
-    m = read_cache(dst)
-    if took:
+        try:
+            m = read_cache(tmp)
+        except ModelError:
+            os.replace(tmp, dst)                             # 보여 줄 형태가 없는 파일: 다시 열어도 같은 답
+            raise
+        if m.meta.get("no_cache"):                           # 답 없는 드라이브의 그림을 건너뛰었다: 드라이브가 깨어난 뒤 다시 열면 새로 변환하게
+            tmp.unlink(missing_ok=True)
+        else:
+            os.replace(tmp, dst)
         m.meta["stages"] = took
-    return m
+        return m
+    return read_cache(dst)
 
 
 def read_cache(dst: Path) -> Model:

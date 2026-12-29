@@ -491,6 +491,37 @@ def test_blend_convert_reports_stage_times(tmp_path, monkeypatch):
     assert "stages" not in blend.convert(tmp_path / "a.blend", dst).meta          # 캐시에서 읽은 것
 
 
+def test_blend_result_with_skipped_drive_is_not_cached(tmp_path, monkeypatch):
+    """답 없는 드라이브의 그림을 건너뛴 결과는 보여 주기만 한다. 다시 열면 새로 변환하고, 그때 다 찾았으면 캐시에 남는다."""
+    m = load(tmp_path / "a.ply", b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\n"
+                                 b"property list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n")
+    dst = tmp_path / "c" / "k.1.cmv3d"
+    for skipped in (True, False):
+        with (tmp_path / "out").open("wb") as f:
+            wire.write(f, "model", m.meta | ({"no_cache": True} if skipped else {"tex_missing": 1}), m.arr)
+        fake_blender(monkeypatch, f"open(sys.argv[1], 'wb').write(open({str(tmp_path / 'out')!r}, 'rb').read())")
+        got = blend.convert(tmp_path / "a.blend", dst)
+        assert got.meta["tris"] == 1 and "stages" in got.meta
+        assert [p.name for p in dst.parent.iterdir()] == ([] if skipped else [dst.name])
+
+
+@pytest.mark.parametrize("timed_out", [True, False])
+def test_blend_dump_marks_result_when_drive_timed_out(tmp_path, monkeypatch, timed_out):
+    ops = types.SimpleNamespace(wm=types.SimpleNamespace(open_mainfile=lambda **k: None))
+    path = blend.Path(blend.__file__).with_name("blender_dump.py")
+    for k, v in {"bpy": types.SimpleNamespace(ops=ops), "scene": scene, "wire": wire}.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "argv", ["blender", "--", "a.blend", str(tmp_path / "o")])
+    g = {"__file__": str(path), "__name__": "dump"}
+    exec(compile(path.read_text(encoding="utf-8").removesuffix("main()\n"), str(path), "exec"), g)
+    meta = {"objects": 0, "tris": 0}
+    g["Dump"] = lambda: types.SimpleNamespace(finder=types.SimpleNamespace(timed_out=timed_out), sec={}, run=lambda: scene.Model(meta))
+    g["main"]()
+    with (tmp_path / "o").open("rb") as f:
+        assert wire.read(f)[1].get("no_cache", False) == timed_out
+
+
 def test_blend_convert_timeout_and_failure_tell_why(tmp_path, monkeypatch):
     dst = tmp_path / "c" / "k.1.cmv3d"
     fake_blender(monkeypatch, "mark('start'); mark('open'); time.sleep(30)")
@@ -584,6 +615,7 @@ def test_texture_finder_skips_dead_network_drive(tmp_path, monkeypatch, kind, wa
     f, t = TextureFinder(tmp_path / "a.blend"), time.time()
     assert [f.find(f"Q:/work/{n}.png") for n in "abc"] == [None, str(tmp_path / "b.png"), None]      # 이름으로 찾기는 그대로
     assert asked == ["Q:/"] and (time.time() - t > 0.5) == wait
+    assert f.timed_out != wait                                   # 답은 했는데 파일이 없는 것은 시간 초과가 아니다
 
 
 def test_damaged_files_only_raise_model_errors(tmp_path):

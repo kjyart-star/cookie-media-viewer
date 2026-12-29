@@ -1089,8 +1089,9 @@ class ModelView(QWidget):
                     p.kill()                 # 시작하는 사이에 다른 파일로 넘어갔다
             try:
                 r = blend.convert(src, dst, started)
-                dst.touch()
-                decoders.prune_cache(dst.parent, BLEND_CACHE, keep=dst)
+                if not r.meta.get("no_cache"):       # 캐시에 남기지 않은 결과에 빈 파일을 만들지 않게
+                    dst.touch()
+                    decoders.prune_cache(dst.parent, BLEND_CACHE, keep=dst)
             except ModelError as e:
                 r = e
             except Exception as e:  # noqa: BLE001

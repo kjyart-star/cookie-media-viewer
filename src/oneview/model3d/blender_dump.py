@@ -186,6 +186,8 @@ def main():
     mark("open")
     d = Dump()
     m = d.run()
+    if d.finder.timed_out:
+        m.meta["no_cache"] = True                            # blend.convert() 가 캐시에 남기지 않는다
     mark("shape")
     print("CMV+ " + " ".join([*(f"{k} {v:.1f}" for k, v in d.sec.items()), *(f"{k} {m.meta[k]}" for k in ("objects", "tris"))]), flush=True)
     with open(dst, "wb") as f:

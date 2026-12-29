@@ -182,7 +182,7 @@ def skin(pos: np.ndarray, jnt: np.ndarray, wgt: np.ndarray, pal: np.ndarray, vec
 
 # ---------------- 텍스처 찾기 ----------------
 _IMAGE_EXT = ("png", "jpg", "jpeg", "tga", "webp", "tif", "tiff", "bmp", "dds", "psd")
-DRIVE_WAIT = 3.0               # 네트워크 드라이브가 이 안에 답하지 않으면 거기 있는 그림은 없는 것으로 본다(초)
+DRIVE_WAIT = 8.0               # 네트워크 드라이브가 이 안에 답하지 않으면 거기 있는 그림은 건너뛴다(초). 잠자던 NAS 가 디스크를 깨우는 데 몇 초 걸린다
 
 
 def _drive_type(drive: str) -> int:
@@ -200,6 +200,7 @@ class TextureFinder:
         self.stem = model.stem
         self._index: dict[str, str] | None = None
         self._drives = {os.path.splitdrive(str(model))[0].upper(): True}
+        self.timed_out = False                               # 답이 없어 건너뛴 드라이브가 있다: 나중에 깨어나면 결과가 달라질 수 있다
 
     def _answers(self, path: str) -> bool:
         """윈도우: 끊긴 네트워크 드라이브(Q: 등)는 파일 하나를 확인하는 데 20초쯤 멈춘다. 드라이브마다 한 번만, 짧게 확인하고 답이 없으면 건너뛴다.
@@ -215,6 +216,7 @@ class TextureFinder:
                 done.set()
             threading.Thread(target=ask, daemon=True).start()
             self._drives[d] = done.wait(DRIVE_WAIT) or local.is_set() and done.wait()
+            self.timed_out |= not self._drives[d]
         return self._drives[d]
 
     @staticmethod

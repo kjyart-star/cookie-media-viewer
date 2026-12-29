@@ -434,6 +434,20 @@ def test_blend_conversion_result_replaces_preview(view, monkeypatch):
     assert not view.model.meta.get("preview_only") and not view.status.isVisible() and view.model.meta["app"] == "Blender 5.0"
 
 
+def test_blend_uncached_result_is_shown_without_leaving_a_file(view, monkeypatch):
+    dsts = []
+    monkeypatch.setattr(blend, "find_blender", lambda: ("x", (5, 0)))
+    monkeypatch.setattr(blend, "convert", lambda src, dst, started: (dst.parent.mkdir(parents=True, exist_ok=True), dsts.append(dst), box(no_cache=True))[2])
+    view.open(view.path)
+    m = box(preview_only=True, app="Blender 5.0", format="BLEND")
+    view._on_message(view._id, "model", m.meta, {})
+    end = time.time() + 5
+    while view._proc is not None and time.time() < end:
+        QTest.qWait(10)
+    assert not view.model.meta.get("preview_only") and not view.status.isVisible()
+    assert dsts and not dsts[0].exists()                 # 빈 캐시 파일이 생기면 다음에 열 때 실패한다
+
+
 def test_blend_elapsed_seconds_timeout_reason_and_log(view, monkeypatch):
     import threading
     go, logged = threading.Event(), []
