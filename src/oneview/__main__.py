@@ -45,6 +45,8 @@ def make_app(argv=None) -> CookieApp:
         # 화면 주기를 기다리며(NSWaitUntilHostTime) GUI 스레드를 막는다 — 재생 중 창 크기 조절 때 합성이 겹쳐 프레임이 밀린다.
         # 레이어 기반 GL 은 Core Animation 이 화면에 올리므로 0 이어도 찢어지지 않는다(scripts/resizeperf.py 로 잼).
         fmt.setSwapInterval(0)
+    elif "--no-vsync" in sys.argv:   # 숨은 옵션: 윈도우 창 크기 조절 깜박임이 스왑 대기 때문인지 실제 GPU 에서 비교하는 용도
+        fmt.setSwapInterval(0)
     QSurfaceFormat.setDefaultFormat(fmt)
     app = CookieApp(argv if argv is not None else sys.argv)
     from . import testmode
