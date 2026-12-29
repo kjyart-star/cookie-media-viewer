@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
+sys.path.insert(0, os.environ["CMV_SRC"])
 from oneview.model3d import blend, textures  # noqa: E402
 
 HERE = Path(__file__).parent
@@ -48,6 +48,7 @@ def one(src: Path, tmp: Path, prof: bool):
     h.update(json.dumps(m.meta["materials"] + m.meta["parts"] + m.meta["bounds"]).encode())
     print(f"{src.stem:10} {'prof' if prof else 'real'} total {total:6.2f} find_blender {f:.3f} read {rd:.2f} sha {h.hexdigest()[:10]} "
           + " ".join(f"{k}={v:.2f}" if isinstance(v, float) else f"{k}={v}" for k, v in t.items()), flush=True)
+    if m.meta.get("stages"): print("   ", m.meta["stages"], flush=True)
     return m
 
 

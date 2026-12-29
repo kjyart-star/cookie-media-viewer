@@ -14,11 +14,13 @@ jobs:
         include:
           - {dir: Blender5.0, ver: 5.0.1}
           - {dir: Blender4.2, ver: 4.2.0}
+          - {dir: Blender3.6, ver: 3.6.0}
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8
     steps:
       - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
       - uses: astral-sh/setup-uv@v6
       - name: Blender 받기(공식) + 해시 확인
         shell: pwsh
@@ -32,37 +34,49 @@ jobs:
           $d = "C:\Program Files\Blender Foundation"
           New-Item -ItemType Directory -Force $d | Out-Null
           7z x -y "$env:RUNNER_TEMP\b.zip" "-o$d" | Select-Object -Last 3
-          Get-ChildItem $d
-          "files " + (Get-ChildItem $d -Recurse -File).Count + " cpu " + $env:NUMBER_OF_PROCESSORS
-      - name: 백신 켜기(이 임시 가상 PC 에서만)
-        shell: pwsh
-        continue-on-error: true
-        run: |
-          Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled, AntivirusEnabled | Format-List
-          (Get-MpPreference).ExclusionPath | ForEach-Object { "제외: $_"; Remove-MpPreference -ExclusionPath $_ }
-          Set-MpPreference -DisableRealtimeMonitoring $false
-          Start-Sleep 5
-          Get-MpComputerStatus | Select-Object AMRunningMode, RealTimeProtectionEnabled | Format-List
+          git worktree add -q ../old e031bc6
       - name: 재기
         shell: pwsh
         run: |
-          $T = "$env:RUNNER_TEMP\t"; $S = "$env:RUNNER_TEMP\scenes"
+          $T = "$env:RUNNER_TEMP\t"; $S = "$env:RUNNER_TEMP\scenes"; $C = "$env:RUNNER_TEMP\crowd"
           uv venv -q "$env:RUNNER_TEMP\v" --python 3.14
           uv pip install -q --python "$env:RUNNER_TEMP\v" numpy pillow
           $py = "$env:RUNNER_TEMP\v\Scripts\python.exe"
           $bl = (Get-ChildItem "C:\Program Files\Blender Foundation\*\blender.exe").FullName
-          "== 설치 뒤 맨 처음 실행(파일 캐시 비움)"
-          & $py diag/wintool.py purge
-          Measure-Command { & $bl -b --factory-startup -noaudio --python-expr "import numpy" } | ForEach-Object { "first run " + $_.TotalSeconds }
-          Measure-Command { & $bl -b --factory-startup -noaudio --python-expr "import numpy" } | ForEach-Object { "second run " + $_.TotalSeconds }
+          $new = "$PWD\src"; $old = (Resolve-Path ..\old\src).Path
+          function Run($what, $src, $file, $a) { $x = (Measure-Command { & $file @a | Out-Null }).TotalSeconds; "$what $x" }
+          $b = @("-b", "--factory-startup", "-noaudio", "--python-expr", "import numpy")
+          function Cold($what) {
+            & $py diag/wintool.py purge | Out-Null
+            Run "$what : 바로 실행" "" $bl $b
+            Run "$what : 이어서" "" $bl $b
+            & $py diag/wintool.py purge | Out-Null
+            Run "$what : --version 먼저" "" $bl @("--version")
+            Run "$what : 그 뒤 실행" "" $bl $b
+          }
+          "== 백신 끔"
+          (Get-MpComputerStatus).RealTimeProtectionEnabled
+          Cold "백신 끔"
+          (Get-MpPreference).ExclusionPath | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          Set-MpPreference -DisableRealtimeMonitoring $false; Start-Sleep 5
+          "== 백신 켬"
+          (Get-MpComputerStatus).RealTimeProtectionEnabled
+          Cold "백신 켬 첫 회"
+          Cold "백신 켬 둘째 회"
           & $bl -b --factory-startup -noaudio --python-exit-code 7 --python diag/make_scenes.py -- $S | Select-String "MADE|Error|File"
-          "== 갓 켠 PC 흉내"
-          & $py diag/wintool.py purge
-          & $py diag/bench.py $S $T tiny
-          & $py diag/wintool.py purge
-          & $py diag/bench.py $S $T car
-          "== 이어서"
-          & $py diag/bench.py $S $T
-          "== 끊긴 네트워크 드라이브"
+          & $py diag/crowd.py "$S\deadpath.blend" $C
+          foreach ($w in @(@("전", $old), @("후", $new))) {
+            "== $($w[0])"
+            $env:CMV_SRC = $w[1]
+            & $py diag/bench.py $S $T
+            & $py diag/wintool.py purge | Out-Null
+            & $py diag/bench.py "$C\down" $T
+          }
           & $py diag/wintool.py deadq
-          & $py diag/bench.py $S $T deadpath
+          & $py -c "import ctypes,time;a=time.time();print('drivetype',ctypes.windll.kernel32.GetDriveTypeW('Q:\\'),time.time()-a)"
+          foreach ($w in @(@("후", $new), @("전", $old), @("후", $new))) {
+            Start-Sleep 45
+            "== 끊긴 네트워크 드라이브 $($w[0])"
+            $env:CMV_SRC = $w[1]
+            & $py diag/bench.py $S $T deadpath
+          }
