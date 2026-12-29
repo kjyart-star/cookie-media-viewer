@@ -1296,7 +1296,7 @@ STR: dict[str, tuple[str, str]] = {
     "m3d.cancel": ("취소", "Cancel"),
     "m3d.cancel.d": ("Blender 변환을 그만둡니다.", "Stops the Blender conversion."),
     "m3d.loading": ("불러오는 중…", "Loading…"),
-    "m3d.blend.busy": ("Blender 로 3D 를 준비하는 중…", "Preparing 3D with Blender…"),
+    "m3d.blend.busy": ("Blender 로 3D 를 준비하는 중… {n}초", "Preparing 3D with Blender… {n} s"),
     "m3d.blend.cancelled": ("변환을 취소했습니다", "Conversion cancelled"),
     "m3d.blend.preview": ("파일 안 미리보기 그림", "Preview stored in the file"),
     "m3d.blend.none": ("이 파일에는 미리보기 그림이 없습니다", "This file has no stored preview"),
@@ -1319,6 +1319,7 @@ STR: dict[str, tuple[str, str]] = {
     "m3d.err.timeout": ("파일을 읽는 데 너무 오래 걸립니다", "Reading the file is taking too long"),
     "m3d.err.no_blender": ("3D 로 보려면 Blender 가 설치되어 있어야 합니다", "Blender must be installed to show this in 3D"),
     "m3d.err.blender_failed": ("Blender 로 변환하지 못했습니다", "Blender could not convert the file"),
+    "m3d.err.blender_timeout": ("Blender 변환이 3분 안에 끝나지 않아 멈췄습니다", "Stopped: the Blender conversion did not finish within 3 minutes"),
     "m3d.err.gl": ("그래픽 드라이버가 OpenGL 4.1 을 지원하지 않습니다", "The graphics driver does not support OpenGL 4.1"),
     # 우클릭 메뉴의 운영체제 항목(ui/shellmenu.py)
     "shell.openwith": ("연결 프로그램", "Open With"),

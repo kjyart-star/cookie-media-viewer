@@ -4,12 +4,16 @@ import gzip
 import io
 import json
 import math
+import ntpath
 import os
 import random
+import re
 import signal
 import struct
+import sys
 import threading
 import time
+import types
 import zipfile
 import zlib
 
@@ -17,7 +21,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from oneview.model3d import blend, load_model, textures, worker
+from oneview.model3d import blend, load_model, scene, textures, wire, worker
 from oneview.model3d.camera import PRESETS, Orbit
 from oneview.model3d.scene import GRAY, ModelError, TextureFinder, triangulate
 from oneview.model3d.textures import decode
@@ -468,6 +472,71 @@ def test_blender_never_runs_scripts_in_the_file(tmp_path):
     assert "use_scripts=False" in (blend.Path(blend.__file__).with_name("blender_dump.py")).read_text(encoding="utf-8")
 
 
+def fake_blender(monkeypatch, code: str):
+    """Blender 대신 파이썬 조각을 돌린다(sys.argv[1] = 결과 파일)"""
+    monkeypatch.setattr(blend, "find_blender", lambda: ("x", (5, 0)))
+    monkeypatch.setattr(blend, "command", lambda exe, ver, src, dst: [sys.executable, "-c", f"import sys, time\ndef mark(s): print('CMV', s, time.time(), flush=True)\n{code}", str(dst)])
+
+
+def test_blend_convert_reports_stage_times(tmp_path, monkeypatch):
+    m = load(tmp_path / "a.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    with (tmp_path / "good").open("wb") as f:
+        wire.write(f, "model", m.meta, m.arr)
+    fake_blender(monkeypatch, f"mark('start'); print('다른 글'); time.sleep(0.3); mark('open'); print('CMV+ mesh 0.1 tris 1')\n"
+                              f"open(sys.argv[1], 'wb').write(open({str(tmp_path / 'good')!r}, 'rb').read()); mark('save')")
+    dst = tmp_path / "c" / "k.1.cmv3d"
+    got = blend.convert(tmp_path / "a.blend", dst).meta["stages"]
+    assert re.fullmatch(r"blender 5\.0 start [\d.]+ open 0\.[3-9] save [\d.]+ exit [\d.]+ \(mesh 0\.1 tris 1\)", got), got
+    assert [p.name for p in dst.parent.iterdir()] == [dst.name]                   # 남는 임시 파일 없음
+    assert "stages" not in blend.convert(tmp_path / "a.blend", dst).meta          # 캐시에서 읽은 것
+
+
+def test_blend_convert_timeout_and_failure_tell_why(tmp_path, monkeypatch):
+    dst = tmp_path / "c" / "k.1.cmv3d"
+    fake_blender(monkeypatch, "mark('start'); mark('open'); time.sleep(30)")
+    with pytest.raises(ModelError) as e:
+        blend.convert(tmp_path / "a.blend", dst, timeout=1.5)
+    assert e.value.code == "blender_timeout" and re.search(r"start [\d.]+ open [\d.]+ stuck [\d.]+$", e.value.detail), e.value.detail
+    fake_blender(monkeypatch, "mark('start'); sys.exit(7)")
+    with pytest.raises(ModelError) as e:
+        blend.convert(tmp_path / "a.blend", dst)
+    assert e.value.code == "blender_failed" and e.value.detail.startswith("code 7 ") and not list(dst.parent.iterdir())
+
+
+def test_blend_image_search_is_not_exponential(monkeypatch, capsys):
+    """갈라졌다 모이는 노드 8단(3갈래): 예전에는 재질 하나에 3^8 = 6561 갈래를 다 돌았다"""
+    class Node:
+        type, count = "MIX", 0
+
+        def __init__(self, name, prev=(), image=None):
+            self.name, self.image = name, image
+            if image:
+                self.type = "TEX_IMAGE"
+            self._in = [NS(is_linked=True, links=[NS(from_node=p)]) for p in prev]
+
+        @property
+        def inputs(self):
+            Node.count += 1
+            return self._in
+
+    NS = types.SimpleNamespace
+    path = blend.Path(blend.__file__).with_name("blender_dump.py")
+    monkeypatch.setitem(sys.modules, "bpy", NS())
+    monkeypatch.setitem(sys.modules, "scene", scene)
+    monkeypatch.setitem(sys.modules, "wire", wire)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    g = {"__file__": str(path), "__name__": "dump"}
+    exec(compile(path.read_text(encoding="utf-8").removesuffix("main()\n"), str(path), "exec"), g)
+    n = Node("noise")
+    for i in range(8):
+        n = Node(f"mix{i}", [n] * 3)
+    assert g["image_of"](NS(links=[NS(from_node=n)])) is None and Node.count < 20
+    n = Node("noise")
+    for i in range(4):
+        n = Node(f"mix{i}", [n, n, Node("t", image=f"그림{i}")])
+    assert g["image_of"](NS(links=[NS(from_node=n)])) == "그림0"                      # 찾는 순서는 그대로(먼저 이어진 쪽의 가장 안쪽)
+
+
 # ---------------- 공통 ----------------
 def area(p, t):
     return np.linalg.norm(np.cross(p[t[:, 1]] - p[t[:, 0]], p[t[:, 2]] - p[t[:, 0]]), axis=1).sum() / 2
@@ -501,6 +570,20 @@ def test_texture_finder_never_touches_network(tmp_path, monkeypatch):
     monkeypatch.setattr(type(tmp_path), "is_file", lambda self: seen.append(str(self)) or real(self))
     assert TextureFinder(tmp_path / "a.fbx").find("\\\\evil\\share\\t.png", "//evil/t.png", "http://evil/t.png") is None
     assert not [s for s in seen if "evil" in s]
+
+
+@pytest.mark.parametrize("kind, wait", [(4, False), (3, True)])
+def test_texture_finder_skips_dead_network_drive(tmp_path, monkeypatch, kind, wait):
+    """답이 없는 네트워크 드라이브는 한 번만 짧게 기다린다. 이 컴퓨터의 디스크(잠들었다 깨어남)는 끝까지 기다린다."""
+    asked, real = [], os.path.exists
+    monkeypatch.setattr(os.path, "splitdrive", ntpath.splitdrive)
+    monkeypatch.setattr(os.path, "exists", lambda p: (asked.append(p), time.sleep(0.6))[0] if str(p).startswith("Q:") else real(p))
+    monkeypatch.setattr(scene, "_drive_type", lambda d: kind, raising=True)
+    monkeypatch.setattr(scene, "DRIVE_WAIT", 0.1)
+    (tmp_path / "b.png").write_bytes(b"x")
+    f, t = TextureFinder(tmp_path / "a.blend"), time.time()
+    assert [f.find(f"Q:/work/{n}.png") for n in "abc"] == [None, str(tmp_path / "b.png"), None]      # 이름으로 찾기는 그대로
+    assert asked == ["Q:/"] and (time.time() - t > 0.5) == wait
 
 
 def test_damaged_files_only_raise_model_errors(tmp_path):
