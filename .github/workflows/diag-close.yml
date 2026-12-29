@@ -49,22 +49,7 @@ jobs:
         run: |
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv sync
-          uv run python scripts/diag_close.py 30 "hidden=src:noread:stuck" "visible=src:noread:stuck+CMV_TEST_HIDE=0" "visible-pumped=src:noread:stuck+CMV_TEST_HIDE=0+DIAG_PUMP=3" "hidden-pumped=src:noread:stuck+DIAG_PUMP=3" "hidden-swgl=src:noread:stuck+QT_OPENGL=software" "visible-swgl=src:noread:stuck+CMV_TEST_HIDE=0+QT_OPENGL=software"
-
-      - name: 앱 코드 없는 최소 재현
-        if: always()
-        shell: pwsh
-        run: |
-          foreach ($v in @('core41 nopump hidden','core41 pump show','default pump show','default nopump hidden')) {
-            $a = $v -split ' '; $bad = 0; $codes = @{}; $first = $null
-            foreach ($i in 1..30) {
-              $o = uv run python scripts/diag_minimal.py @a 2>&1
-              $codes["$LASTEXITCODE"]++
-              if ($i -eq 1) { $first = ($o | Select-String '^GL' | ForEach-Object Line) -join '; ' }
-              if ($LASTEXITCODE -ne 0) { $bad++; if ($bad -eq 1) { $o | Select-Object -Last 8 } }
-            }
-            Write-Host "MIN $v : 충돌 $bad/30 $($codes.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) [$first]"
-          }
+          uv run python scripts/diag_close.py 30 "nopump=src:noread:stuck+CMV_TEST_HIDE=0" "sleep3=src:noread:stuck+CMV_TEST_HIDE=0+DIAG_SLEEP=3" "pump-once=src:noread:stuck+CMV_TEST_HIDE=0+DIAG_PUMP=0.001" "pump-0.3=src:noread:stuck+CMV_TEST_HIDE=0+DIAG_PUMP=0.3" "exec-t0=src:exec:stuck+CMV_TEST_HIDE=0" "exec-t0-hidden=src:exec:stuck" "exec-t300=src:exec:stuck+CMV_TEST_HIDE=0+DIAG_DELAY=300" "cycle=src:cycle:stuck+CMV_TEST_HIDE=0+DIAG_PUMP=1" "cycle-hidden=src:cycle:stuck+DIAG_PUMP=1" "sidebar-stuck-pumped=src:sidebar:stuck+DIAG_PUMP=1" "sidebar-release-pumped=src:sidebar:release+DIAG_PUMP=1" "browser-stuck-pumped=src:browser:stuck+DIAG_PUMP=1" "browser-release-pumped=src:browser:release+DIAG_PUMP=1" "texture-stuck-pumped=src:texture:stuck+DIAG_PUMP=1" "texture-release-pumped=src:texture:release+DIAG_PUMP=1"
 
       - name: 네이티브 스택(cdb)
         if: always()
@@ -77,11 +62,12 @@ jobs:
           $env:PYTHONPATH = "$PWD\src"; $env:CMV_TEST_HIDE = "1"; $env:ONEVIEW_NOAUDIO = "1"
           $py = "$PWD\.venv\Scripts\python.exe"
           $got = 0
-          foreach ($i in 1..12) {
+          foreach ($i in 1..15) {
             $t = "$env:RUNNER_TEMP\c$i"
             $env:ONEVIEW_SETTINGS_DIR = "$t\cfg"; $env:ONEVIEW_THUMB_DIR = "$t\th"; $env:ONEVIEW_CACHE_DIR = "$t\ca"
-            $o = & $cdb -o -G -c "sxd -c2 `".ecxr;kc 45;r;q`" av; g; q" $py scripts/diag_probe.py noread "$t\d" stuck 2>&1
-            $hit = $o | Select-String 'Access violation' | Select-Object -First 1
+            $o = & $cdb -hd -o -G -c "sxd -c2 `".ecxr;kc 45;r;q`" av; g; q" $py scripts/diag_probe.py noread "$t\d" stuck 2>&1
+            $hit = $o | Select-String 'ccess violation|code c0000005' | Select-Object -First 1
+            if ($i -eq 1) { $o | Select-Object -Last 15 }
             if ($hit) { $got++; Write-Host "=========== 실행 $i"; $o | Select-Object -Last 70; if ($got -ge 2) { break } }
           }
           Write-Host "cdb 에서 잡은 충돌: $got"

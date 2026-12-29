@@ -53,6 +53,35 @@ win = MainWindow()
 win.show()
 if os.environ.get("DIAG_PUMP"):
     pump(float(os.environ["DIAG_PUMP"]))
+if os.environ.get("DIAG_SLEEP"):
+    time.sleep(float(os.environ["DIAG_SLEEP"]))
+if case == "exec":          # 실제 앱 순서: app.exec() 안에서 가장 이른 타이머로 「새 창」
+    from PySide6.QtCore import QTimer
+
+    def go():
+        mark("WIN")
+        w2 = win.new_window()
+        mark("SECOND")
+        QTimer.singleShot(300, lambda: (w2.close(), mark("CLOSED"), QTimer.singleShot(300, app.quit)))
+
+    QTimer.singleShot(int(os.environ.get("DIAG_DELAY", "0")), go)
+    app.exec()
+    mark("END")
+    sys.exit(0)
+if case == "cycle":         # 켠 뒤 새 창 열고 닫기를 되풀이
+    from oneview.ui import places
+
+    for i in range(15):
+        places.recheck()
+        w2 = win.new_window()
+        mark(f"OPEN{i}")
+        pump(0.2)
+        w2.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        pump(0.1)
+        mark(f"CLOSED{i}")
+    mark("END")
+    sys.exit(0)
 c = win.canvas.context()
 print("GL", None if c is None else (c.format().majorVersion(), c.format().minorVersion()), "ready", win.canvas._ready, flush=True)
 mark("WIN")
