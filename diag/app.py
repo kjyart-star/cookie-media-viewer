@@ -1,0 +1,185 @@
+"""진단용 앱 실행: 상태 하나를 만들고 창을 띄운다. 표준 입력 "dump" -> 시각 기록을 JSON 으로."""
+import ctypes
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+TMP = Path(tempfile.mkdtemp(prefix="winres-"))
+os.environ["CMV_TEST_HIDE"] = "0"
+os.environ["ONEVIEW_NOAUDIO"] = "1"
+for k in ("SETTINGS", "THUMB", "CACHE"):
+    os.environ[f"ONEVIEW_{k}_DIR"] = str(TMP / k.lower())
+sys.path.insert(0, str(ROOT / "src"))
+state, opts, out = sys.argv[1], set(filter(None, sys.argv[2].split("+"))), sys.argv[3]
+
+from PySide6.QtCore import QTimer  # noqa: E402
+from PySide6.QtGui import QSurfaceFormat  # noqa: E402
+
+from oneview import __main__ as m  # noqa: E402
+
+if "swap0" in opts or "swap1" in opts:
+    orig = QSurfaceFormat.setDefaultFormat
+
+    def sdf(f):
+        f.setSwapInterval(0 if "swap0" in opts else 1)
+        orig(f)
+    QSurfaceFormat.setDefaultFormat = sdf
+sys.argv = sys.argv[:1]
+app = m.make_app()
+QSurfaceFormat.setDefaultFormat = QSurfaceFormat.setDefaultFormat
+from oneview import canvas as cvmod  # noqa: E402
+from oneview import qa  # noqa: E402
+from oneview.ui.main_window import MainWindow  # noqa: E402
+
+u = ctypes.WinDLL("user32", use_last_error=True)
+log = {"wm_size": [], "resize": [], "swap": [], "render": [], "paint": [], "posted": []}
+now = time.perf_counter
+_r = cvmod.Player.render
+
+
+def render(self, *a, **k):
+    _r(self, *a, **k)
+    log["render"].append(now())
+
+
+cvmod.Player.render = render
+_native = MainWindow.nativeEvent
+MSG_UPD = 0x8000 + 77
+
+
+def native(self, et, msg):
+    mm = wintypes.MSG.from_address(int(msg))
+    if mm.message == 0x0005:
+        log["wm_size"].append(now())
+        if "post" in opts:
+            u.PostMessageW(mm.hWnd, MSG_UPD, 0, 0)
+    elif mm.message == 0x000F:
+        log["paint"].append(now())
+    elif mm.message == MSG_UPD:
+        log["posted"].append(now())
+        u.RedrawWindow(wintypes.HWND(mm.hWnd), None, None, 0x0001 | 0x0100)
+        return True, 0
+    return _native(self, et, msg)
+
+
+MainWindow.nativeEvent = native
+_rs = MainWindow.resizeEvent
+
+
+def resized(self, e):
+    log["resize"].append(now())
+    _rs(self, e)
+
+
+MainWindow.resizeEvent = resized
+from PySide6.QtGui import QColor, QImage  # noqa: E402
+
+med = TMP / "media"
+med.mkdir()
+for i in range(12):
+    im = QImage(320, 240, QImage.Format_RGB32)
+    im.fill(QColor.fromHsv(i * 30, 200, 200))
+    im.save(str(med / f"p{i}_x{chr(97 + i)}.png"))
+pngs = sorted(med.glob("*.png"))
+vid = ROOT / "diag" / "v.mp4"
+win = MainWindow()
+win.setGeometry(110, 90, 820, 540)
+win.set_always_on_top(True)
+win.show()
+win.raise_()
+win.activateWindow()
+
+
+def setup():
+    if state == "thumbs":
+        win.show_browser(med)
+    elif state == "image":
+        win.open_paths([str(pngs[0])])
+    elif state in ("play", "pause"):
+        win.open_paths([str(vid)])
+        win.sync.set_loop(True)
+        QTimer.singleShot(1500, win.sync.play if state == "play" else win.sync.pause)
+    elif state in ("cmp2", "cmp4"):
+        n = int(state[3])
+        win.open_paths([str(p) for p in pngs[:n]])
+        win.canvas.set_layout("side" if n == 2 else "quad")
+        win.canvas.fit()
+    elif state == "3d":
+        win.open_paths([str(qa.make_models(TMP / "3d")[0])])
+    elif state == "board":
+        win.show_board()
+        win.board.add_paths(pngs[:4])
+        QTimer.singleShot(1000, win.board.fit_all)
+
+
+QTimer.singleShot(300, setup)
+cv = win.canvas
+cv.frameSwapped.connect(lambda: log["swap"].append(now()))
+hwnd = int(win.winId())
+if "sync" in opts:     # Qt 의 창 프로시저가 WM_SIZE 를 처리한 바로 뒤에 그린다
+    cc = ctypes.WinDLL("comctl32")
+    PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t, ctypes.c_size_t, ctypes.c_size_t)
+    cc.DefSubclassProc.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+    cc.DefSubclassProc.restype = ctypes.c_ssize_t
+    cc.SetWindowSubclass.argtypes = [wintypes.HWND, PROC, ctypes.c_size_t, ctypes.c_size_t]
+
+    @PROC
+    def proc(h, message, w, lp, _id, _d):
+        r = cc.DefSubclassProc(h, message, w, lp)
+        if message == 0x0005 and w != 1:
+            u.RedrawWindow(wintypes.HWND(h), None, None, 0x0001 | 0x0100)
+        return r
+    print("subclass", cc.SetWindowSubclass(hwnd, proc, 1, 0), flush=True)
+if "brush" in opts:
+    u.SetClassLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+    gdi = ctypes.WinDLL("gdi32")
+    gdi.CreateSolidBrush.restype = ctypes.c_void_p
+    u.SetClassLongPtrW(hwnd, -10, gdi.CreateSolidBrush(0x1A1A1A))
+
+
+def info():
+    kids = []
+    E = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HWND, wintypes.LPARAM)
+    u.EnumChildWindows(wintypes.HWND(hwnd), E(lambda h, _l: kids.append(h) or 1), 0)
+    gl = {}
+    c = cv.context()
+    if c is not None:
+        cv.makeCurrent()
+        f = c.functions()
+        gl = {"renderer": f.glGetString(0x1F01), "version": f.glGetString(0x1F02), "swap": win.windowHandle().format().swapInterval()}
+        try:
+            g = ctypes.WinDLL("opengl32sw") if os.environ.get("QT_OPENGL") == "software" else ctypes.WinDLL("opengl32")
+            g.wglGetProcAddress.restype = ctypes.c_void_p
+            g.wglGetProcAddress.argtypes = [ctypes.c_char_p]
+            p = g.wglGetProcAddress(b"wglGetSwapIntervalEXT")
+            gl["ext"] = bool(p)
+        except OSError as e:
+            gl["ext"] = str(e)
+        cv.doneCurrent()
+    st = u.GetClassLongPtrW
+    st.restype = ctypes.c_size_t
+    st.argtypes = [wintypes.HWND, ctypes.c_int]
+    print("READY", json.dumps({"hwnd": hwnd, "kids": len(kids), "gl": gl, "class_style": hex(st(hwnd, -26)), "brush": st(hwnd, -10),
+                               "surface": str(win.windowHandle().surfaceType()), "mode": win.mode, "dpr": win.devicePixelRatio()}), flush=True)
+
+
+QTimer.singleShot(4500, info)
+
+
+def rd():
+    for line in sys.stdin:
+        if line.strip() == "dump":
+            Path(out).write_text(json.dumps(log))
+            print("DUMPED", flush=True)
+        else:
+            os._exit(0)
+
+
+threading.Thread(target=rd, daemon=True).start()
+app.exec()

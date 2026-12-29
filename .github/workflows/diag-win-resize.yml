@@ -1,0 +1,34 @@
+name: diag-win-resize
+on:
+  push:
+    branches: ["diag/win-resize"]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        states: ["thumbs,board", "image,3d", "play,pause", "cmp2,cmp4"]
+    env:
+      PYTHONUTF8: "1"
+      QT_OPENGL: software
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: 측정
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download -R zhongfly/mpv-winbuild -p 'mpv-dev-x86_64-2*.7z' -D dl
+          7z x -y (Get-ChildItem dl/*.7z | Select-Object -First 1).FullName -odl/x | Out-Null
+          $env:PATH = "$PWD\dl\x;$env:PATH"
+          uv run python diag/run.py "${{ matrix.states }}" "base" "R,B,L,T"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out-${{ strategy.job-index }}
+          path: diag/out
