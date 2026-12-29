@@ -12,7 +12,7 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRectF, QRunnable, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QElapsedTimer, QEvent, QPoint, QPointF, QRectF, QRunnable, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QFont, QImage, QPainter, QPen, QPixmap, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (QAbstractButton, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QMenu, QProgressBar, QSlider,
@@ -26,6 +26,7 @@ from ..model3d.scene import Model, ModelError
 from ..model3d.worker import Loader
 from . import actions as AC
 from . import icons, theme
+from .daemonpool import DaemonPool
 from .i18n import tr
 
 CLICK_PX = 4                       # 이만큼 움직이면 클릭이 아니라 끌기
@@ -675,7 +676,11 @@ class _TexJob(QRunnable):
 
     def run(self):
         gen, i, img, arr, limit = self.args
-        self.done(gen, i, textures.decode(img, arr, limit))
+        tex = textures.decode(img, arr, limit)
+        try:
+            self.done(gen, i, tex)
+        except RuntimeError:            # 창이 먼저 닫혔다
+            pass
 
 
 # ================= 화면 전체 =================
@@ -706,8 +711,7 @@ class ModelView(QWidget):
         self._immersive = False          # 전체 화면: 단추·정보는 마우스를 움직일 때만, 정보 칸은 3D 위에 겹친다
         self._chrome = True              # 지금 단추·정보를 보이는가
         self._loader = Loader(self._msg.emit)
-        self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(4)
+        self._pool = DaemonPool(4)
         self._msg.connect(self._on_message)
         self._tex.connect(self._on_texture)
         self._blend.connect(self._on_blend)

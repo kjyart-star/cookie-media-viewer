@@ -15,11 +15,12 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
+from PySide6.QtCore import QBuffer, QByteArray, QObject, QRunnable, QSize, Qt, Signal
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPixmap
 
 from .. import decoders
 from . import waveform
+from .daemonpool import DaemonPool
 from ..media import AUDIO_EXT
 
 SIZE = 256
@@ -300,8 +301,7 @@ class ThumbManager(QObject):
 
     def __init__(self, parent=None, threads: int | None = None):
         super().__init__(parent)
-        self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(threads or max(2, min(4, (os.cpu_count() or 4) // 2)))
+        self.pool = DaemonPool(threads or max(2, min(4, (os.cpu_count() or 4) // 2)))
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._wants: dict[object, tuple[int, list[Req]]] = {}   # 주인 -> (우선순위, 요청들)

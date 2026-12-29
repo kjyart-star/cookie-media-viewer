@@ -1,6 +1,6 @@
 """썸네일 브라우저: 폴더를 격자로 펼쳐 확인한 뒤 골라서 본다. 메인 창의 같은 자리에서 뷰어와 번갈아 보인다.
 
-- 목록 나열은 스레드(QThreadPool)에서, 점진 표시. 시퀀스는 한 묶음, 하위 폴더는 폴더 아이콘.
+- 목록 나열은 작업 스레드(daemonpool)에서, 점진 표시. 시퀀스는 한 묶음, 하위 폴더는 폴더 아이콘.
 - 썸네일은 ui/thumbs.py 가 만든다(보이는 항목 우선, 스크롤하면 취소).
 - 표시 이름은 NFC, 파일을 여는 경로는 원본(NFD 일 수 있음) 그대로.
 """
@@ -20,7 +20,7 @@ from pathlib import Path
 
 from PySide6.QtCore import (
     QAbstractListModel, QEvent, QItemSelection, QItemSelectionModel as SM, QModelIndex, QMimeData, QObject, QPoint, QPointF, QRect, QRectF,
-    QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, Signal,
+    QRunnable, QSize, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
     QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QImageReader, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from ..media import Sequence, classify, disp, natural_key
 from . import actions as AC
 from . import fileops, places, shellmenu, theme, thumbs, waveform
+from .daemonpool import DaemonPool
 from .icons import icon
 from .entries import Entry, FolderPrefs, folder_prefs, seq_id, seq_label, split_sequences
 from .i18n import language, tr
@@ -1156,8 +1157,7 @@ class Browser(QWidget):
         self.sort_key, self.sort_desc = "name", False
         self.query = ""
         self.kind_filter = "all"         # 종류 거르기: 폴더·탭을 옮겨도 유지, 저장하지 않아 다시 켜면 「모든 파일」
-        self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(3)
+        self.pool = DaemonPool(3)
 
         # ---- 위 줄: 이동 + 경로 ----
         self.b_back, self.b_fwd, self.b_up = _tb("←", obj="navbtn"), _tb("→", obj="navbtn"), _tb("↑", obj="navbtn")

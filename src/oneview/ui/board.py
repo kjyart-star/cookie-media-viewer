@@ -4,7 +4,7 @@
 - 표시는 단계별 축소본(256·512·1024·2048·4096) 캐시: 화면 배율에 맞는 단계만 백그라운드 스레드에서 만들고, 확대하면 원본(최대 4096)을 읽는다.
 - 모든 변경은 QUndoStack 명령으로 쌓는다(이동·크기·회전·뒤집기·순서·정렬·추가·삭제).
 - 저장 = `.cmvboard` JSON(항목별 경로·위치·크기·회전·뒤집기·z + 보기 상태 + 배경).
-Qt 객체는 화면 스레드에서만 만지고, 이미지 읽기는 QThreadPool 에서 QImage 로만 한다.
+Qt 객체는 화면 스레드에서만 만지고, 이미지 읽기는 작업 스레드(daemonpool)에서 QImage 로만 한다.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import shiboken6
-from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush, QColor, QCursor, QFont, QGuiApplication, QImage, QImageReader, QPainter, QPen, QPixmap, QPolygonF,
     QUndoCommand, QUndoStack,
@@ -35,6 +35,7 @@ from ..media import IMAGE_EXT, VIDEO_EXT, classify, detect_sequence, disp
 from . import actions as AC
 from . import theme, thumbs
 from .board_popup import BoardPopup
+from .daemonpool import DaemonPool
 from .entries import Entry, list_entries
 from .i18n import tr
 
@@ -231,8 +232,7 @@ class BoardLoader(QObject):
 
     def __init__(self):
         super().__init__()
-        self.pool = QThreadPool(self)
-        self.pool.setMaxThreadCount(3)
+        self.pool = DaemonPool(3)
         self._inflight: set = set()
         self._full: OrderedDict = OrderedDict()
         self._flock = threading.Lock()

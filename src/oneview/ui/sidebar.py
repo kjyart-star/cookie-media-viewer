@@ -17,7 +17,7 @@ import unicodedata
 from pathlib import Path, PurePath
 
 from PySide6.QtCore import (
-    QFileSystemWatcher, QObject, QPersistentModelIndex, QPoint, QRect, QRunnable, QSize, QThreadPool, QTimer, Qt, Signal,
+    QFileSystemWatcher, QObject, QPersistentModelIndex, QPoint, QRect, QRunnable, QSize, QTimer, Qt, Signal,
 )
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette, QPen, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView, QMenu, QStyle, QStyledItemDelegate, QTreeView, QVBoxLayout, QWidget
@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QAbstractItemView, QMenu, QStyle, QStyledItemDeleg
 from ..media import disp
 from . import actions as AC
 from . import fileops, places, shellmenu
+from .daemonpool import DaemonPool
 from .i18n import language, tr
 from .icons import icon
 from .promo import Promo
@@ -198,9 +199,8 @@ class Sidebar(QWidget):
         self._walk = False                          # 현재 폴더까지 펼치는 중
         self._jobs: dict[int, QPersistentModelIndex] = {}
         self._jid = 0
-        self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(3)
-        self._bridge = _Bridge(self)
+        self._pool = DaemonPool(3)
+        self._bridge = _Bridge()          # 부모 없음: 창이 닫힌 뒤에 끝난 작업도 살아 있는 객체로 신호를 보낸다
         self._bridge.done.connect(self._scanned)
 
         self.model = QStandardItemModel(self)
