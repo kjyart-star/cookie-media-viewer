@@ -29,7 +29,7 @@ jobs:
           gh release download -R zhongfly/mpv-winbuild -p 'mpv-dev-x86_64-2*.7z' -D dl
           7z x -y (Get-ChildItem dl/*.7z | Select-Object -First 1).FullName -odl/x | Out-Null
           $env:PATH = "$PWD\dl\x;$env:PATH"
-          uv run python diag/run.py "${{ matrix.states }}" "base,one,vs,vs+one" "R,L,TL"
+          uv run python diag/run.py "${{ matrix.states }}" "base,flash,freeze,vs+freeze" "R,L,TL"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

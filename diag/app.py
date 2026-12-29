@@ -115,8 +115,13 @@ def resized(self, e):
     _rs(self, e)
     if "slow" in opts:      # 양성 대조: 그리기가 늦을 때 화면에 무엇이 보이는지
         time.sleep(0.06)
-    if "freeze" in opts:
+    down = u.GetAsyncKeyState(1) & 0x8000       # 끄는 동안에만(기준 화면은 정상이어야 한다)
+    if "freeze" in opts and down:
         time.sleep(0.4)
+    if "flash" in opts:         # 진짜 깜박임: 세 번에 한 번 흰 판을 덮은 채 그려서 내보낸다
+        flash.setGeometry(self.rect())
+        flash.setVisible(bool(down) and len(log["resize"]) % 3 == 0)
+        flash.raise_()
 
 
 MainWindow.resizeEvent = resized
@@ -131,6 +136,11 @@ for i in range(12):
 pngs = sorted(med.glob("*.png"))
 vid = ROOT / "diag" / "v.mp4"
 win = MainWindow()
+from PySide6.QtWidgets import QWidget  # noqa: E402
+
+flash = QWidget(win)
+flash.setStyleSheet("background: white")
+flash.hide()
 win.setGeometry(110, 90, 820, 540)
 win.set_always_on_top(True)
 win.show()
