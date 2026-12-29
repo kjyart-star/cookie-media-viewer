@@ -236,8 +236,10 @@ jobs:
       - name: SHA256SUMS.txt 만들기
         shell: pwsh
         run: |
-          $f = Get-Item "dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}.exe"
-          $line = "$((Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower())  $($f.Name)`n"
+          # 브라우저로 받는 사람용 zip(exe 를 그대로 담음). 자동 업데이트는 exe 를 쓴다.
+          $base = "dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}"
+          Compress-Archive -Path "$base.exe" -DestinationPath "$base.zip" -Force
+          $line = (Get-Item "$base.exe", "$base.zip" | ForEach-Object { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n" }) -join ""
           [System.IO.File]::WriteAllText((Join-Path $PWD "dist/SHA256SUMS.txt"), $line, [System.Text.UTF8Encoding]::new($false))
           Get-Content dist/SHA256SUMS.txt
 
@@ -252,7 +254,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}.exe
+          files: |
+            dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}.exe
+            dist/CookieMediaViewer-Setup-${{ steps.ver.outputs.version }}.zip
 
       - name: 릴리스의 SHA256SUMS.txt 에 윈도우 줄 합치기 (태그일 때)
         if: startsWith(github.ref, 'refs/tags/v')
