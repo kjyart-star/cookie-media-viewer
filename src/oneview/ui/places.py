@@ -4,6 +4,9 @@
   pn_favs         사용자가 추가한 즐겨찾기(경로 문자열 목록, 추가 순서)
   pn_recent_dirs  최근에 연 폴더(최신이 앞, 최대 RECENT_MAX 개)
 바뀌면 `hub.changed` 가 울려 열려 있는 쪽이 목록을 다시 그린다.
+
+사이드바의 디스크 확인은 작업 스레드(`_lookup`)에서 한다: 화면은 마지막 결과를 바로 그리고, 달라지면 `hub.changed` 로 다시 그린다.
+다시 확인하는 것은 `recheck()` 를 부를 때뿐이다(폴더 이동만으로는 드라이브를 다시 조회하지 않는다).
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import sys
 import threading
 import time
 import unicodedata
+from functools import partial
 from pathlib import Path
 
 from urllib.parse import unquote, urlsplit
@@ -67,13 +71,17 @@ def recent_dirs(cfg) -> list[str]:
 def note_dir(cfg, folder):
     if cfg is None:
         return
-    r = [x for x in recent_dirs(cfg) if x != str(folder) and is_dir(x)]
+    key = ("dir", str(folder))
+    _fresh.discard(key)                    # 지금 연 폴더만 다시 확인한다
+    if not known_dir(folder):
+        _cache.pop(key, None)
+    r = [x for x in recent_dirs(cfg) if x != str(folder) and known_dir(x)]
     cfg.setValue(RECENT_KEY, ([str(folder)] + r)[:RECENT_MAX])
     hub.changed.emit()
 
 
 def prune_recent(cfg) -> int:
-    """최근 폴더 저장 목록에서 없어진 경로를 지운다(시작할 때 한 번). 지운 개수를 돌려준다."""
+    """최근 폴더 저장 목록에서 없어진 경로를 지운다(점검용, 부른 스레드에서 확인). 지운 개수를 돌려준다."""
     if cfg is None:
         return 0
     old = recent_dirs(cfg)
@@ -92,6 +100,67 @@ def is_dir(p) -> bool:
 
 def readable(p) -> bool:
     return is_dir(p) and os.access(str(p), os.R_OK | os.X_OK)
+
+
+# ---------- 작업 스레드 확인 ----------
+_cache: dict = {}                  # 키 -> 마지막 결과
+_fresh: set = set()                # 마지막 recheck() 뒤에 이미 요청한 키(GUI 스레드에서만)
+_running: dict = {}                # 도는 중인 키 -> 끝나고 한 번 더 할지
+_lock = threading.Lock()
+
+
+def _lookup(key, fn, default):
+    """마지막 결과(없으면 default)를 바로 돌려주고, 아직 요청하지 않았으면 작업 스레드에서 fn 을 부른다.
+    키마다 스레드는 하나뿐이라 응답 없는 드라이브가 있어도 쌓이지 않고, 데몬이라 종료를 막지 않는다."""
+    if key not in _fresh:
+        _fresh.add(key)
+        with _lock:
+            busy = key in _running
+            _running[key] = busy
+        if not busy:
+            threading.Thread(target=_work, args=(key, fn, default), name="oneview-places", daemon=True).start()
+    return _cache.get(key, default)
+
+
+def _work(key, fn, default):
+    while True:
+        old = _cache.get(key, default)
+        try:
+            got = fn()
+        except Exception:      # 확인 실패: 지금 값 그대로
+            got = old
+        _cache[key] = got
+        if got != old:
+            try:
+                hub.changed.emit()
+            except RuntimeError:     # 앱이 끝나는 중
+                pass
+        with _lock:
+            if not _running[key]:
+                del _running[key]
+                return
+            _running[key] = False
+
+
+def recheck():
+    """드라이브를 꽂고 뺐거나 창이 다시 활성화됐을 때: 보이는 쪽이 다시 그리면서 새로 확인한다."""
+    _fresh.clear()
+    hub.changed.emit()
+
+
+def _stat(p) -> tuple[bool, bool]:
+    there = is_dir(p)
+    return there, there and os.access(str(p), os.R_OK | os.X_OK)
+
+
+def dir_state(p) -> tuple[bool, bool]:
+    """(폴더인가, 읽을 수 있는가). 확인 전에는 둘 다 참으로 본다."""
+    return _lookup(("dir", str(p)), partial(_stat, p), (True, True))
+
+
+def known_dir(p) -> bool:
+    """확인해 둔 결과만 본다(디스크를 읽지 않는다)."""
+    return _cache.get(("dir", str(p)), (True, True))[0]
 
 
 def parse_finder_favorites(raw, skip=()) -> list[tuple[str, Path]]:
@@ -200,6 +269,20 @@ def finder_favorites() -> list[tuple[str, Path]]:
 
 def standard_places() -> list[tuple[str, str, Path]]:
     """기본 폴더: (키, 표시 이름, 경로) — 홈·문서·데스크탑·응용 프로그램(맥)·다운로드·동영상·사진 중 있는 것"""
+    return [x for x in _standard_candidates() if is_dir(x[2])]
+
+
+def cached_standard_places() -> list[tuple[str, str, Path, bool]]:
+    """사이드바용: 디스크를 기다리지 않는 (키, 표시 이름, 경로, 읽기 가능)."""
+    out = []
+    for key, name, path in _standard_candidates():
+        there, ok = dir_state(path)
+        if there:
+            out.append((key, name, path, ok))
+    return out
+
+
+def _standard_candidates() -> list[tuple[str, str, Path]]:
     out: list[tuple[str, str, Path]] = []
     SP = QStandardPaths
     spec = [("home", SP.writableLocation(SP.HomeLocation)),
@@ -211,7 +294,7 @@ def standard_places() -> list[tuple[str, str, Path]]:
              ("movies", SP.writableLocation(SP.MoviesLocation)),
              ("pictures", SP.writableLocation(SP.PicturesLocation))]
     for key, d in spec:
-        if d and is_dir(d) and all(Path(d) != q for _k, _n, q in out):
+        if d and all(Path(d) != q for _k, _n, q in out):
             out.append((key, tr(f"fav.{key}"), Path(d)))
     return out
 
@@ -233,44 +316,103 @@ def volumes() -> list[tuple[str, Path]]:
 
 
 def locations() -> list[tuple[str, str, Path]]:
-    """사이드바 「위치」: (종류, 표시 이름, 경로). 종류 = disk | external | network | cloud.
-    QStorageInfo 로 마운트된 볼륨(내장·외장·네트워크), 맥은 iCloud Drive 와 ~/Library/CloudStorage 의 클라우드 폴더.
-    준비 안 된 볼륨·가상 볼륨(/System/Volumes/* 등)은 뺀다."""
-    out: list[tuple[str, str, Path]] = []
+    """사이드바 「위치」: (종류, 표시 이름, 경로). 종류 = disk | external | network | cloud | trash.
+    마운트된 볼륨(내장·외장·네트워크), 맥은 iCloud Drive 와 ~/Library/CloudStorage 의 클라우드 폴더.
+    준비 안 된 볼륨·가상 볼륨(/System/Volumes/* 등)은 뺀다. 부른 스레드에서 모두 확인한다(사이드바는 cached_locations)."""
+    return [(k, n, p) for k, n, p, _ok in _merge([_volume(r) for r in _roots()] + _extras())]
+
+
+def cached_locations() -> list[tuple[str, str, Path, bool]]:
+    """locations() 의 마지막 결과 + 읽기 가능 여부. 드라이브마다 따로 확인해 하나가 멈춰도 나머지는 나온다."""
+    got = [_lookup(("vol", r), partial(_volume, r), None) for r in _lookup("roots", _roots, [])]
+    return _merge(got + _lookup("extra", _extras, []))
+
+
+def _merge(entries) -> list[tuple[str, str, Path, bool]]:
     seen: set[str] = set()
+    out = []
+    for e in entries:
+        if e is None or e[2] in seen:
+            continue
+        kind, name, key, path, ok = e
+        seen.add(key)
+        out.append((kind, tr("sb.trash") if kind == "trash" else name, path, ok))
+    return out
+
+
+def _entry(kind, name, path):
+    """(종류, 이름, 중복 판정 키, 경로, 읽기 가능) 또는 폴더가 아니면 None"""
+    if not is_dir(path):
+        return None
+    try:
+        key = str(Path(path).resolve())
+    except OSError:
+        key = str(path)
+    return kind, disp(name), key, Path(path), os.access(str(path), os.R_OK | os.X_OK)
+
+
+def _roots() -> list[str]:
+    """볼륨 뿌리 목록. 볼륨 안은 건드리지 않는다(멈춘 드라이브가 있어도 바로 돌아온다)."""
+    if sys.platform.startswith("win"):
+        return [fi.absoluteFilePath() for fi in QDir.drives()]
+    if sys.platform == "darwin":
+        try:
+            names = sorted(os.listdir("/Volumes"))
+        except OSError:
+            names = []
+        return ["/"] + [f"/Volumes/{n}" for n in names]
+    return [v.rootPath() for v in QStorageInfo.mountedVolumes()]
+
+
+def _volume_info(root: str) -> tuple[str, str] | None:
+    """(표시 이름, 파일 시스템) 또는 준비 안 됨이면 None.
+    PySide 의 QStorageInfo 생성자는 GIL 을 놓지 않아 작업 스레드에서 불러도 화면이 멈춘다 -> 느릴 수 있는 곳은 ctypes 로 직접."""
+    if sys.platform.startswith("win"):
+        import ctypes as C
+
+        k32 = C.windll.kernel32
+        label, fs = C.create_unicode_buffer(261), C.create_unicode_buffer(261)
+        k32.SetThreadErrorMode(1, None)     # SEM_FAILCRITICALERRORS: 빈 카드 리더에 「디스크를 넣으세요」 창을 띄우지 않는다
+        if not k32.GetVolumeInformationW(C.c_wchar_p(root.replace("/", "\\")), label, 261, None, None, None, fs, 261):
+            return None
+        return label.value or root, fs.value.lower()
+    if sys.platform == "darwin":
+        import ctypes as C
+
+        libc = C.CDLL(None)
+        statfs = getattr(libc, "statfs$INODE64", None) or libc.statfs
+        buf = C.create_string_buffer(4096)     # struct statfs: f_fstypename[16] 는 72번째 바이트부터
+        if statfs(os.fsencode(root), buf) != 0:
+            return None
+        fs = buf.raw[72:88].split(b"\0")[0].decode(errors="ignore").lower()
+        if root == "/":                        # 시작 디스크만 QStorageInfo 로 이름을 읽는다(로컬이라 멈추지 않는다)
+            return QStorageInfo(root).name() or "Macintosh HD", fs
+        return Path(root).name, fs
+    v = QStorageInfo(root)
+    if not (v.isValid() and v.isReady()):
+        return None
+    return v.displayName() or root, bytes(v.fileSystemType()).decode(errors="ignore").lower()
+
+
+def _volume(root: str):
+    mac = sys.platform == "darwin"
+    info = _volume_info(root)
+    if info is None:
+        return _entry("external", Path(root).name, root) if mac and root != "/" else None
+    name, fs = info
+    net = "nfs" in fs or fs in ("smbfs", "afpfs", "webdav", "cifs")
+    internal = root == "/" or (not mac and root[:2].upper() == "C:")
+    return _entry("network" if net else ("disk" if internal else "external"), name, root)
+
+
+def _extras() -> list:
+    """볼륨이 아닌 위치: 클라우드 폴더·휴지통"""
+    out: list = []
 
     def add(kind, name, path):
-        try:
-            key = str(Path(path).resolve())
-        except OSError:
-            key = str(path)
-        if key in seen or not is_dir(path):
-            return
-        seen.add(key)
-        out.append((kind, disp(name), Path(path)))
+        out.append(_entry(kind, name, path))
 
-    mac = sys.platform == "darwin"
-    for v in QStorageInfo.mountedVolumes():
-        try:
-            if not (v.isValid() and v.isReady()):
-                continue
-            root = v.rootPath()
-            if mac and not (root == "/" or root.startswith("/Volumes/")):
-                continue
-            fs = bytes(v.fileSystemType()).decode(errors="ignore").lower()
-            net = "nfs" in fs or fs in ("smbfs", "afpfs", "webdav", "cifs")
-            name = v.displayName() or v.name() or root
-            if mac and root == "/":
-                name = v.name() or "Macintosh HD"
-            internal = root == "/" or (not mac and root[:2].upper() == "C:")
-            kind = "network" if net else ("disk" if internal else "external")
-            add(kind, name, root)
-        except (OSError, UnicodeError):
-            continue
-    if mac:
-        # /Volumes 안의 마운트(위에서 빠진 것 포함)
-        for n, p in volumes():
-            add("external", n, p)
+    if sys.platform == "darwin":
         home = Path.home()
         add("cloud", "iCloud Drive", home / "Library" / "Mobile Documents" / "com~apple~CloudDocs")
         try:
@@ -283,7 +425,7 @@ def locations() -> list[tuple[str, str, Path]]:
         try:
             with os.scandir(trash):        # 권한(전체 디스크 접근)이 없으면 보이지 않는다
                 pass
-            add("trash", tr("sb.trash"), trash)
+            add("trash", "", trash)      # 이름은 _merge 에서(언어가 바뀌면 따라가게)
         except OSError:
             pass
     elif sys.platform.startswith("win"):
@@ -291,4 +433,4 @@ def locations() -> list[tuple[str, str, Path]]:
             d = os.environ.get(k)
             if d:
                 add("cloud", Path(d).name or "OneDrive", d)
-    return out
+    return [e for e in out if e is not None]
