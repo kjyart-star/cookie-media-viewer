@@ -14,6 +14,9 @@ jobs:
         include:
           - {dir: Blender3.6, ver: 3.6.0}
           - {dir: Blender3.3, ver: 3.3.0}
+          - {dir: Blender4.0, ver: 4.0.0}
+          - {dir: Blender4.2, ver: 4.2.0}
+          - {dir: Blender5.0, ver: 5.0.1}
     env:
       PYTHONUTF8: "1"
       PYTHONIOENCODING: utf-8

@@ -42,6 +42,7 @@ def one(src: Path, tmp: Path, prof: bool):
     t = json.loads(js.read_text()) if prof else {}
     if t:
         t["exit"] = ended - t.pop("end")
+    print('   ', {k: hashlib.sha1(v.tobytes()).hexdigest()[:6] for k, v in m.arr.items()}, m.meta['tris'], [round(x, 3) for b in m.meta['bounds'] for x in b])
     h = hashlib.sha1()
     for k in sorted(m.arr):
         h.update(k.encode() + m.arr[k].tobytes())
