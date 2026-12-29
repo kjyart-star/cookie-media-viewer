@@ -2778,6 +2778,7 @@ check("단축키 표: 이름 바꾸기 윈도우 F2·맥 없음, 휴지통 윈�
 
 # 최근 폴더: 없는 폴더는 사이드바에 안 보이고 저장 목록에서도 빠진다
 win.cfg.setValue(PL_.RECENT_KEY, [str(FOD), "/nonexistent/zzz_gone", "/nonexistent/yyy"])
+wait(lambda: len(sb_._rows()["recent"]) == 1)     # 있는지는 작업 스레드가 확인한다
 _rows = sb_._rows()["recent"]
 check("최근: 존재하지 않는 폴더는 사이드바 행에서 제외", [str(r[2]) for r in _rows] == [str(FOD)], str([str(r[2]) for r in _rows]))
 sb_.load(win.cfg); wait(lambda: not any(PL_.known_dir(x) for x in ("/nonexistent/zzz_gone", "/nonexistent/yyy")))
