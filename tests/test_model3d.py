@@ -482,7 +482,7 @@ def test_blend_convert_reports_stage_times(tmp_path, monkeypatch):
     m = load(tmp_path / "a.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
     with (tmp_path / "good").open("wb") as f:
         wire.write(f, "model", m.meta, m.arr)
-    fake_blender(monkeypatch, f"mark('start'); print('다른 글'); time.sleep(0.3); mark('open'); print('CMV+ mesh 0.1 tris 1')\n"
+    fake_blender(monkeypatch, f"mark('start'); print('Info: other'); time.sleep(0.3); mark('open'); print('CMV+ mesh 0.1 tris 1')\n"
                               f"open(sys.argv[1], 'wb').write(open({str(tmp_path / 'good')!r}, 'rb').read()); mark('save')")
     dst = tmp_path / "c" / "k.1.cmv3d"
     got = blend.convert(tmp_path / "a.blend", dst).meta["stages"]
