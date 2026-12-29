@@ -23,6 +23,8 @@ def grid(name, n, k=0.0):
     me.vertices.add(len(co)); me.vertices.foreach_set("co", co.ravel())
     me.loops.add(len(q)); me.loops.foreach_set("vertex_index", q)
     me.polygons.add(n * n); me.polygons.foreach_set("loop_start", np.arange(0, 4 * n * n, 4, dtype=np.int32))
+    if bpy.app.version < (3, 6):
+        me.polygons.foreach_set("loop_total", np.full(n * n, 4, np.int32))
     uv = me.uv_layers.new(name="UV")
     uv.data.foreach_set("uv", co[q][:, :2].ravel())
     me.update(calc_edges=True); me.validate()
@@ -85,8 +87,11 @@ def geonodes():
     src = obj(grid("screw", 8)); src.data.materials.append(mat("x"))
     pts = obj(grid("base", 70), (0, 0, 2)); pts.scale = (50, 50, 1)
     g = bpy.data.node_groups.new("gn", "GeometryNodeTree")
-    g.interface.new_socket("G", in_out="INPUT", socket_type="NodeSocketGeometry")
-    g.interface.new_socket("G", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    if hasattr(g, "interface"):
+        g.interface.new_socket("G", in_out="INPUT", socket_type="NodeSocketGeometry")
+        g.interface.new_socket("G", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    else:
+        g.inputs.new("NodeSocketGeometry", "G"); g.outputs.new("NodeSocketGeometry", "G")
     N = g.nodes.new
     a, z, i, oi = N("NodeGroupInput"), N("NodeGroupOutput"), N("GeometryNodeInstanceOnPoints"), N("GeometryNodeObjectInfo")
     oi.inputs["Object"].default_value = src
@@ -137,7 +142,9 @@ def shaders():
         p = next(x for x in nt.nodes if x.type == "BSDF_PRINCIPLED")
         prev = nt.nodes.new("ShaderNodeTexNoise")
         for _k in range(8):
-            x = nt.nodes.new("ShaderNodeMix"); x.data_type = "RGBA"
+            x = nt.nodes.new("ShaderNodeMix" if bpy.app.version >= (3, 4) else "ShaderNodeMixRGB")
+            if x.type == "MIX":
+                x.data_type = "RGBA"
             for s in [s for s in x.inputs if s.enabled]:
                 nt.links.new(prev.outputs[0], s)
             prev = x
