@@ -82,7 +82,9 @@ def test_hidden_in_table_shown_in_grid(env, act):
     settle()
     assert _shown(b) == [False, False]
     b.set_view_kind("grid")
-    assert _shown(b) == [True, True]
+    assert _shown(b) == [True, True], (f"창 {b.width()} 위 줄 {b.topw.width()} 묶음 {b.barw.sizeHint().width()} 언어 {language()} "
+                                       f"글꼴 {b.font().toString()} 폭(가나다) {b.fontMetrics().horizontalAdvance('가나다')} "
+                                       f"dpi {b.logicalDpiX()}")
 
 
 def test_table_view_restored_at_start(env, tmp_path):

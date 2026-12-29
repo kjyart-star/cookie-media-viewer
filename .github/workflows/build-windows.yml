@@ -79,8 +79,17 @@ jobs:
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv run pytest -q
 
+      - name: 단위 시험이 실패했으면 순서 영향 확인(따로·앞 시험과 함께)
+        if: failure()
+        shell: pwsh
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run pytest -q tests/test_size_control.py
+          uv run pytest -q tests/test_shellmenu.py tests/test_size_control.py
+          uv run pytest -q tests/test_seqmode.py tests/test_size_control.py
+
       - name: 고치기 전(v0.2.15) 뒤로·앞으로 동작 비교 - 결과만 본다
-        if: github.event_name == 'workflow_dispatch'
+        if: always() && github.event_name == 'workflow_dispatch'
         continue-on-error: true
         shell: pwsh
         timeout-minutes: 6
@@ -94,6 +103,7 @@ jobs:
           uv run python build/old/scripts/winnavcheck.py --report-only
 
       - name: 마우스 뒤로·앞으로 실제 창 점검 (scripts/winnavcheck.py) - 실패하면 빌드 실패
+        if: ${{ !cancelled() }}
         shell: pwsh
         timeout-minutes: 8
         env:
