@@ -273,6 +273,9 @@ def read_until(p, word: str) -> str:
 
 def main() -> int:
     fails = []
+    full = wintypes.BOOL()          # 「끄는 동안 창 내용 표시」가 꺼진 PC(서버)는 놓을 때만 크기가 바뀐다 -> 도는 동안만 켠다
+    user32.SystemParametersInfoW(0x0026, 0, ctypes.byref(full), 0)
+    user32.SystemParametersInfoW(0x0025, 1, None, 0)
     back = spawn("--child", "backdrop")
     time.sleep(3)
     try:
@@ -297,6 +300,7 @@ def main() -> int:
                 p.wait(20)
     finally:
         back.kill()
+        user32.SystemParametersInfoW(0x0025, full.value, None, 0)
     print("실패:" if fails else "모두 통과", *fails)
     return 1 if fails else 0
 
