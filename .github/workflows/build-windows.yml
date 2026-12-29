@@ -120,6 +120,15 @@ jobs:
           uv run python scripts/pathcheck.py
           if ($LASTEXITCODE -ne 0) { throw "pathcheck 실패: 한글·일본어·공백·괄호 경로를 못 연다" }
 
+      - name: 창 크기 조절 깜박임 점검 (scripts/winresizecheck.py) - 실패하면 빌드 실패
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run python scripts/winresizecheck.py --software
+          if ($LASTEXITCODE -ne 0) { throw "winresizecheck 실패: 창 크기를 바꾸는 동안 깜박임이 나온다(또는 측정이 안 된다)" }
+
       - name: 아이콘·확장자 연결 항목 생성
         shell: pwsh
         run: |
