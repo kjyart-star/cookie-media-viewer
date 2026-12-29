@@ -64,11 +64,20 @@ jobs:
             }
             Write-Host "RESULT $label : 충돌 $got/$n"
           }
-          $env:PYTHONMALLOC = "debug"; Run "mdebug" "scripts/diag_probe.py" "noread" 4
-          Remove-Item Env:PYTHONMALLOC
-          if (Test-Path "$dbg\gflags.exe") { & "$dbg\gflags.exe" /p /enable python.exe /full } else { Write-Host "gflags 없음" }
-          $env:PYTHONMALLOC = "malloc"; Run "pageheap" "scripts/diag_probe.py" "noread" 4
-          $env:DIAG_PUMP = "1"; $env:DIAG_MV = "1"; Run "pageheap3d" "scripts/diag_probe.py" "noread" 4
+          if (Test-Path "$dbg\gflags.exe") { & "$dbg\gflags.exe" /p /enable python.exe /full }
+          $env:PYTHONMALLOC = "malloc"; $env:DIAG_DUMP = "1"; $env:DIAG_PUMP = "1"
+          $all = @()
+          foreach ($mv in @('', '1')) {
+            $env:DIAG_MV = $mv
+            $t = "$env:RUNNER_TEMP\h$mv"
+            $env:ONEVIEW_SETTINGS_DIR = "$t\cfg"; $env:ONEVIEW_THUMB_DIR = "$t\th"; $env:ONEVIEW_CACHE_DIR = "$t\ca"
+            $o = & "$dbg\cdb.exe" -hd -o -g -G -c "r;kn 8;u @rip-40 @rip;!ext.heap -p -a @rcx;!ext.heap -p -a @rax;!ext.heap -p -a @rbx;q" $py scripts/diag_probe.py noread "$t\d" stuck 2>&1
+            Write-Host "=========== mv=$mv"
+            $o | Where-Object { $_ -notmatch 'ModLoad|NatVis|^DICT' } | Select-Object -Last 150
+            Write-Host "--- DICT 마지막 줄"
+            $o | Where-Object { $_ -match '^DICT' } | Select-Object -Last 3
+            $o | Out-File "C:\dumps\cdb$mv.txt" -Encoding utf8
+          }
 
       - uses: actions/upload-artifact@v4
         if: always()
