@@ -434,6 +434,33 @@ def test_blend_conversion_result_replaces_preview(view, monkeypatch):
     assert not view.model.meta.get("preview_only") and not view.status.isVisible() and view.model.meta["app"] == "Blender 5.0"
 
 
+def test_blend_elapsed_seconds_timeout_reason_and_log(view, monkeypatch):
+    import threading
+    go, logged = threading.Event(), []
+
+    def convert(src, dst, started):
+        go.wait(8)
+        raise model_view.ModelError("blender_timeout", "code 1 start 0.4 stuck 179.6")
+    monkeypatch.setattr(model_view, "log", logged.append)
+    monkeypatch.setattr(blend, "find_blender", lambda: ("x", (5, 0)))
+    monkeypatch.setattr(blend, "convert", convert)
+    view._busy.setInterval(20)
+    view.open(view.path)
+    m = box(preview_only=True, app="Blender 5.0", format="BLEND")
+    view._on_message(view._id, "model", m.meta, {})
+    assert view.status.text().endswith(" 0초")
+    view._since -= 75
+    QTest.qWait(60)
+    assert view.status.text() == i18n.STR["m3d.blend.busy"][0].format(n=75)
+    go.set()
+    end = time.time() + 5
+    while view._proc is not None and time.time() < end:
+        QTest.qWait(10)
+    QTest.qWait(60)                                      # 끝난 뒤에는 초가 다시 덮어쓰지 않는다
+    assert view.status.text() == i18n.STR["m3d.err.blender_timeout"][0] and not view._busy.isActive() and not view.convert.isVisible()
+    assert logged == ["blend blender_timeout: code 1 start 0.4 stuck 179.6"]
+
+
 def test_language_switch(view):
     i18n.set_language("en")
     try:

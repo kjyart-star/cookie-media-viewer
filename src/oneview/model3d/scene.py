@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -181,6 +182,13 @@ def skin(pos: np.ndarray, jnt: np.ndarray, wgt: np.ndarray, pal: np.ndarray, vec
 
 # ---------------- 텍스처 찾기 ----------------
 _IMAGE_EXT = ("png", "jpg", "jpeg", "tga", "webp", "tif", "tiff", "bmp", "dds", "psd")
+DRIVE_WAIT = 3.0               # 네트워크 드라이브가 이 안에 답하지 않으면 거기 있는 그림은 없는 것으로 본다(초)
+
+
+def _drive_type(drive: str) -> int:
+    import ctypes
+
+    return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\")
 
 
 class TextureFinder:
@@ -191,6 +199,23 @@ class TextureFinder:
         self.base = model.parent
         self.stem = model.stem
         self._index: dict[str, str] | None = None
+        self._drives = {os.path.splitdrive(str(model))[0].upper(): True}
+
+    def _answers(self, path: str) -> bool:
+        """윈도우: 끊긴 네트워크 드라이브(Q: 등)는 파일 하나를 확인하는 데 20초쯤 멈춘다. 드라이브마다 한 번만, 짧게 확인하고 답이 없으면 건너뛴다.
+        이 컴퓨터에 달린 디스크는 잠들어 있다 깨어날 수 있어 끝까지 기다린다."""
+        d = os.path.splitdrive(path)[0].upper()
+        if d not in self._drives:
+            local, done = threading.Event(), threading.Event()
+
+            def ask():
+                if d and _drive_type(d) not in (1, 4):       # 1 없는 드라이브, 4 네트워크
+                    local.set()
+                os.path.exists(d + "/")
+                done.set()
+            threading.Thread(target=ask, daemon=True).start()
+            self._drives[d] = done.wait(DRIVE_WAIT) or local.is_set() and done.wait()
+        return self._drives[d]
 
     @staticmethod
     def _key(name: str) -> str:
@@ -226,7 +251,7 @@ class TextureFinder:
             absolute = s.startswith("/") or s[1:2] == ":"
             p = Path(s) if absolute else self.base / s
             try:
-                if p.is_file():
+                if (not absolute or self._answers(s)) and p.is_file():
                     return str(p)
             except (OSError, ValueError):
                 pass
