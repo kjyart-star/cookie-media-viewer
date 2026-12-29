@@ -11,13 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        states: ["thumbs", "image", "play", "pause", "cmp2", "cmp4", "3d", "board"]
+        run: ["check1", "check2", "pytest"]
     env:
       PYTHONUTF8: "1"
-      PYTHONUNBUFFERED: "1"
-      QT_OPENGL: desktop
-      MESA_GL_VERSION_OVERRIDE: "4.1"
-      MESA_GLSL_VERSION_OVERRIDE: "410"
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -29,9 +25,7 @@ jobs:
           gh release download -R zhongfly/mpv-winbuild -p 'mpv-dev-x86_64-2*.7z' -D dl
           7z x -y (Get-ChildItem dl/*.7z | Select-Object -First 1).FullName -odl/x | Out-Null
           $env:PATH = "$PWD\dl\x;$env:PATH"
-          uv run python diag/run.py "${{ matrix.states }}" "base,flash,freeze,vs+freeze" "R,L,TL"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: out-${{ strategy.job-index }}
-          path: diag/out
+          if ("${{ matrix.run }}" -eq "pytest") { uv run pytest -q; exit $LASTEXITCODE }
+          Measure-Command { uv run python scripts/winresizecheck.py --software | Out-Default } | ForEach-Object { "TIME $($_.TotalSeconds)" }
+          uv run python scripts/winresizecheck.py --software --swap 0 --states image --edges R
+          exit $LASTEXITCODE
