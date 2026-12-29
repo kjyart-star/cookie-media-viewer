@@ -68,6 +68,8 @@ from oneview import qa  # noqa: E402
 from oneview.ui.main_window import MainWindow  # noqa: E402
 
 u = ctypes.WinDLL("user32", use_last_error=True)
+u.GetDC.restype = ctypes.c_void_p
+dwm = ctypes.WinDLL("dwmapi")
 log = {"wm_size": [], "resize": [], "swap": [], "render": [], "paint": [], "posted": [], "comp": []}
 now = time.perf_counter
 _r = cvmod.Player.render
@@ -87,6 +89,12 @@ def native(self, et, msg):
     mm = wintypes.MSG.from_address(int(msg))
     if mm.message == 0x0005:
         log["wm_size"].append(now())
+        if "fill" in opts:      # 양성 대조: 새 크기에 일부러 흰 칠을 하고 화면에 나갈 때까지 기다린다 -> 측정이 잡아야 한다
+            dc = u.GetDC(wintypes.HWND(mm.hWnd))
+            u.FillRect(wintypes.HDC(dc), ctypes.byref(wintypes.RECT(0, 0, 4000, 4000)), wintypes.HBRUSH(6))
+            u.ReleaseDC(wintypes.HWND(mm.hWnd), wintypes.HDC(dc))
+            dwm.DwmFlush()
+            dwm.DwmFlush()
         if "post" in opts:
             u.PostMessageW(mm.hWnd, MSG_UPD, 0, 0)
     elif mm.message == 0x000F:
@@ -107,6 +115,8 @@ def resized(self, e):
     _rs(self, e)
     if "slow" in opts:      # 양성 대조: 그리기가 늦을 때 화면에 무엇이 보이는지
         time.sleep(0.06)
+    if "freeze" in opts:
+        time.sleep(0.4)
 
 
 MainWindow.resizeEvent = resized
@@ -154,7 +164,17 @@ QTimer.singleShot(300, setup)
 cv = win.canvas
 _ab = [0.0]
 cv.aboutToCompose.connect(lambda: _ab.__setitem__(0, now()))
-cv.frameSwapped.connect(lambda: (log["swap"].append(now()), log["comp"].append((now() - _ab[0]) * 1000)))
+
+
+def swapped():
+    if "vs" in opts:            # 실제 GPU 드라이버의 스왑 간격 1 흉내: 버퍼 교체마다 다음 화면 주기까지 GUI 스레드를 막는다
+        dwm.DwmFlush()
+    t = now()
+    log["swap"].append(t)
+    log["comp"].append((t - _ab[0]) * 1000)
+
+
+cv.frameSwapped.connect(swapped)
 hwnd = int(win.winId())
 if "sync" in opts:     # Qt 의 창 프로시저가 WM_SIZE 를 처리한 바로 뒤에 그린다
     cc = ctypes.WinDLL("comctl32")
