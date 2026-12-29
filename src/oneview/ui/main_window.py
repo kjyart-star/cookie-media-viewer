@@ -1785,8 +1785,12 @@ class MainWindow(QMainWindow):
         if n and ref is not None and isinstance(ref.source, Sequence):
             d = n if sec > 0 else -n
             tot = max(1, s.frame_count)
-            fr = max(0, min(tot - 1, s.frame + d))
-            s.seek_frame(fr)
+            if s.playing:
+                fr = max(0, min(tot - 1, s.frame + d))
+                s.seek_frame(fr)
+            else:                       # 정지 중: ◀▶ 와 같은 길(연타해도 누른 만큼)
+                s.step(d)
+                fr = s.target_frame
             first = self._first_number() or 1
             self.overlay.show_osd("seek_f" if d > 0 else "seek_b", tr("osd.frames", v=f"{d:+d}"), fr / max(1, tot - 1),
                                   f"{first + fr} / {first + tot - 1}")

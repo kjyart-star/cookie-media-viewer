@@ -142,6 +142,12 @@ class SyncController(QObject):
         return r[1].frame if r else 0
 
     @property
+    def target_frame(self) -> int:
+        """기준 슬롯이 가고 있는 프레임(화면이 따라오기 전이라도)"""
+        r = self._ref_pair()
+        return r[1].target_frame if r else 0
+
+    @property
     def measured_fps(self) -> float | None:
         """기준 슬롯이 실제로 따라가는 재생 속도(프레임/초, 최근 1초). 정지 0.0, 표본 부족 None."""
         r = self._ref_pair()
@@ -329,12 +335,19 @@ class SyncController(QObject):
         self.seek_time(max(0.0, n - 0.25) / self.fps)  # mpv 는 프레임 사이 시각이면 다음 프레임을 보여 준다
 
     def step(self, delta: int):
-        """프레임 단위 이동(정지 상태로 만든다). ±1 은 mpv 프레임 스텝, 그 이상은 탐색."""
+        """프레임 단위 이동(정지 상태로 만든다). 시퀀스는 목표 프레임으로 탐색, 영상은 ±1 이면 mpv 프레임 스텝, 그 이상은 탐색."""
         if self._playing:
             self.pause()
-        if abs(delta) == 1:
-            for _, p in self._ctl():
-                p.step(delta)
+        ps = self._ctl()
+        if abs(delta) == 1 or all(isinstance(p.source, Sequence) for _, p in ps):
+            # 움직일 여유가 있는 칸이 하나라도 있는 만큼만 옮긴다. 짧은 칸은 끝에 머물되 목표는 같이 가서 어긋나지 않는다
+            room = max((p.frame_count - 1 - p.step_pos if delta > 0 else p.step_pos for _, p in ps), default=0)
+            d = max(0, min(abs(delta), room)) * (1 if delta > 0 else -1)
+            for _, p in ps:
+                if not isinstance(p.source, Sequence):
+                    p.step(delta)
+                elif d:
+                    p.goto(p.step_pos + d)
         else:
             self.seek_time(self.time + delta / self.fps)
         self.changed.emit()

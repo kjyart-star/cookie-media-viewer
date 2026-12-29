@@ -202,6 +202,7 @@ class Player:
         self._seek_rendered = True          # 탐색 뒤 첫 그림이 그려졌는가(restart 를 받으면 False 로)
         self._step_q: queue.Queue[int] = queue.Queue()  # 아직 보내지 않은 프레임 스텝(±1)
         self._step_th: threading.Thread | None = None
+        self._goal: int | None = None       # 시퀀스 프레임 이동의 목표. 비교에서 짧은 쪽이 끝에 머문 동안은 범위 밖일 수 있다
         self.m.event_callback("end-file")(self._on_end_file)
         self.m.event_callback("playback-restart")(self._on_restart)
 
@@ -268,6 +269,7 @@ class Player:
         self.m.reset_file()
         self.m.pause = True
         self.load_id += 1
+        self._goal = None
         self.failed = False
         self._orig_list = self._cache_native = None
         self._apply_opts({"framedrop": framedrop_value(FRAME_ALL["seq" if isinstance(source, Sequence) else "video"])})
@@ -316,7 +318,7 @@ class Player:
         -> 목록 다시 쓰기·pause 토글·탐색이 없이 한 번의 loadfile. 표시용 속성은 새 값으로 미리 채워 두어 그 사이 프레임·시간이 튀지 않게 한다."""
         if not isinstance(self.source, Sequence) or lst is None:
             return False
-        fr = max(0, min(self._seq_len - 1, self.frame))
+        fr = self.target_frame          # 프레임 이동이 도는 중이면 그 목표에서 다시 연다
         keep = {k: self.m._c.get(k) for k in ("dwidth", "dheight", "video-params", "file-size", "track-list")}
         self.m.reset_file()
         self.m._c.update({k: v for k, v in keep.items() if v is not None})
@@ -385,6 +387,7 @@ class Player:
 
     # ---- 재생 ----
     def play(self):
+        self._goal = None
         self.m.pause = False
 
     def pause(self):
@@ -422,12 +425,14 @@ class Player:
 
     def seek(self, seconds: float):
         """절대 위치(초)로 정확히 이동."""
+        self._goal = None
         if self.seekable:
             self._seeking = time.monotonic()
             self.m.command_async("seek", max(0.0, float(seconds)), "absolute+exact")
 
     def seek_fast(self, seconds: float):
         """키프레임 탐색(부정확하지만 빠름) — 타임라인을 끄는 동안 쓴다."""
+        self._goal = None
         if self.seekable:
             self._seeking = time.monotonic()
             self.m.command_async("seek", max(0.0, float(seconds)), "absolute+keyframes")
@@ -437,8 +442,23 @@ class Player:
         n = max(0, int(n))
         self.seek(max(0.0, n - 0.25) / self.fps)
 
+    @property
+    def step_pos(self) -> int:
+        """프레임 이동의 기준: 보낸 목표가 있으면 그것(화면이 아직 못 따라와도 누른 횟수를 잃지 않게), 없으면 지금 프레임"""
+        return self._goal if self._goal is not None else self.frame
+
+    @property
+    def target_frame(self) -> int:
+        return max(0, min(self.frame_count - 1, self.step_pos))
+
+    def goto(self, n: int):
+        """시퀀스 프레임 이동. mpv 는 밀린 절대 탐색 중 마지막 것만 남기므로 연타해도 뒤처지지 않는다.
+        모든 프레임이 키프레임이라 키프레임 탐색 한 번(프레임 안쪽 시각 -> 내림)이면 정확히 닿는다."""
+        self.seek_fast((max(0, min(self.frame_count - 1, n)) + 0.25) / self.fps)
+        self._goal = n
+
     def step(self, delta: int):
-        """프레임 스텝. mpv 는 앞 스텝이 끝나기 전(또는 탐색 결과가 그려지기 전)에 온 스텝을 버린다. 예전엔 호출 사이의 동기
+        """프레임 스텝(영상). mpv 는 앞 스텝이 끝나기 전(또는 탐색 결과가 그려지기 전)에 온 스텝을 버린다. 예전엔 호출 사이의 동기
         속성 읽기가 우연히 간격을 벌렸다 -> 작업 스레드가 스텝을 한 번에 하나씩, 그림이 그려진 뒤 다음을 보낸다(GUI 는 안 기다림)."""
         if delta == 0:
             return
