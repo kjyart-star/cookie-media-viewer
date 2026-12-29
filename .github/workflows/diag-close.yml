@@ -44,25 +44,25 @@ jobs:
           New-ItemProperty $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
           New-ItemProperty $k -Name DumpCount -Value 20 -PropertyType DWord -Force | Out-Null
 
-      - name: 고친 시험 반복 (20회 x 10개)
+      - name: 반복 실행
         shell: pwsh
         run: |
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv sync
-          $bad = 0
-          foreach ($i in 1..20) {
-            $o = uv run pytest -q tests/test_close_during_scan.py 2>&1
-            if ($LASTEXITCODE -ne 0) { $bad++; if ($bad -le 2) { $o | Select-Object -Last 30 } }
-            Write-Host "RUN $i : $($o | Select-String 'passed|failed' | Select-Object -Last 1)"
-          }
-          Write-Host "FIXED 실패한 회차 $bad/20"
+          uv run python scripts/diag_close.py 30 "T-sidebar-stuck=src:sidebar:stuck+DIAG_SCRIPT=tests/close_scan_probe.py" "T-sidebar-release=src:sidebar:release+DIAG_SCRIPT=tests/close_scan_probe.py" "T-browser-stuck=src:browser:stuck+DIAG_SCRIPT=tests/close_scan_probe.py" "T-texture-stuck=src:texture:stuck+DIAG_SCRIPT=tests/close_scan_probe.py" "T-thumbs-stuck=src:thumbs:stuck+DIAG_SCRIPT=tests/close_scan_probe.py" "nopump=src:noread:stuck" "nopump-lazy0=src:noread:stuck+PYSIDE6_OPTION_LAZY=0" "nopump-mdebug=src:noread:stuck+PYTHONMALLOC=debug" "T-sidebar-lazy0=src:sidebar:stuck+DIAG_SCRIPT=tests/close_scan_probe.py+PYSIDE6_OPTION_LAZY=0"
 
-      - name: 전체 pytest
+      - name: 앱 코드 없는 최소 재현
         if: always()
         shell: pwsh
         run: |
-          $env:PATH = "$PWD\build\libmpv;$env:PATH"
-          uv run pytest -q
+          foreach ($v in @(@('gl',''),@('plain',''),@('gl','0'))) {
+            $env:PYSIDE6_OPTION_LAZY = $v[1]; $bad = 0
+            foreach ($i in 1..40) {
+              $o = uv run python scripts/diag_minimal.py $v[0] 2>&1
+              if ($LASTEXITCODE -ne 0) { $bad++; if ($bad -eq 1) { $o | Select-Object -Last 8 } }
+            }
+            Write-Host "MIN $($v[0]) lazy=$($v[1]) : 충돌 $bad/40"
+          }
 
       - name: 네이티브 스택(cdb)
         if: always()

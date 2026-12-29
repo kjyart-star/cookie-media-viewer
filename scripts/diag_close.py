@@ -22,7 +22,7 @@ for spec in sys.argv[2:]:
                        ONEVIEW_SETTINGS_DIR=d + "/cfg", ONEVIEW_THUMB_DIR=d + "/th", ONEVIEW_CACHE_DIR=d + "/ca")
             env.update(x.split("=", 1) for x in extra)
             try:
-                r = subprocess.run([sys.executable, str(HERE / "diag_probe.py"), case, d, mode], env=env, timeout=40,
+                r = subprocess.run([sys.executable, env.get("DIAG_SCRIPT") or str(HERE / "diag_probe.py"), case, d, mode], env=env, timeout=40,
                                    capture_output=True, text=True, encoding="utf-8", errors="replace")
                 code, out, err = r.returncode, r.stdout, r.stderr
             except subprocess.TimeoutExpired:
