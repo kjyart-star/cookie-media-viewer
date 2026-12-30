@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 ACCENT = "#e8a33d"
+SELECT_LINE = "#d1a768"   # 「선택됨」 테두리 선 전용(채도를 낮춘 강조색). 단추·글자·강조 바탕은 ACCENT 그대로
 BG0 = "#0f0f11"   # 창 바탕·메뉴 막대
 BG1 = "#17171a"   # 패널
 BG2 = "#1f1f23"   # 입력·버튼 바탕

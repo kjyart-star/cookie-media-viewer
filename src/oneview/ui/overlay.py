@@ -215,7 +215,7 @@ class SlotOverlay(QWidget):
                 self._pill(p, rect.left() + 8, rect.top() + 8, self.slot_text(a), a == cv.active_slot and multi,
                            maxw=rect.width(), slot=a)
             if multi and a == cv.active_slot:
-                self._frame(p, rect, theme.ACCENT, 2)
+                self._frame(p, rect, theme.SELECT_LINE, 2)
             elif multi:
                 self._frame(p, rect, theme.LINE, 1)
             if self.drop_slot == a:
@@ -369,7 +369,7 @@ class SlotOverlay(QWidget):
             if self.show_labels and cv.player(i):
                 self._pill(p, r.left() + 8, r.top() + 8, self.slot_text(i), i == cv.active_slot, maxw=r.width(), slot=i)
             if i == cv.active_slot:
-                self._frame(p, r, theme.ACCENT, 2)
+                self._frame(p, r, theme.SELECT_LINE, 2)
             if self.drop_slot == i:
                 c = QColor(theme.ACCENT)
                 c.setAlpha(60)

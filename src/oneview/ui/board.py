@@ -849,7 +849,7 @@ class BoardView(QGraphicsView):
         p.resetTransform()
         vt = self.viewportTransform()
         sel = b.selected()
-        pen = QPen(QColor(theme.ACCENT), 1.5)
+        pen = QPen(QColor(theme.SELECT_LINE), 1.5)
         for it in sel:
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
@@ -857,7 +857,7 @@ class BoardView(QGraphicsView):
         hs = self._handles()
         if len(sel) > 1:
             r = b.sel_rect(sel)
-            p.setPen(QPen(QColor(theme.ACCENT), 1, Qt.DashLine))
+            p.setPen(QPen(QColor(theme.SELECT_LINE), 1, Qt.DashLine))
             p.drawPolygon(vt.map(QPolygonF(r)))
         for name, pt in hs.items():
             p.setPen(QPen(QColor(theme.ACCENT), 1.5))
