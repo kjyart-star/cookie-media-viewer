@@ -1206,6 +1206,8 @@ class MainWindow(QMainWindow):
             return True
         if t in (QEvent.KeyPress, QEvent.KeyRelease):
             k = ev.key()
+            if t == QEvent.KeyPress and self._copy_key(ev):
+                return True
             if k in (Qt.Key_Back, Qt.Key_Forward):
                 if t == QEvent.KeyPress and not ev.isAutoRepeat():
                     self._nav_press(k == Qt.Key_Back, "key")
@@ -1237,6 +1239,16 @@ class MainWindow(QMainWindow):
             self.keyPressEvent(ev)     # 목록 위젯이 Alt+← 를 먼저 먹지 않게 여기서 실행한다
         elif not ev.isAutoRepeat():
             self._nav_press(ev.key() == Qt.Key_Left, "alt")
+        return True
+
+    def _copy_key(self, ev) -> bool:
+        """뷰어의 「프레임 복사」 키는 파일 목록이 먼저 먹지 않게(파일 이름을 복사해 버림) 여기서 실행한다. 글자 입력칸은 그대로."""
+        if self.mode != "viewer" or self._typing():
+            return False
+        a = self._key_action(ev)
+        if a is None or a.id != "frame_copy":
+            return False
+        self.keyPressEvent(ev)
         return True
 
     def _typing(self) -> bool:

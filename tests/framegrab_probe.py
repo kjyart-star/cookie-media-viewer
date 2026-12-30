@@ -353,6 +353,66 @@ w.show_viewer()
 pump(0.3)
 OUT["keys"] = keys
 
+# ---- 왼쪽 파일 목록·검색칸·썸네일·보드에 포커스가 있을 때의 복사 키(실제 키 이벤트) ----
+from PySide6.QtCore import QEvent, QObject  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLineEdit  # noqa: E402
+
+from oneview.ui.browser import GridView  # noqa: E402
+
+
+class _Trap(QObject):
+    """복사 키가 위젯까지 내려왔는지 적고 거기서 삼킨다 — 목록의 기본 복사가 시스템 클립보드에 쓰지 않게"""
+    hits = 0
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_C and ev.modifiers() & Qt.ControlModifier:
+            self.hits += 1
+            return True
+        return False
+
+
+def press_copy(widget):
+    """widget 에 포커스를 두고 창(QWindow)으로 키를 보낸다 -> (프레임 복사 횟수, 위젯까지 내려간 횟수)"""
+    trap = _Trap()
+    widget.setFocus()
+    pump(0.1)
+    assert w.focusWidget() is widget, (w.focusWidget(), widget)
+    widget.installEventFilter(trap)
+    CLIP.clear()
+    QTest.keyClick(w.windowHandle(), Qt.Key_C, Qt.ControlModifier)
+    wait(lambda: CLIP, 1.0)
+    widget.removeEventFilter(trap)
+    return [len(CLIP), trap.hits]
+
+
+open_(videos["h264_bframes_24"][0])
+w.set_panel(True)
+pump(1.5)
+w.activateWindow()
+view = next(v for v in w.panel.findChildren(GridView) if v.isVisible())
+model = view.model()
+row = next(r for r in range(model.rowCount()) if model.index(r, 0).data() == "hevc.mp4")
+view.scrollTo(model.index(row, 0))
+pump(0.3)
+QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, view.visualRect(model.index(row, 0)).center())
+assert wait(lambda: c.player(c.active_slot).source.name == "hevc.mp4" and c.player(c.active_slot).has_media)
+pump(0.6)
+w.sync.pause()
+pump(0.2)
+focus = {"clicked_list_has_focus": w.focusWidget() is view, "list": press_copy(view)}
+search = next(e for e in w.panel.findChildren(QLineEdit) if e.isVisible())
+focus["search"] = press_copy(search)
+w.show_browser()
+pump(0.8)
+focus["browser"] = press_copy(next(v for v in w.browser.findChildren(GridView) if v.isVisible()))
+w.show_board()
+pump(0.5)
+focus["board"] = press_copy(w.board)
+w.show_viewer()
+w.set_panel(False)
+pump(0.3)
+OUT["focus"] = focus
+
 # ---- 이름·실패 ----
 import shutil  # noqa: E402
 

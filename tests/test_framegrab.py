@@ -123,6 +123,13 @@ def test_shortcuts_viewer_only(probe):
     assert probe["keys"] == {"copy": 1, "save": 1, "browser_copy": 0, "browser_osd": False}
 
 
+def test_copy_key_with_list_focus(probe):
+    """[프레임 복사 횟수, 키가 위젯까지 내려간 횟수]: 파일 목록은 프레임 복사, 검색칸·썸네일·보드는 원래대로"""
+    f = probe["focus"]
+    assert f["clicked_list_has_focus"] and f["list"] == [1, 0], f
+    assert f["search"] == f["browser"] == f["board"] == [0, 1], f
+
+
 def test_names_failure_audio(probe):
     first, second, size = probe["names"]
     assert first.startswith("한글 映像テスト") and second.endswith("_2.png") and size <= framegrab.NAME_BYTES
