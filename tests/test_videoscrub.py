@@ -68,6 +68,65 @@ def test_scrub_shows_the_pointed_video_frame(rig):
     assert s.frame == 70 and not s.playing
 
 
+def _log(p):
+    calls = []
+    for name in ("seek", "seek_fast"):
+        def wrap(sec, name=name, orig=getattr(p, name)):
+            calls.append((name, round(sec, 2)))
+            orig(sec)
+        setattr(p, name, wrap)
+    return calls
+
+
+def test_fast_sweep_over_a_long_video_uses_keyframes_without_going_back(rig, tmp_path):
+    """긴 영상을 빠르게 훑으면 키프레임(GOP 10초). 앞으로는 마지막 정확 위치에서 12초 넘게 간 뒤에만(그림이 뒤로 튀지 않게),
+    마우스가 멈추거나 놓으면 가리킨 프레임을 정확히."""
+    app, s, p = rig
+    clip = tmp_path / "long.mp4"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=90",
+                    "-c:v", "libx264", "-preset", "veryfast", "-g", "240", "-keyint_min", "240", "-sc_threshold", "0",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True)
+    p.load(clip)
+    assert _wait(app, lambda: p.duration > 80 and p.m.time_pos is not None)
+    calls = _log(p)
+
+    s.scrub_begin()
+    s.scrub_to(5.0)                     # 누르기: 정확
+    assert _wait(app, lambda: abs(p.time_pos - 5.0) < 0.1)
+    s.scrub_to(9.0)                     # 빠르게 앞으로, 아직 12초 안: 보내지 않는다
+    s.scrub_to(13.0)
+    assert calls == [("seek", 5.0)] and s.frame == 312, (calls, s.frame)
+    s.scrub_to(27.0)                    # 벗어난 뒤: 키프레임(20초)
+    assert calls[-1] == ("seek_fast", 27.0)
+    assert _wait(app, lambda: abs(p.time_pos - 20.0) < 0.1), p.time_pos
+    assert _wait(app, lambda: calls[-1] == ("seek", 27.0), 2.0), "멈추면 정확 탐색"
+    assert _wait(app, lambda: abs(p.time_pos - 27.0) < 0.1), p.time_pos
+
+    s.scrub_to(24.0)                    # 빠르게 뒤로: 바로 키프레임
+    assert calls[-1] == ("seek_fast", 24.0)
+    s.scrub_to(23.5)                    # 천천히 더 뒤로: 그림이 앞으로 튀지 않게 키프레임 유지
+    assert calls[-1] == ("seek_fast", 23.5)
+    s.scrub_end(23.5)
+    assert calls[-1] == ("seek", 23.5)
+    assert _wait(app, lambda: abs(p.time_pos - 23.5) < 0.1 and s.frame == 564), p.time_pos
+
+    s.scrub_begin()                     # 앞 끌기의 훑기 상태가 남지 않는다
+    s.scrub_to(40.0)
+    s.scrub_to(40.5)
+    assert [c[0] for c in calls[-2:]] == ["seek", "seek"]
+    s.scrub_end()
+
+
+def test_short_video_is_always_exact(rig):
+    app, s, p = rig
+    calls = _log(p)
+    s.scrub_begin()
+    for t in (4.0, 1.0, 4.5, 0.2):
+        s.scrub_to(t)
+    assert [c[0] for c in calls] == ["seek"] * 4
+    s.scrub_end()
+
+
 def test_release_keeps_the_number_and_does_not_realign_to_an_old_position(rig):
     """재생 중에 끌었다 놓으면: 번호는 놓은 곳 그대로(화면이 따라오기 전의 옛 목표로 튀지 않음), 다른 칸을 옛 위치로 되돌리지 않고 이어 재생"""
     from oneview.player import Player
