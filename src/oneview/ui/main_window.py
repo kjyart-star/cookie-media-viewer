@@ -1759,6 +1759,7 @@ class MainWindow(QMainWindow):
         self.st_note.setToolTip(tip if note else "")
         still = bool(p) and p.has_media and p.frame_count <= 1
         self._status_fps(p, still)
+        self.st_fps.setMinimumWidth(150 if self.st_fps.text() else 0)   # 이미지: 빈 fps 칸이 축소 안내를 멀리 밀지 않게
         ftext = getattr(self, "_frame_text", "")
         if ftext:   # 가장 긴 번호(끝/끝) 폭을 잡아 두어 번호가 커져도 옆 글이 밀리지 않게
             last = ftext.rsplit(" ", 1)[-1]
