@@ -300,6 +300,9 @@ class ControlBar(QWidget):
         left, right = QHBoxLayout(), QHBoxLayout()   # 양쪽 칸의 폭을 같게 늘려 재생 단추가 막대 한가운데에 온다(좁으면 가운데에서 밀린다)
         for side in (left, right):
             side.setSpacing(2)
+        for w in (self.combo_speed, self.spin_fps, self.b_cache, self.vol):
+            w.setAttribute(Qt.WA_LayoutUsesWidgetRect)   # 맥 스타일의 바깥 여백이 안쪽 줄에 더해져 막대가 높아지지 않게
+        self.combo_speed.setMaximumHeight(26)
         left.addWidget(self.b_panel)
         left.addWidget(self.b_browser)
         left.addSpacing(8)
