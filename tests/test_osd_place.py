@@ -1,0 +1,95 @@
+"""화면 표시(OSD)는 화면 아래 가운데(재생 단추 바로 위). 채널 보기 안내·전체 화면 조작 막대 위, 작은 창에서도 안에."""
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("CMV_TEST_HIDE", "1")
+import pytest
+from PySide6.QtCore import QPoint, QRectF
+from PySide6.QtGui import QImage, QRegion
+from PySide6.QtWidgets import QApplication, QWidget
+
+from oneview.ui.main_window import MainWindow
+
+
+@pytest.fixture
+def win(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("ONEVIEW_SETTINGS_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ONEVIEW_THUMB_DIR", str(tmp_path / "thumbs"))
+    w = MainWindow()
+    w.resize(1280, 780)
+    w.show()
+    w.show_viewer()
+    app.processEvents()
+    yield app, w
+    w.close()
+
+
+def _pixels(ov):
+    img = QImage(ov.size(), QImage.Format_ARGB32_Premultiplied)
+    img.fill(0)
+    ov.render(img, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+    return img
+
+
+def _drawn(app, ov, *osd):
+    """OSD 가 있을 때와 없을 때의 그림 차이 = OSD 가 칠해진 사각형"""
+    ov.hide_osd()
+    a = _pixels(ov)
+    ov.show_osd(*(osd or ("volume", "55%", 0.55)))
+    b = _pixels(ov)
+    app.processEvents()
+    ys = [y for y in range(a.height()) if a.constScanLine(y).tobytes() != b.constScanLine(y).tobytes()]
+    assert ys, "OSD 가 안 그려짐"
+    xs = [x for x in range(a.width()) if any(a.pixel(x, y) != b.pixel(x, y) for y in ys[::4])]
+    return QRectF(xs[0], ys[0], xs[-1] - xs[0] + 1, ys[-1] - ys[0] + 1)
+
+
+def _draw(app, w, *osd):
+    w.overlay.setGeometry(w.canvas.rect())
+    return _drawn(app, w.overlay, *osd)
+
+
+def test_bottom_center_above_play_button(win):
+    app, w = win
+    ov = w.overlay
+    for osd in (("pause", ""), ("volume", "55%", 0.55), ("speed", "2x"), ("seek_f", "+5s", 0.3, "0:05 / 1:00"), ("loop_one", "반복")):
+        r = _draw(app, w, *osd)
+        assert ov.height() - 20 <= r.bottom() <= ov.height() - 4, (osd, r, ov.height())
+        play = w.controls.b_play
+        px = ov.mapFromGlobal(play.mapToGlobal(play.rect().center())).x()
+        assert abs(r.center().x() - px) <= 2, (r, px)
+
+
+def test_above_channel_notice(win):
+    app, w = win
+    w.canvas.set_channel("r")
+    r = _draw(app, w)
+    assert r.bottom() <= w.overlay._channel_top() - 4, r
+    assert r.bottom() > w.overlay.height() - 80
+
+
+def test_above_floating_controls_in_fullscreen(win):
+    app, w = win
+    w._fs_on = True                          # 창 상태는 건드리지 않고 막대만 띄운다
+    try:
+        w._root.removeWidget(w.controls)
+        w.controls.hide()
+        app.processEvents()
+        low = _draw(app, w)
+        assert low.bottom() >= w.overlay.height() - 20
+        w._fs_show_controls()
+        app.processEvents()
+        r = _draw(app, w)
+        top = w.overlay.mapFromGlobal(w.controls.mapToGlobal(w.controls.rect().topLeft())).y()
+        assert top < w.overlay.height() and r.bottom() <= top - 4, (r, top, w.overlay.height())
+    finally:
+        w._fs_on = False
+
+
+def test_stays_inside_a_tiny_view(win):
+    app, w = win
+    w.overlay.resize(230, 120)
+    r = _drawn(app, w.overlay)
+    assert r.bottom() >= 120 - 20, r
+    assert r.left() >= 0 and r.right() <= 230 and r.top() >= 0 and r.bottom() <= 120, r

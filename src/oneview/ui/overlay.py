@@ -32,6 +32,8 @@ class SlotOverlay(QWidget):
         self._osd_timer.timeout.connect(self._osd_hide)
         self.drop_slot: int | None = None
         self.cache_badge = lambda slot: ""   # 슬롯 -> 「캐시 1/2」 같은 표시(없으면 빈 글). 메인 창이 연결
+        self.osd_anchor = lambda: (None, None)   # (OSD 가운데 x, 아래 한계 y — 떠 있는 조작 막대 윗변). 메인 창이 연결
+        self.osd_rect = QRectF()                 # 마지막으로 그린 OSD 자리(점검용)
         self.pills: list[tuple[int, QRectF]] = []  # 마지막으로 그린 슬롯 라벨(풍선용)
         self._new: list[tuple[int, QRectF]] = []
         self.waves = waveform.WaveStore(self)
@@ -131,6 +133,18 @@ class SlotOverlay(QWidget):
             p.drawArc(QRectF(x + 0.08 * w, y + 0.18 * h, 0.84 * w, 0.84 * h), 0, 180 * 16)
             p.drawLine(pt(0.5, 0.6), pt(0.75, 0.32))
 
+    def _osd_place(self, w: float, h: float) -> QRectF:
+        """화면 아래, 재생 단추 바로 위. 채널 보기 안내와 떠 있는 조작 막대(전체 화면)가 있으면 그 위."""
+        cx, limit = self.osd_anchor()
+        cx = self.width() / 2 if cx is None else cx
+        bottom = self.height() - 12.0
+        if limit is not None:
+            bottom = min(bottom, limit - 8.0)
+        if self.channel_text():
+            bottom = min(bottom, self._channel_top() - 8.0)
+        x = min(max(4.0, cx - w / 2), self.width() - w - 4.0) if w <= self.width() - 8 else (self.width() - w) / 2
+        return QRectF(x, max(4.0, bottom - h), w, h)
+
     def _paint_osd(self, p: QPainter):
         ev = self.osd_event
         if not ev or not self.osd:
@@ -149,8 +163,12 @@ class SlotOverlay(QWidget):
         if ev["frac"] is not None:
             txt_w = max(txt_w, 44)
         w = pad * 2 + ic + (gap + bar_w if ev["frac"] is not None else 0) + (gap + txt_w if txt_w else 0)
+        if ev["frac"] is not None and w > self.width() - 8:   # 아주 좁은 창: 막대를 줄인다
+            cut = min(bar_w - 30, w - (self.width() - 8))
+            bar_w, w = bar_w - cut, w - cut
         h = 60 if not ev["sub"] else 74
-        r = QRectF((self.width() - w) / 2, max(14.0, self.height() * 0.06), w, h)
+        r = self._osd_place(w, h)
+        self.osd_rect = r
         p.save()
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 170))
@@ -332,18 +350,24 @@ class SlotOverlay(QWidget):
         key = KM.first_key(f"ch_{ch}") or (KM.first_key("ch_cycle") if ch == "luma" else "")
         return tr("overlay.channel", name=name, key=key) if key else tr("overlay.channel_nokey", name=name)
 
+    def _channel_font(self) -> QFont:
+        f = QFont(self.font())
+        f.setPixelSize(13)
+        f.setBold(True)
+        return f
+
+    def _channel_top(self) -> float:
+        return self.height() - QFontMetrics(self._channel_font()).height() - 16
+
     def _paint_channel(self, p: QPainter):
         """파일 이름 숨김·전체 화면과 상관없이 그린다(흑백으로 보이는 까닭을 알 수 있게)"""
         text = self.channel_text()
         if not text:
             return
-        f = QFont(self.font())
-        f.setPixelSize(13)
-        f.setBold(True)
-        p.setFont(f)
+        p.setFont(self._channel_font())
         fm = p.fontMetrics()
         w = min(fm.horizontalAdvance(text) + 14, self.width() - 16)
-        self._pill(p, (self.width() - w) / 2, self.height() - fm.height() - 16, text, True, maxw=self.width(), slot=None)
+        self._pill(p, (self.width() - w) / 2, self._channel_top(), text, True, maxw=self.width(), slot=None)
 
     def _paint_pair(self, p, a, b, rect, multi):
         cv = self.canvas

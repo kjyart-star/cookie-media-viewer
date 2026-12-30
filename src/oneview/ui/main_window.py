@@ -7,7 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer, QUrl
 from PySide6.QtCore import QMimeData
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QDesktopServices, QDrag, QGuiApplication, QImage, QPalette, QPixmap
 from PySide6.QtWidgets import (
@@ -96,6 +96,7 @@ class MainWindow(QMainWindow):
         self.overlay = SlotOverlay(self.canvas, self.sync, self.canvas)
         self.seqcache = SeqCacheController(self.canvas, self.sync, self.cfg, self)   # 시퀀스 프레임 캐시(설정은 cfg 에서)
         self.overlay.cache_badge = self.seqcache.badge
+        self.overlay.osd_anchor = self._osd_anchor
         self.canvas.wave_hit = self.overlay.wave_hit
         self.canvas.wave_seek = self._seek_wave
         self.panel = FilePanel()
@@ -2450,6 +2451,15 @@ class MainWindow(QMainWindow):
         h = max(self.controls.sizeHint().height(), 60)
         self.controls.setGeometry(0, box.height() - h, box.width(), h)
 
+    def _osd_anchor(self):
+        """OSD 자리: (가운데 x, 아래 한계 y). 보통은 재생 단추의 x(한계 없음), 전체 화면에서 조작 막대가 떠 있으면 그 윗변."""
+        c = self.controls
+        if not c.isVisible():
+            return None, None
+        if self._fs_on:
+            return None, self.overlay.mapFromGlobal(c.mapToGlobal(QPoint(0, 0))).y()
+        return self.overlay.mapFromGlobal(c.b_play.mapToGlobal(c.b_play.rect().center())).x(), None
+
     def _fs_show_controls(self):
         if self._in_3d():
             self.model_view.set_chrome(True)
@@ -2457,6 +2467,7 @@ class MainWindow(QMainWindow):
         if not self.controls.isVisible():
             self._fs_place()
             self.controls.show()
+            self.overlay.update()       # 떠 있는 OSD 를 막대 위로
         self.controls.raise_()
 
     def _fs_hide_cursor(self):
@@ -2493,6 +2504,7 @@ class MainWindow(QMainWindow):
             self._fs_timer.start(self.FS_IDLE_MS)     # 컨트롤 위에 있거나 조작 중이면 유지
             return
         self.controls.hide()
+        self.overlay.update()
         if self._in_3d():
             self.model_view.set_chrome(False)
         self._fs_hide_cursor()
