@@ -36,6 +36,7 @@ def bar():
     app = QApplication.instance() or QApplication([])
     canvas = _Canvas()
     b = ControlBar(_Sync(), canvas)
+    b.setMinimumSize(1, 60)      # 창이 아니라 창 안의 막대처럼: 레이아웃 최소 폭이 시험 폭을 붙잡지 않게
     b.show()
     yield app, b
     b.close()
@@ -43,14 +44,14 @@ def bar():
 
 def _boxes(b):
     ws = [b.b_panel, b.b_browser, b.b_mute, b.vol, b.b_cc, b.b_cc_menu, b.spin_fps, b.b_cache, b.combo_speed, b.b_first, b.b_back,
-          b.b_play, b.b_fwd, b.b_last, b.b_loop, b.b_capture, b.b_copy, *b.layout_btns.values(), b.b_swap, b.b_link, b.b_color, b.b_full]
+          b.b_play, b.b_fwd, b.b_last, b.b_loop, b.b_capture, b.b_copy, *b.layout_btns.values(), b.b_swap, b.b_link, b.b_color, b.b_compact, b.b_full]
     return [w.geometry() for w in ws if w.isVisible()]
 
 
 @pytest.mark.parametrize("cache", [False, True])
 def test_play_centered(bar, cache):
     app, b = bar
-    b.b_cache.setVisible(cache)
+    b.set_seq_mode(cache)
     for w in (1100, 1500, 2400):
         b.resize(w, b.sizeHint().height())
         app.processEvents()
@@ -60,10 +61,29 @@ def test_play_centered(bar, cache):
 @pytest.mark.parametrize("cache", [False, True])
 def test_narrow_no_overlap(bar, cache):
     app, b = bar
-    b.b_cache.setVisible(cache)
+    b.set_seq_mode(cache)
     app.processEvents()
-    b.resize(b.minimumSizeHint().width(), b.sizeHint().height())
+    for w in (320, 400, 500, 640, 760, 900, 1000, 1200):
+        for compact in (False, True):
+            b.set_compact(compact)
+            b.resize(w, b.sizeHint().height())
+            app.processEvents()
+            g = _boxes(b)
+            assert all(p.right() < q.left() for p, q in zip(g, g[1:])), (w, compact, g)
+            assert g[0].left() >= 0 and g[-1].right() < b.width(), (w, compact, g)
+            assert abs(b.b_play.geometry().center().x() - w / 2) <= 2, (w, compact, b.b_play.geometry())
+            assert b.height() == 60 and b.b_mute.isVisible() and b.b_compact.isVisible() and b.b_full.isVisible()
+
+
+def test_hide_order(bar):
+    app, b = bar
+    b.resize(2000, 60)
     app.processEvents()
-    g = _boxes(b)
-    assert all(p.right() < q.left() for p, q in zip(g, g[1:])), g
-    assert g[0].left() >= 0 and g[-1].right() < b.width()
+    assert all(w.isVisible() for w in (b.spin_fps, b.vol, b.b_color, b.layout_btns["overlay"]))
+    seen = []
+    watch = {"fps": b.spin_fps, "vol": b.vol, "overlay": b.layout_btns["overlay"], "color": b.b_color}
+    for w in range(1200, 300, -10):
+        b.resize(w, 60)
+        app.processEvents()
+        seen += [k for k, x in watch.items() if not x.isVisible() and k not in seen]
+    assert seen.index("fps") < seen.index("vol") and seen.index("overlay") < seen.index("color"), seen

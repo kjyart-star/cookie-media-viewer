@@ -23,6 +23,7 @@ from ..sync import SyncController
 from . import theme
 from . import actions as AC
 from .actions import KM, Action, Sep, Sub
+from .compact import CompactView
 from .controls import LOOP_ALL, LOOP_MODES, LOOP_NONE, LOOP_ONE, LOOP_ORDER, LOOP_PINGPONG, SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
 from . import batchrename, i18n, macfs, places, timefmt, windows
@@ -127,6 +128,7 @@ class MainWindow(QMainWindow):
         self._chap_key = None
         self.controls = ControlBar(self.sync, self.canvas)
         self.framegrab = FrameGrab(self)
+        self.compact = CompactView(self)     # 「간략히 보기」
         self._pix = None
         self._pending: list[tuple] = []  # (슬롯, 함수, 마감 시각) — 불러온 뒤 실행
         self._missing: list[int] = []
@@ -518,6 +520,7 @@ class MainWindow(QMainWindow):
         ct.fpsChanged.connect(self.set_seq_fps)
         ct.frameInputRequested.connect(self.goto_frame)
         ct.fullscreenRequested.connect(self.toggle_fullscreen)
+        ct.compactRequested.connect(self.compact.toggle)
         ct.b_cache.clicked.connect(lambda _c=False: self.toggle_seq_cache())
         ct.panelToggled.connect(self.set_panel)
         ct.browserRequested.connect(self.toggle_browser)
@@ -609,8 +612,13 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.panel.setMaximumWidth(max(160, int(self.width() * 0.7)))   # 패널은 창의 70% 까지
-        if self._fs_on and self.controls.isVisible():
+        if self._floating and self.controls.isVisible():
             self._fs_place()
+
+    @property
+    def _floating(self) -> bool:
+        """조작 막대가 영상 위에 떠 있는 화면인가(전체 화면·간략히 보기)"""
+        return self._fs_on or self.compact.on
 
     # ---- 가로 스플리터: [사이드바] [옛 패널] [화면] ----
     def _layout_split(self, fullscreen: bool | None = None):
@@ -618,6 +626,7 @@ class MainWindow(QMainWindow):
         fullscreen 은 전체 화면을 방금 나왔을 때(창 상태가 아직 갱신 전) False 로 넘긴다."""
         b = self.browser
         fs = self.isFullScreen() if fullscreen is None else fullscreen
+        fs = fs or self.compact.on
         sb_vis = b.sidebar_on and self.mode != "board" and not fs
         b.sidebar.setVisible(sb_vis)
         sw = b.sidebar_w if sb_vis else 0
@@ -683,7 +692,11 @@ class MainWindow(QMainWindow):
 
     def _save_settings(self):
         q = self.cfg
-        q.setValue("geometry", self._fs_saved["state"] if self._fs_manual else self.saveGeometry())
+        if self.compact.on:     # 다음에 켜면 보통 화면: 켜기 직전 창 크기
+            geometry = self.compact.saved["state_full"]
+        else:
+            geometry = self._fs_saved["state"] if self._fs_manual else self.saveGeometry()
+        q.setValue("geometry", geometry)
         q.setValue("volume", self.sync.volume)
         q.setValue("muted", self.sync.muted)
         q.setValue("seq_policy_v2", self._seq_policy)
@@ -928,8 +941,8 @@ class MainWindow(QMainWindow):
             return
         self.mode = "viewer"
         self.stack.setCurrentWidget(self.canvas if self.model_path is None else self.model_view)
-        self.panel.setVisible(self.panel_want and not self._fs_on)
-        self.controls.setVisible(not self._fs_on and self.model_path is None)
+        self.panel.setVisible(self.panel_want and not self._floating)
+        self.controls.setVisible(not self._floating and self.model_path is None)
         self._focus_viewer()
         self._mode_changed()
 
@@ -971,6 +984,7 @@ class MainWindow(QMainWindow):
 
     def _show_model(self, path):
         """뷰어 화면을 3D 로. 재생 중이던 영상·소리는 닫는다."""
+        self.compact.leave()
         v = self._ensure_model_view()
         self.sync.pause()
         for i in range(MAX_SLOTS):
@@ -1059,6 +1073,7 @@ class MainWindow(QMainWindow):
         """같은 창에서 레퍼런스 보드 화면으로(재생은 멈춘다)"""
         if self.mode == "board":
             return
+        self.compact.leave()
         self.sync.pause()
         self.mode = "board"
         self._from_board = False
@@ -1123,6 +1138,7 @@ class MainWindow(QMainWindow):
                 select = src if select is None else select
             else:
                 folder = self.browser.folder or Path(self._start_dir())
+        self.compact.leave()
         folder = Path(folder)
         if not folder.is_dir():
             folder = Path.home()
@@ -1186,6 +1202,9 @@ class MainWindow(QMainWindow):
     def _canvas_double(self):
         """뷰어를 더블클릭하면 썸네일로 돌아간다(전체 화면은 Enter·단추). 더블클릭으로 열었을 때의 둘째 클릭은 무시한다."""
         if time.monotonic() - self._opened_at < QApplication.doubleClickInterval() / 1000.0 + 0.15:
+            return
+        if self.compact.on:      # 간략히 보기의 더블클릭은 끝내기(썸네일로 나가지 않는다). 그 위의 전체 화면이면 전체 화면부터
+            self.toggle_fullscreen() if self.isFullScreen() else self.compact.leave()
             return
         if self.isFullScreen():
             self.toggle_fullscreen()
@@ -1303,9 +1322,11 @@ class MainWindow(QMainWindow):
             self.show_viewer()
 
     def escape(self):
-        """Esc: 전체 화면이면 나가고, 보드에서 연 뷰어면 보드로, 뷰어면 이 폴더의 브라우저를, 보드면 선택을 푼다."""
+        """Esc: 전체 화면이면 나가고, 간략히 보기면 끝내고, 보드에서 연 뷰어면 보드로, 뷰어면 이 폴더의 브라우저를, 보드면 선택을 푼다."""
         if self.isFullScreen():
             self.toggle_fullscreen()
+        elif self.compact.on:
+            self.compact.leave()
         elif self.mode == "viewer":
             self.back_to_browser()
         elif self.mode == "browser":
@@ -1518,6 +1539,11 @@ class MainWindow(QMainWindow):
         a = self._act(m, AC.BY_ID["offset_reset"].name, lambda: self.sync.set_offset(slot, 0), tip=AC.tip("offset_reset"))
         a.setEnabled(has and self.sync.offsets[slot] != 0)
         shellmenu.add_viewer(m, self, pl.source if pl else None)
+        if self.compact.on:      # 메뉴 막대가 없으므로 여기서 모든 메뉴를 쓴다
+            m.addSeparator()
+            m.addAction(self.qact["compact_view"])
+            for top in self.menuBar().actions():
+                m.addAction(top)
         m.exec(self.canvas.mapToGlobal(pos))
 
     def _frame_file(self, slot: int | None = None) -> Path | None:
@@ -1627,7 +1653,7 @@ class MainWindow(QMainWindow):
 
     # ================= 표시 갱신 =================
     def eventFilter(self, obj, ev):
-        if self._fs_on and self._fs_event(obj, ev):
+        if self._floating and self._fs_event(obj, ev):
             return True
         if obj is self._nav_win:
             return self._nav_event(ev)
@@ -1749,6 +1775,7 @@ class MainWindow(QMainWindow):
         self._update_chapters(ref, fps)
         self._frame_text = f"{base + fr} / {base + n - 1}" if ps and not still else ""
         self._status()
+        self.compact.sync()
         key = (self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
                tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), tuple(self.seqcache.badge(i) for i in range(MAX_SLOTS)),
                self.overlay.show_labels,
@@ -2346,7 +2373,7 @@ class MainWindow(QMainWindow):
     def set_panel(self, on: bool):
         """파일 목록 패널. 썸네일 브라우저·보드 화면에서는 가리고(격자가 그 역할), 뷰어로 돌아오면 원래대로"""
         self.panel_want = bool(on)
-        self.panel.setVisible(bool(on) and self.mode == "viewer")
+        self.panel.setVisible(bool(on) and self.mode == "viewer" and not self.compact.on)
         self._layout_split()
         self.act_panel.setChecked(bool(on))
         self.controls.b_panel.blockSignals(True)
@@ -2375,6 +2402,8 @@ class MainWindow(QMainWindow):
     def _fs_enter(self):
         if self._fs_on:
             return
+        if self.compact.on:
+            self.compact.suspend()
         self._fs_on = True
         # 숨길 것(보이던 것만 기억해 두었다가 나올 때 그대로 복원): 메뉴·전환 줄·사이드바·패널·상태 줄
         self._fs_hidden = [w for w in (self.menuBar(), self.modebar, self.browser.sidebar, self.panel, self.statusbar)
@@ -2419,6 +2448,10 @@ class MainWindow(QMainWindow):
         box = self.centralWidget()
         box.setAutoFillBackground(False)
         box.setPalette(QPalette())
+        if self.compact.on:      # 간략히 보기 위의 전체 화면이었다: 막대는 떠 있는 채로
+            self.overlay.update()
+            self.compact.resume()
+            return
         self._root.insertWidget(2, self.controls)   # 원래 자리(화면 아래)로
         self.controls.setVisible(self._fs_ctl_was and self.mode == "viewer" and self.model_path is None)
         if self.model_view is not None:
@@ -2488,7 +2521,7 @@ class MainWindow(QMainWindow):
         c = self.controls
         if not c.isVisible():
             return None, None
-        if self._fs_on:
+        if self._floating:
             return None, self.overlay.mapFromGlobal(c.mapToGlobal(QPoint(0, 0))).y()
         return self.overlay.mapFromGlobal(c.b_play.mapToGlobal(c.b_play.rect().center())).x(), None
 
@@ -2501,6 +2534,8 @@ class MainWindow(QMainWindow):
             self.controls.show()
             self.overlay.update()       # 떠 있는 OSD 를 막대 위로
         self.controls.raise_()
+        if self.compact.on and not self._fs_on:
+            self.compact.traffic(True)
 
     def _fs_hide_cursor(self):
         if not self._fs_cursor:
@@ -2530,20 +2565,36 @@ class MainWindow(QMainWindow):
         self._fs_timer.start(self.FS_IDLE_MS)
 
     def _fs_idle(self):
-        if not self._fs_on:
+        if not self._floating:
             return
         if self._fs_busy():
             self._fs_timer.start(self.FS_IDLE_MS)     # 컨트롤 위에 있거나 조작 중이면 유지
             return
+        self._float_hide()
+
+    def _float_hide(self):
         self.controls.hide()
         self.overlay.update()
         if self._in_3d():
             self.model_view.set_chrome(False)
-        self._fs_hide_cursor()
+        if self._fs_on:
+            self._fs_hide_cursor()     # 창 모드(간략히 보기)에서는 커서를 숨기지 않는다
+        else:
+            self.compact.traffic(False)
 
     def _fs_event(self, obj, ev) -> bool:
-        """전체 화면 중 앱 전체 이벤트: 마우스 움직임 → 컨트롤 표시, Esc → 전체 화면 해제(포커스가 어디 있든)"""
+        """전체 화면·간략히 보기 중 앱 전체 이벤트: 마우스 움직임 → 컨트롤 표시, Esc → 해제(포커스가 어디 있든).
+        간략히 보기는 마우스가 창에 들어오면 보이고 나가면 바로 숨긴다."""
         t = ev.type()
+        if not self._fs_on:
+            if self.compact.resize_event(obj, ev):
+                return True
+            if obj is self and t == QEvent.Enter:
+                self._fs_activity()
+            elif obj is self and t == QEvent.Leave and QApplication.mouseButtons() == Qt.NoButton \
+                    and QApplication.activePopupWidget() is None and not self.controls.color_popup.isVisible():
+                self._fs_timer.stop()
+                self._float_hide()
         if t == QEvent.MouseMove and isinstance(obj, QWidget) and (obj is self or self.isAncestorOf(obj)):
             g = ev.globalPosition().toPoint()
             if self._fs_gpos is None or (g - self._fs_gpos).manhattanLength() >= 2:
@@ -2551,8 +2602,11 @@ class MainWindow(QMainWindow):
                 self._fs_activity()
         elif t == QEvent.KeyPress and ev.key() == Qt.Key_Escape and QApplication.activePopupWidget() is None \
                 and isinstance(obj, QWidget) and obj.window() is self:
-            self._fs_leave()
-            self.act_full.setChecked(False)
+            if self._fs_on:
+                self._fs_leave()
+                self.act_full.setChecked(False)
+            else:
+                self.compact.leave()
             return True
         return False
 
@@ -2581,6 +2635,7 @@ class MainWindow(QMainWindow):
             h.setFlag(Qt.WindowStaysOnTopHint, bool(on))
         self.act_top.setChecked(self.always_on_top)
         self.boards.set_top(self.always_on_top)
+        self.compact.apply_chrome()
 
     def show_shortcuts(self):
         ShortcutsDialog(self).exec()

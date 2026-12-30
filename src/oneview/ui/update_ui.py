@@ -172,7 +172,8 @@ class UpdateController(QObject):
         self._timer.start(600 * 1000)      # GitHub 는 로그인 없는 요청을 주소마다 1시간 60번까지 받는다: 앱 하나가 6번
 
     def _periodic(self):
-        if not self.win._fs_on and QApplication.activeModalWidget() is None:   # 감상·다른 창 작업 중에는 다음 번으로 미룬다
+        compact = getattr(self.win, "compact", None)
+        if not self.win._fs_on and not (compact and compact.on) and QApplication.activeModalWidget() is None:   # 감상·다른 창 작업 중에는 다음 번으로 미룬다
             self.auto_check()
 
     def auto_check(self):

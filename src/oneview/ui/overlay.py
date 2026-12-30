@@ -77,12 +77,13 @@ class SlotOverlay(QWidget):
         return f"#{n + 1}"
 
     # ---- 화면 표시(OSD) ----
-    def show_osd(self, kind: str, text: str, frac: float | None = None, sub: str = "", level: float = 1.0):
+    def show_osd(self, kind: str, text: str, frac: float | None = None, sub: str = "", level: float = 1.0,
+                 force: bool = False, ms: int = OSD_MS):
         """kind: volume mute seek_f seek_b speed play pause, 또는 끝에서 할 동작의 아이콘 이름(loop_* autonext). frac 는 막대(0~1), sub 는 작은 둘째 줄, level 은 스피커 파동 수."""
-        if not self.osd:
+        if not self.osd and not force:     # force: 「간략히 보기」의 나가는 길 안내는 OSD 를 꺼도 한 번
             return
-        self.osd_event = {"kind": kind, "text": text, "frac": frac, "sub": sub, "level": level}
-        self._osd_timer.start(OSD_MS)
+        self.osd_event = {"kind": kind, "text": text, "frac": frac, "sub": sub, "level": level, "force": force}
+        self._osd_timer.start(ms)
         self.update()
 
     def _osd_hide(self):
@@ -128,7 +129,7 @@ class SlotOverlay(QWidget):
             p.drawPolygon(QPolygonF([pt(0.5, 0.2), pt(0.06, 0.5), pt(0.5, 0.8)]))
         elif kind.startswith("loop_") or kind in ("autonext", "camera", "copy"):   # 조작 막대 단추와 같은 그림
             p.drawPixmap(r.topLeft(), icon(kind, int(w)).pixmap(int(w), int(h)))
-        elif kind == "cc":
+        elif kind in ("cc", "compact_exit"):
             p.drawPixmap(r.topLeft(), icon(kind, int(w)).pixmap(int(w), int(h)))
         else:   # speed: 계기판
             p.setBrush(Qt.NoBrush)
@@ -164,7 +165,7 @@ class SlotOverlay(QWidget):
 
     def _paint_osd(self, p: QPainter):
         ev = self.osd_event
-        if not ev or not self.osd:
+        if not ev or not (self.osd or ev.get("force")):
             return
         f1 = QFont(self.font())
         f1.setPixelSize(22)

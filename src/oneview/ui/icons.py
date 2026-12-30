@@ -311,6 +311,23 @@ def _eraser(p):
     p.drawLine(QPointF(9, 15.5), QPointF(15.5, 15.5))
 
 
+# ---- 간략히 보기: 전체 화면(네 모서리)과 다르게 창 그림으로 ----
+def _compact(p):
+    """영상만 남은 창: 둥근 창 가득 재생 삼각형"""
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(2, 3.5, 14, 11), 3, 3)
+    p.setBrush(p.pen().color())
+    p.drawPolygon(_poly((7.2, 6.3), (11.8, 9), (7.2, 11.7)))
+
+
+def _compact_exit(p):
+    """보통 창으로: 제목 줄과 아래 막대가 있는 창"""
+    _frame(p)
+    p.setBrush(p.pen().color())
+    p.drawRect(QRectF(2, 3.5, 14, 2.5))
+    p.drawRect(QRectF(2, 12, 14, 2.5))
+
+
 # ---- 3D 보기 ----
 def _cube(p):
     p.setBrush(Qt.NoBrush)
@@ -374,7 +391,7 @@ _DRAW = {
     "cc": _cc,
     "model": _cube, "m3d_plus": _plus, "m3d_minus": _minus, "m3d_fit": _fit_box, "m3d_grid": _floor, "m3d_spin": _spin,
     "m3d_help": lambda p: _letter(p, "?"), "m3d_info": _info,
-    "trash": _trash, "camera": _camera, "copy": _copy,
+    "trash": _trash, "camera": _camera, "copy": _copy, "compact": _compact, "compact_exit": _compact_exit,
     "undo": _undo, "redo": _redo, "pen": _pen, "marker": _marker, "highlighter": _highlighter, "eraser": _eraser,
     "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye, "eye_off": _eye_off,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,

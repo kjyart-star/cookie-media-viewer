@@ -251,6 +251,7 @@ ACTIONS: list = [
     A("ch_a", "view/channel", lambda w: w.set_channel("a"), check="channel"),
     A("ch_luma", "view/channel", lambda w: w.set_channel("luma"), check="channel"),
     A("ch_cycle", "view", lambda w: w.set_channel(w.next_channel())),
+    A("color_tools", "view", lambda w: w.controls.show_color()),     # 막대가 좁거나 숨어 색 단추가 없을 때도
     A("color_reset", "view", lambda w: w.reset_color()),
     Sep("view"),
     A("labels", "view", lambda w: w.toggle_labels(), check="toggle"),
@@ -271,6 +272,7 @@ ACTIONS: list = [
     A("osd", "view", lambda w: w.set_osd(not w.overlay.osd), check="toggle"),
     Sep("view"),
     A("fullscreen", "view", lambda w: w.toggle_fullscreen(), check="toggle"),
+    A("compact_view", "view", lambda w: w.compact.toggle(), check="toggle"),
     A("ontop", "view", lambda w: w.set_always_on_top(not w.always_on_top), check="toggle"),
     A("exit_fullscreen", None, lambda w: w.escape(), grp="view"),
 
@@ -384,7 +386,6 @@ ACTIONS: list = [
     A("seq_fps", None, grp="play"),
     A("timeline", None, grp="play"),
     A("time_display", None, grp="view"),
-    A("color_tools", None, grp="view"),
     A("exposure", None, grp="view"),
     A("gamma", None, grp="view"),
     A("slot_label", None, grp="compare"),

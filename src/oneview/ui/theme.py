@@ -32,6 +32,7 @@ QMenu::indicator {{ width: 12px; height: 12px; left: 6px; }}
 
 #controlbar, #statusbar, #panel {{ background: {BG1}; }}
 #controlbar {{ border-top: 1px solid {LINE}; }}
+#controlbar[floating="true"] {{ background: rgba(20, 20, 23, 215); border-top: none; }}
 #statusbar {{ border-top: 1px solid {LINE}; }}
 #panel {{ border-right: 1px solid {LINE}; }}
 #statusbar QLabel {{ color: {FG_DIM}; font-size: 11px; }}

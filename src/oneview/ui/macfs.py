@@ -37,6 +37,60 @@ def window_level(widget) -> int | None:
         return None
 
 
+def _call(widget, sel: bytes, argtypes=(), *args, obj=None, res=None):
+    """widget 의 NSWindow(또는 obj)에 메시지 하나. 맥이 아니거나 실패하면 None"""
+    if sys.platform != "darwin":
+        return None
+    try:
+        objc, send, w = _nswindow(widget)
+        fn = ctypes.cast(send, ctypes.CFUNCTYPE(res, ctypes.c_void_p, ctypes.c_void_p, *argtypes))
+        return fn(w if obj is None else obj, objc.sel_registerName(sel), *args)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class _NSSize(ctypes.Structure):
+    _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+
+FULL_SIZE_CONTENT = 1 << 15      # NSWindowStyleMaskFullSizeContentView
+
+
+def style_mask(widget) -> int:
+    return int(_call(widget, b"styleMask", res=ctypes.c_ulong) or 0)
+
+
+def set_compact_chrome(widget, on: bool) -> None:
+    """제목 줄을 투명·글 없음으로 하고 내용을 창 전체로(「간략히 보기」). 끄면 원래대로, 비율 고정도 푼다."""
+    mask = style_mask(widget)
+    if not mask:
+        return
+    _call(widget, b"setStyleMask:", (ctypes.c_ulong,), mask | FULL_SIZE_CONTENT if on else mask & ~FULL_SIZE_CONTENT)
+    _call(widget, b"setTitlebarAppearsTransparent:", (ctypes.c_bool,), on)
+    _call(widget, b"setTitleVisibility:", (ctypes.c_long,), 1 if on else 0)
+    if not on:
+        _call(widget, b"setContentResizeIncrements:", (_NSSize,), _NSSize(1.0, 1.0))
+        set_traffic_lights(widget, True)
+    focus_view(widget)
+
+
+def focus_view(widget) -> None:
+    """창 틀을 바꾸면 맥이 키 입력 대상을 뷰에서 떼어 낸다 -> 다시 붙인다"""
+    _call(widget, b"makeFirstResponder:", (ctypes.c_void_p,), int(widget.winId()), res=ctypes.c_bool)
+
+
+def set_content_aspect(widget, w: int, h: int) -> None:
+    """가장자리를 끌 때 지킬 내용 비율"""
+    _call(widget, b"setContentAspectRatio:", (_NSSize,), _NSSize(float(w), float(h)))
+
+
+def set_traffic_lights(widget, visible: bool) -> None:
+    for i in range(3):     # 닫기·최소화·확대
+        b = _call(widget, b"standardWindowButton:", (ctypes.c_ulong,), i, res=ctypes.c_void_p)
+        if b:
+            _call(widget, b"setHidden:", (ctypes.c_bool,), not visible, obj=b)
+
+
 def set_window_level(widget, level: int) -> bool:
     if sys.platform != "darwin":
         return False

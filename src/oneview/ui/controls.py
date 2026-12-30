@@ -4,8 +4,8 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QPainter
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QSlider, QToolButton,
-    QVBoxLayout, QWidget,
+    QButtonGroup, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QSizePolicy, QSlider,
+    QToolButton, QVBoxLayout, QWidget,
 )
 
 from ..canvas import CHANNEL_NAMES, LAYOUTS
@@ -217,6 +217,7 @@ class ControlBar(QWidget):
     fpsChanged = Signal(float)
     frameInputRequested = Signal()   # 현재 위치 글의 프레임 숫자를 눌렀다
     fullscreenRequested = Signal()
+    compactRequested = Signal()      # 「간략히 보기」 켜기/끝내기 단추
     panelToggled = Signal(bool)
     speedChanged = Signal(float)
     volumeChanged = Signal(int)
@@ -300,6 +301,9 @@ class ControlBar(QWidget):
         self.b_link.setChecked(True)
         self.b_color = tool("color", checkable=True)   # 켜짐 = 색 설정이 원본과 다름(강조)
         self.b_full = tool("fullscreen")
+        self.b_compact = tool("compact")
+        self.compact = False           # 「간략히 보기」의 떠 있는 막대: 꼭 필요한 것만
+        self._cache_on = False
         self.b_cache = QToolButton()          # 「시퀀스」 모드에서만 보이는 캐시 재생 켜기/끄기
         self.b_cache.setObjectName("modebtn")
         self.b_cache.setCheckable(True)
@@ -344,6 +348,7 @@ class ControlBar(QWidget):
         right.addWidget(self.b_link)
         right.addSpacing(8)
         right.addWidget(self.b_color)
+        right.addWidget(self.b_compact)
         right.addWidget(self.b_full)
         row.addLayout(left, 1)
         for w in (self.b_first, self.b_back, self.b_play, self.b_fwd, self.b_last):
@@ -355,6 +360,20 @@ class ControlBar(QWidget):
         root.setSpacing(0)
         root.addLayout(top)
         root.addLayout(row)
+
+        # 좁아지면 앞에 있는 것부터 숨긴다. 재생 단추가 가운데에 남게 양쪽이 각자 절반 폭 안에 들어간다.
+        # 숨은 기능은 메뉴·단축키로 그대로 쓴다. 음소거·간략히 보기·전체 화면은 끝까지 남는다.
+        lay = self.layout_btns
+        self._sides = (
+            (left, [self.spin_fps, self.vol, self.b_cache, self.combo_speed, self.b_cc_menu, self.b_panel, self.b_browser, self.b_cc]),
+            (right, [*(lay[k] for k in ("overlay", "diff", "wipe", "stack", "quad")), self.b_color, self.b_swap, self.b_link,
+                     self.b_copy, self.b_capture, lay["side"], lay["single"], self.b_loop]),
+        )
+        self._spacers = [[s.itemAt(i).spacerItem() for i in range(s.count())
+                          if s.itemAt(i).spacerItem() and s.itemAt(i).spacerItem().sizeHint().width() > 0] for s in (left, right)]
+        self._row = row
+        self._compact_hidden = {self.b_panel, self.b_browser, self.spin_fps, self.b_cache, self.combo_speed, self.b_loop,
+                                self.b_capture, self.b_copy, *lay.values(), self.b_swap, self.b_link, self.b_color}
 
         self.color_popup = ColorPopup(canvas, self)
         self._scrubbing = False
@@ -374,6 +393,7 @@ class ControlBar(QWidget):
         self.spin_fps.editingFinished.connect(self._fps_edited)
         self.spin_fps.presetChosen.connect(self._fps_chosen)
         self.b_full.clicked.connect(self.fullscreenRequested)
+        self.b_compact.clicked.connect(lambda _c=False: self.compactRequested.emit())
         self.b_panel.toggled.connect(self.panelToggled)
         self.b_browser.clicked.connect(self.browserRequested)
         self.b_color.clicked.connect(self.show_color)
@@ -405,12 +425,71 @@ class ControlBar(QWidget):
             l.setToolTip(T("time_display"))
         self.b_color.setToolTip(T("color_tools", also=("ch_cycle",)))
         self.b_full.setToolTip(T("fullscreen"))
+        self._compact_button()
         self.b_swap.setToolTip(T("swap_12"))
         self.b_link.setToolTip(T("link_play"))
         for key, b in self.layout_btns.items():
             b.setToolTip(T(f"layout_{key}"))
         self.color_popup.retranslate()
         self.set_loop_mode(self.loop_mode)
+        self.fit_width()
+
+    def _compact_button(self):
+        self.b_compact.setIcon(icon("compact_exit" if self.compact else "compact"))
+        self.b_compact.setToolTip(AC.plain_tip(tr("compact.exit"), tr("compact.exit.d"), AC.KM.first_key("exit_fullscreen"))
+                                  if self.compact else AC.tip("compact_view"))
+
+    def set_compact(self, on: bool):
+        self.compact = bool(on)
+        self.setProperty("floating", self.compact)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self._compact_button()
+        self.fit_width()
+
+    # ---- 좁은 폭: 덜 쓰는 것부터 숨긴다 ----
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(240, super().minimumSizeHint().height())    # 폭은 숨기기로 맞추므로 창을 붙잡지 않는다
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.fit_width()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.fit_width()
+
+    def fit_width(self):
+        if not hasattr(self, "_sides"):
+            return
+        w = self.width()
+        # 1줄: 타임라인이 80px 도 안 남으면 전체 길이, 그다음 현재 위치 글을 숨긴다
+        need = 20 + self.timeline.minimumWidth()
+        cur = self.lbl_cur.minimumWidth() + 8
+        show_cur = w >= need + cur
+        self.lbl_cur.setVisible(show_cur)
+        self.lbl_tot.setVisible(show_cur and w >= need + 2 * cur)
+        # 2줄
+        for side, order in self._sides:
+            for x in order:
+                x.setVisible(not (self.compact and x in self._compact_hidden) and (x is not self.b_cache or self._cache_on))
+        m = self._row.contentsMargins()
+        mid = sum(b.minimumWidth() for b in (self.b_first, self.b_back, self.b_play, self.b_fwd, self.b_last))
+        room = (w - m.left() - m.right() - mid - 6 * self._row.spacing()) // 2
+        for (side, order), spacers in zip(self._sides, self._spacers):
+            for s in spacers:
+                s.changeSize(8, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
+            side.invalidate()
+            for x in order:
+                if side.minimumSize().width() <= room:
+                    break
+                x.hide()
+                side.invalidate()
+            if side.minimumSize().width() > room:    # 다 숨겨도 모자라면 묶음 사이 여백도 없앤다
+                for s in spacers:
+                    s.changeSize(0, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
+                side.invalidate()
+        self._row.invalidate()
 
     # ---- 스크럽: 끄는 동안 가리킨 프레임으로, 놓으면 한 번 더 맞춘다 ----
     def _t(self, n: int) -> float:
@@ -449,6 +528,7 @@ class ControlBar(QWidget):
         w = fm.horizontalAdvance(timefmt.sample(self.time_fmt, self.has_seq)) + 8
         for l in (self.lbl_cur, self.lbl_tot):
             l.setFixedWidth(w)
+        self.fit_width()
 
     def frame_zone_x(self) -> float | None:
         """현재 위치 글(오른쪽 맞춤)에서 프레임 숫자가 시작하는 x. 프레임이 안 보이는 형식(시간만)이면 None"""
@@ -497,7 +577,8 @@ class ControlBar(QWidget):
         self.sync_color_button()   # 누르면서 뒤집힌 체크 상태를 되돌린다
         self.color_popup.sync_from_canvas()
         self.color_popup.adjustSize()
-        g = self.b_color.mapToGlobal(self.b_color.rect().topRight())
+        at = self.b_color if self.b_color.isVisible() else self.b_full     # 좁아 숨었으면 맨 오른쪽 단추 위(메뉴·단축키로 열 때)
+        g = at.mapToGlobal(at.rect().topRight())
         self.color_popup.move(g.x() - self.color_popup.sizeHint().width() + 4,
                               g.y() - self.color_popup.sizeHint().height() - 6)
         self.color_popup.show()
@@ -527,7 +608,8 @@ class ControlBar(QWidget):
         self.vol.blockSignals(False)
 
     def set_seq_mode(self, on: bool):
-        self.b_cache.setVisible(on)
+        self._cache_on = bool(on)
+        self.fit_width()
 
     def set_mode(self, still: bool, has_seq: bool):
         """이미지(정지 화상)면 재생 조작을 흐리게."""

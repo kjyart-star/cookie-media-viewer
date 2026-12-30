@@ -40,7 +40,7 @@ class PaneHandle(QWidget):
 
     def toggle(self):
         w = self.win
-        if w.mode == "board" or w._fs_on or w.isFullScreen():
+        if w.mode == "board" or w._floating or w.isFullScreen():
             return
         if not self.collapsed():
             was = [n for n, on in (("sidebar", w.sidebar_want), ("panel", w.panel_want)) if on]
@@ -64,7 +64,7 @@ class PaneHandle(QWidget):
 
     def place(self):
         w = self.win
-        if self._fs or w._fs_on or w.mode == "board":
+        if self._fs or w._floating or w.mode == "board":
             self.hide()
             return
         sp = w.splitter
