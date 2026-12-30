@@ -7,6 +7,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
+from .. import subtitles
 from ..media import Sequence
 from . import actions as AC
 from .actions import KM
@@ -145,7 +146,21 @@ class SlotOverlay(QWidget):
         if self.channel_text():
             bottom = min(bottom, self._channel_top() - 8.0)
         x = min(max(4.0, cx - w / 2), self.width() - w - 4.0) if w <= self.width() - 8 else (self.width() - w) / 2
+        for top, end in self._subtitle_zones():
+            if bottom > top and bottom - h < end and top - 8.0 - h >= 4.0:
+                bottom = top - 8.0
         return QRectF(x, max(4.0, bottom - h), w, h)
+
+    def _subtitle_zones(self) -> list[tuple[float, float]]:
+        """자막이 켜진 영상마다 자막이 놓이는 세로 구간(위젯 좌표). 두 줄까지를 자리로 본다(subtitles.mpv_options 의 720 기준 값)."""
+        cv, d, out = self.canvas, self.canvas.devicePixelRatioF(), []
+        for i, (_x, y, _w, h) in cv.source_rects().items():
+            p = cv.player(i)
+            if p is None or not p.sub_shown:
+                continue
+            end = y + h * subtitles.PREFS["pos"] / 100
+            out.append(((end - h * (30 + 2 * 42 * 1.15 * subtitles.PREFS["scale"]) / 720) / d, end / d))
+        return sorted(out, key=lambda z: -z[0])
 
     def _paint_osd(self, p: QPainter):
         ev = self.osd_event

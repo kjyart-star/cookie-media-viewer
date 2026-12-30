@@ -93,3 +93,19 @@ def test_stays_inside_a_tiny_view(win):
     r = _drawn(app, w.overlay)
     assert r.bottom() >= 120 - 20, r
     assert r.left() >= 0 and r.right() <= 230 and r.top() >= 0 and r.bottom() <= 120, r
+
+
+def test_above_subtitles(win, monkeypatch):
+    app, w = win
+    d, h = w.canvas.devicePixelRatioF(), w.canvas.height()
+
+    class _P:
+        sub_shown = True
+    monkeypatch.setattr(w.canvas, "source_rects", lambda: {0: (0, 0, w.canvas.width() * d, h * d)})
+    monkeypatch.setattr(w.canvas, "player", lambda i: _P())
+    w.overlay.setGeometry(w.canvas.rect())
+    top, end = w.overlay._subtitle_zones()[0]
+    assert end == h and top < h - 40
+    assert w.overlay._osd_place(300, 60).bottom() <= top - 4
+    _P.sub_shown = False
+    assert w.overlay._osd_place(300, 60).bottom() >= h - 20
