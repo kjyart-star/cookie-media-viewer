@@ -1281,6 +1281,8 @@ class MainWindow(QMainWindow):
 
     def escape(self):
         """Esc: 전체 화면이면 나가고, 보드에서 연 뷰어면 보드로, 뷰어면 이 폴더의 브라우저를, 보드면 선택을 푼다."""
+        if submenu.close_settings(self):     # 자막 설정 패널이 열려 있으면 그것부터 닫는다
+            return
         if self.isFullScreen():
             self.toggle_fullscreen()
         elif self.mode == "viewer":
@@ -2475,7 +2477,8 @@ class MainWindow(QMainWindow):
     def _fs_busy(self) -> bool:
         """컨트롤을 조작 중인가: 마우스 버튼 누름(슬라이더·타임라인 끌기)·팝업(색 도구·배속 목록)·컨트롤 위 마우스"""
         return bool(QApplication.mouseButtons() != Qt.NoButton or QApplication.activePopupWidget() is not None
-                    or self.controls.color_popup.isVisible() or self._fs_pointer_over_controls())
+                    or self.controls.color_popup.isVisible() or self._fs_pointer_over_controls()
+                    or (getattr(self, "_sub_panel", None) is not None and self._sub_panel.isVisible() and self._sub_panel.underMouse()))
 
     def _fs_activity(self):
         """마우스가 움직였다: 컨트롤과 커서를 보이고 2.5초 타이머를 다시 건다"""
@@ -2504,7 +2507,10 @@ class MainWindow(QMainWindow):
                 self._fs_activity()
         elif t == QEvent.KeyPress and ev.key() == Qt.Key_Escape and QApplication.activePopupWidget() is None \
                 and isinstance(obj, QWidget) and obj.window() is self:
-            self._fs_leave()
+            if not submenu.close_settings(self):
+                self._fs_leave()
+            else:
+                return True
             self.act_full.setChecked(False)
             return True
         return False

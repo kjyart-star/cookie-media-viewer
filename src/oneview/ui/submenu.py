@@ -37,6 +37,7 @@ def build_menu(win) -> QMenu:
     win._fill_tracks(m, "sub")
     m.addSeparator()
     m.addAction(win.qact["load_sub"])
+    m.addAction(win.qact["sub_settings"])
     subtransui.add_menu(win, m)
     for group in VIEW_ACTIONS:
         m.addSeparator()
@@ -61,8 +62,55 @@ def sync(win):
     tracks = p.tracks("sub") if video else []
     ct = win.controls
     ct.b_cc.setEnabled(bool(tracks))
-    ct.b_cc.setChecked(bool(tracks) and subtitles.PREFS["on"] and any(t["selected"] for t in tracks))
+    ct.b_cc.setChecked(bool(tracks) and subtitles.PREFS["on"] and _chosen(tracks))
     ct.b_cc_menu.setEnabled(video)
+    panel = getattr(win, "_sub_panel", None)
+    if panel is not None and panel.isVisible():
+        panel.sync()
+
+
+def _chosen(tracks: list) -> bool:
+    return any(t["selected"] or t["secondary"] for t in tracks)
+
+
+def settings(win):
+    """「자막 설정」 패널 열기/닫기(뷰어에서만)"""
+    panel = getattr(win, "_sub_panel", None)
+    if panel is None:
+        from .subpanel import SubPanel
+
+        panel = win._sub_panel = SubPanel(win)
+    if panel.isVisible():
+        panel.close_panel()
+    elif win.mode == "viewer" and win.model_path is None:
+        panel.open_panel()
+
+
+def close_settings(win) -> bool:
+    """패널이 열려 있으면 닫고 True(Esc)"""
+    panel = getattr(win, "_sub_panel", None)
+    if panel is None or not panel.isVisible():
+        return False
+    panel.close_panel()
+    return True
+
+
+def changed(win, text: str = ""):
+    """PREFS·DELAYS 를 바꾼 뒤: 모든 창에 반영·저장"""
+    _changed(win, text)
+
+
+def set_tracks(win, primary, secondary=None, slot: int | None = None) -> bool:
+    """자막을 켜고 칸(기본: 선택 칸) 영상의 주·보조 자막을 정한다. 각각 트랙 번호 또는 자막 파일 경로, None = 끔.
+    예: 번역한 한국어 파일 = primary, 원문 트랙 번호 = secondary. 영상 칸이 아니면 False."""
+    p = win.canvas.player(win.canvas.active_slot if slot is None else slot)
+    if p is None or p.subs.video is None:
+        return False
+    subtitles.PREFS["on"] = True
+    p.set_sub_tracks(primary, secondary)
+    _changed(win)
+    sync(win)
+    return True
 
 
 def _changed(win, text: str = ""):
@@ -87,8 +135,8 @@ def toggle(win):
     if not tracks:
         win.say(tr("say.no_sub"))
     else:
-        shown = subtitles.PREFS["on"] and any(t["selected"] for t in tracks)
-        if not shown and not any(t["selected"] for t in tracks):
+        shown = subtitles.PREFS["on"] and _chosen(tracks)
+        if not shown and not _chosen(tracks):
             p.select_track("sub", tracks[0]["id"])
         set_on(win, not shown)
     sync(win)
@@ -131,7 +179,9 @@ def reset(win):
     p = _player(win)
     if p is not None and p.subs.video is not None:
         subtitles.set_delay(p.subs.video, 0.0)
-    subtitles.PREFS.update(scale=subtitles.DEFAULTS["scale"], pos=subtitles.DEFAULTS["pos"])
+    if p is not None and p.subs.video is not None:
+        subtitles.set_delay(p.subs.video, 0.0, True)
+    subtitles.PREFS.update({k: subtitles.DEFAULTS[k] for k in subtitles.STYLE_KEYS})
     _changed(win, tr("osd.sub_reset"))
 
 
