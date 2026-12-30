@@ -67,6 +67,15 @@ jobs:
           Copy-Item $dll.FullName build/libmpv/libmpv-2.dll
           Get-Item build/libmpv/libmpv-2.dll | Format-List Name, Length
 
+      - name: 자막 번역기(llama-server) 받기 + GPU 없는 러너에서 실행되는지
+        shell: pwsh
+        run: |
+          uv run python scripts/fetch_llama.py
+          if ($LASTEXITCODE -ne 0) { throw "fetch_llama 실패" }
+          & build/llama/llama-server.exe --version
+          if ($LASTEXITCODE -ne 0) { throw "llama-server 가 실행되지 않는다" }
+          & build/llama/llama-server.exe --list-devices
+
       - name: 스모크 1 - python-mpv 가 DLL 을 읽는지
         shell: pwsh
         run: |
@@ -146,6 +155,10 @@ jobs:
           if (-not $d) { Get-ChildItem dist/CookieMediaViewer | Select-Object Name; throw "dist/CookieMediaViewer 안에 libmpv-2.dll 이 없다" }
           Write-Host "있음: $($d.FullName)"
           if (-not (Test-Path dist/CookieMediaViewer/CookieMediaViewer.exe)) { throw "CookieMediaViewer.exe 없음" }
+          $ls = Get-ChildItem dist/CookieMediaViewer -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
+          if (-not $ls) { throw "dist 안에 llama-server.exe 가 없다" }
+          & $ls.FullName --version
+          if ($LASTEXITCODE -ne 0) { throw "묶인 llama-server 가 실행되지 않는다" }
           # 묶인 DLL 만으로(PATH 에 없이) 로드되고 API 버전을 돌려주는지
           $code = "import ctypes,sys;d=ctypes.WinDLL(sys.argv[1]);d.mpv_client_api_version.restype=ctypes.c_ulong;v=d.mpv_client_api_version();print('bundled libmpv API',v>>16,v&0xffff)"
           uv run python -c $code $d.FullName

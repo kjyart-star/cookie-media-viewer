@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QMenu
 
 from .. import subtitles
 from ..media import disp
-from . import windows
+from . import subtransui, windows
 from .i18n import language, tr
 
 DELAY_STEP, SCALE_STEP, POS_STEP = 0.1, 0.1, 5
@@ -24,6 +24,7 @@ def setup(win):
     ct.b_cc_menu.clicked.connect(lambda _c=False: popup(win))
     ct.b_cc.setContextMenuPolicy(Qt.CustomContextMenu)
     ct.b_cc.customContextMenuRequested.connect(lambda _p: popup(win))
+    subtransui.setup(win)
 
 
 def _player(win):
@@ -36,6 +37,7 @@ def build_menu(win) -> QMenu:
     win._fill_tracks(m, "sub")
     m.addSeparator()
     m.addAction(win.qact["load_sub"])
+    subtransui.add_menu(win, m)
     for group in VIEW_ACTIONS:
         m.addSeparator()
         for aid in group:
