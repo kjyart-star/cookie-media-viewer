@@ -296,6 +296,13 @@ def _letter(p, ch):
     p.drawText(QRectF(0, 0, 18, 18), Qt.AlignCenter, ch)
 
 
+def _cc(p):   # 자막: 둥근 상자 안의 「CC」
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(1.5, 3.5, 15, 11), 2, 2)
+    for x in (4.2, 9.8):
+        p.drawArc(QRectF(x, 6.6, 4, 4.8), 50 * 16, 260 * 16)
+
+
 def _info(p):
     p.setBrush(Qt.NoBrush)
     p.drawRoundedRect(QRectF(2, 3, 14, 12), 1, 1)
@@ -303,6 +310,7 @@ def _info(p):
 
 
 _DRAW = {
+    "cc": _cc,
     "model": _cube, "m3d_plus": _plus, "m3d_minus": _minus, "m3d_fit": _fit_box, "m3d_grid": _floor, "m3d_spin": _spin,
     "m3d_help": lambda p: _letter(p, "?"), "m3d_info": _info,
     "trash": _trash,

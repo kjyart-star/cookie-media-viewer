@@ -39,6 +39,14 @@ WIN = {
     "ab_b": "]",
     "ab_clear": "\\",
     "mute": "M",
+    "sub_toggle": "Alt+H",        # 팟플레이어 Alt+H(mpv·IINA 의 v 는 3D 「화면에 맞추기」가 쓴다)
+    "sub_next": "Shift+V",
+    "sub_delay_minus": "Shift+Z",  # mpv 의 z / Z(Z 는 여기서 배속 초기화)
+    "sub_delay_plus": "Shift+X",
+    "sub_scale_down": "Alt+Shift+Down",
+    "sub_scale_up": "Alt+Shift+Up",
+    "sub_pos_up": "Ctrl+Alt+Up",
+    "sub_pos_down": "Ctrl+Alt+Down",
     "vol_up": "= Shift+Up",       # 영상·오디오만. 이미지·시퀀스의 = 는 확대(zoom_in). + 는 = 와 같다
     "vol_down": "- Shift+Down",
     "file_prev": "PgUp Up",
@@ -183,6 +191,14 @@ MAC = {
     "ab_b": "]",
     "ab_clear": "\\",
     "mute": "M",
+    "sub_toggle": "Alt+H",        # ⌥H(mpv·IINA 의 v 는 3D 「화면에 맞추기」가 쓴다)
+    "sub_next": "Shift+V",
+    "sub_delay_minus": "Shift+Z",
+    "sub_delay_plus": "Shift+X",
+    "sub_scale_down": "Alt+Shift+Down",
+    "sub_scale_up": "Alt+Shift+Up",
+    "sub_pos_up": "Ctrl+Alt+Up",
+    "sub_pos_down": "Ctrl+Alt+Down",
     "vol_up": "= Shift+Up",       # 영상·오디오만. 이미지·시퀀스의 = 는 확대(zoom_in). + 는 = 와 같다
     "vol_down": "- Shift+Down",
     "file_prev": "PgUp Up",

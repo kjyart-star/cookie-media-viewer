@@ -42,7 +42,7 @@ def bar():
 
 
 def _boxes(b):
-    ws = [b.b_panel, b.b_browser, b.b_mute, b.vol, b.spin_fps, b.b_cache, b.combo_speed, b.b_first, b.b_back, b.b_play,
+    ws = [b.b_panel, b.b_browser, b.b_mute, b.vol, b.b_cc, b.b_cc_menu, b.spin_fps, b.b_cache, b.combo_speed, b.b_first, b.b_back, b.b_play,
           b.b_fwd, b.b_last, b.b_loop, *b.layout_btns.values(), b.b_swap, b.b_link, b.b_color, b.b_full]
     return [w.geometry() for w in ws if w.isVisible()]
 

@@ -346,6 +346,15 @@ class Canvas(QOpenGLWidget):
             w, h = max(1, int(w * k)), max(1, int(h * k))
         return w, h
 
+    def _sub_fbo_size(self, i: int, ow: int, oh: int) -> tuple[int, int] | None:
+        """자막은 mpv 가 FBO 크기로 그린다: 작은 영상을 키워 볼 때는 FBO 도 화면 크기(최대 세로 1080)로 올려 글자가 뭉개지지
+        않게 한다. 직접 확대(맞춤보다 크게)하면 픽셀을 보려는 것이라 원본 크기 그대로."""
+        want = self._want_scale(i, ow, oh)
+        if want <= 1.0 or oh >= 1080 or self._views[i].zoom > 1.001:
+            return None
+        k = min(math.ceil(want * 4) / 4, 1080 / oh, self.gl_limit / max(ow, oh))
+        return (round(ow * k), round(oh * k)) if k > 1.0 else None
+
     def _update_slot(self, i: int, s: _Slot):
         newf = s.player.take_update()
         if newf:
@@ -369,6 +378,8 @@ class Canvas(QOpenGLWidget):
         size = s.player.native_size
         fmt = GL_RGBA16F if s.player.high_depth else GL_RGBA8
         w, h = self._fbo_size(i, *size)
+        if s.player.sub_shown:
+            w, h = self._sub_fbo_size(i, *size) or (w, h)
         if (w, h, fmt) != (s.w, s.h, s.fmt):
             self._alloc(s, w, h, fmt)
             s.dirty = True
@@ -390,7 +401,7 @@ class Canvas(QOpenGLWidget):
 
     def is_reduced(self, i: int) -> bool:
         """원본보다 작게 렌더 중인가. 100% 이상 확대하면 False(GL 한계에 걸린 경우만 계속 True)"""
-        return self.display_size(i) != self.source_size(i) and self.source_size(i) != (0, 0)
+        return self.display_size(i)[0] < self.source_size(i)[0] or self.display_size(i)[1] < self.source_size(i)[1]
 
     def is_limited(self, i: int) -> bool:
         """원본이 GL 한계(gl_limit)를 넘어 100% 에서도 줄여 보이는가 — UI 가 「축소 표시」를 알릴 때"""
@@ -876,7 +887,7 @@ class Canvas(QOpenGLWidget):
             GL.glBindTexture(GL.GL_TEXTURE_2D, 0)
             return
         GL.glBindTexture(GL.GL_TEXTURE_2D, s.tex)
-        near = self._fit(s, rect) * view.zoom >= NEAREST_FROM
+        near = self._fit(s, rect) * view.zoom >= NEAREST_FROM and s.w <= s.ow   # 자막용으로 키운 그림은 부드럽게
         if s.filter_nearest != near:
             f = GL.GL_NEAREST if near else GL.GL_LINEAR
             GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, f)
