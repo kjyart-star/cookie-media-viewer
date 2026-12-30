@@ -34,6 +34,7 @@ from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label, next_
 from . import seqfps, shellmenu, thumbs
 from .. import player as player_mod
 from .filepanel import MIME, FilePanel
+from .framegrab import FrameGrab
 from .overlay import SlotOverlay
 from .seqcachectl import SeqCacheController
 from .update_ui import UpdateController
@@ -123,6 +124,7 @@ class MainWindow(QMainWindow):
         self._chapters: list[tuple[float, str]] = []
         self._chap_key = None
         self.controls = ControlBar(self.sync, self.canvas)
+        self.framegrab = FrameGrab(self)
         self._pix = None
         self._pending: list[tuple] = []  # (슬롯, 함수, 마감 시각) — 불러온 뒤 실행
         self._missing: list[int] = []
@@ -515,6 +517,8 @@ class MainWindow(QMainWindow):
         ct.browserRequested.connect(self.toggle_browser)
         ct.swapRequested.connect(lambda: self.swap_slots(0, 1))
         ct.linkToggled.connect(self.set_link_play)
+        ct.b_capture.clicked.connect(lambda _c=False: self.framegrab.capture())
+        ct.b_copy.clicked.connect(lambda _c=False: self.framegrab.copy())
         ct.speedChanged.connect(self.set_speed)
         ct.b_play.clicked.disconnect()
         ct.b_play.clicked.connect(self.toggle_play)    # 재생 단추도 키와 같이 화면 표시(OSD)를 낸다
@@ -1635,6 +1639,7 @@ class MainWindow(QMainWindow):
         self.crop_acts[self.canvas.crop_name()].setChecked(True)
         self._update_title()
         self.overlay.update()
+        self.framegrab.update_buttons()
 
     def _slots_changed(self):
         for i, p in enumerate(self.canvas.players()):
@@ -1691,6 +1696,7 @@ class MainWindow(QMainWindow):
         ps = [p for p in self.canvas.players() if p is not None and p.source is not None]
         still = self._is_still()
         ct.set_mode(still, any(isinstance(p.source, Sequence) for p in ps))
+        self.framegrab.update_buttons()
         ct.set_playing(s.playing)
         ct.set_speed(s.speed)
         rf = self._ref()
@@ -2631,7 +2637,8 @@ class MainWindow(QMainWindow):
             b = KM.lookup(AC.event_strings(k, e.modifiers()), False, browser=True)
             if b is not None and b.id == "browser_hidden":
                 return b
-        if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
+        if a is None or a.cb is None or (a.id == "frame_copy" and self.mode != "viewer") or \
+                (self.mode == "browser" and not self._browser_key_ok(a)) or \
                 (self.mode == "board" and not self._board_key_ok(a)) or (self._in_3d() and not self._model_key_ok(a)):
             return None
         return a

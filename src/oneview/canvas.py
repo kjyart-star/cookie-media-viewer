@@ -11,7 +11,7 @@ OpenGL.ERROR_CHECKING = False
 OpenGL.ERROR_LOGGING = False
 from OpenGL import GL  # noqa: E402
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal  # noqa: E402
-from PySide6.QtGui import QOpenGLContext  # noqa: E402
+from PySide6.QtGui import QImage, QOpenGLContext  # noqa: E402
 from PySide6.QtOpenGLWidgets import QOpenGLWidget  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -780,6 +780,80 @@ class Canvas(QOpenGLWidget):
     @property
     def gamma(self) -> float:
         return self._gamma
+
+    # ================= 원본 프레임 =================
+    def grab_frame(self, i: int) -> QImage | None:
+        """슬롯 i 의 지금 프레임을 원본 해상도로. 확대·회전 단축키·색 설정 없이, 파일의 회전 정보·픽셀 비율은 반영. 없으면 None"""
+        s = self._ready_slot(i)
+        if not s:
+            return None
+        self.makeCurrent()
+        try:
+            self._update_slot(i, s)     # 아직 안 그린 새 프레임이 있으면 화면용부터
+        finally:
+            self.doneCurrent()
+        return self.grab_player(s.player, s)
+
+    def grab_player(self, p: Player, slot: _Slot | None = None) -> QImage | None:
+        w, h = p.size
+        if not w or not h:
+            return None
+        params = p.m.video_params or {}
+        if params.get("rotate", 0) % 180 == 90:   # dwidth·dheight 는 돌리기 전 크기
+            w, h = h, w
+        alpha = bool(params.get("alpha"))
+        if slot is not None and p.size == (slot.ow, slot.oh):
+            fmt = slot.fmt
+        else:
+            fmt = GL_RGBA16F if p.high_depth else GL_RGBA8
+        k = min(1.0, self.gl_limit / max(w, h))
+        w, h = max(1, int(w * k)), max(1, int(h * k))
+        self.makeCurrent()
+        tmp = background = None
+        try:
+            if alpha:   # 화면은 투명한 곳에 바둑판을 깔아 그린다 -> 읽을 때만 끄고 알파를 남긴다(결과는 미리 곱한 알파)
+                background = p._mpv["background"]
+                p._mpv["background"] = "none"
+            if not alpha and slot is not None and (slot.w, slot.h) == (w, h) and not slot.dirty:
+                fbo = slot.fbo      # 화면이 이미 원본 크기면 보이는 그림 그대로
+            else:
+                tmp = _Slot(p)
+                self._alloc(tmp, w, h, fmt)
+                p.render(tmp.fbo, w, h, fmt)
+                fbo = tmp.fbo
+            GL.glBindFramebuffer(GL.GL_READ_FRAMEBUFFER, fbo)
+            data = bytes(GL.glReadPixels(0, 0, w, h, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE))  # 첫 줄 = 그림 위쪽
+        finally:
+            if background is not None:
+                p._mpv["background"] = background
+            if tmp is not None and tmp.fbo:
+                GL.glDeleteFramebuffers(1, [tmp.fbo])
+                GL.glDeleteTextures([tmp.tex])
+            self.doneCurrent()
+        if slot is not None and tmp is not None:    # 위 render 가 새 프레임을 가져갔을 수 있으니 화면도 다시 그린다
+            slot.dirty = True
+            self.update()
+        img = QImage(data, w, h, w * 4, QImage.Format_RGBA8888_Premultiplied if alpha else QImage.Format_RGBA8888)
+        opaque = data[3::4].count(255) == w * h
+        return img.convertToFormat(QImage.Format_RGB888) if opaque else img.copy()
+
+    def open_player(self, source) -> Player:
+        """화면에 안 붙는 임시 재생기(원본 프레임 한 장 읽기용). 다 쓰면 close_player."""
+        self.makeCurrent()
+        try:
+            p = Player()
+            p.create_render(self._get_proc_address)
+        finally:
+            self.doneCurrent()
+        p.load(source)
+        return p
+
+    def close_player(self, p: Player):
+        self.makeCurrent()
+        try:
+            p.free()
+        finally:
+            self.doneCurrent()
 
     # ================= 픽셀 값 =================
     def pixel_at(self, pos: QPointF) -> dict | None:
