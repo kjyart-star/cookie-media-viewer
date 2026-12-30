@@ -140,13 +140,14 @@ class SlotOverlay(QWidget):
     def _osd_place(self, w: float, h: float) -> QRectF:
         """화면 아래, 재생 단추 바로 위. 채널 보기 안내와 떠 있는 조작 막대(전체 화면)가 있으면 그 위."""
         cx, limit = self.osd_anchor()
-        cx = self.width() / 2 if cx is None else cx
+        room = self.width() - getattr(self, "right_inset", 0)     # 「자막 설정」 패널이 가린 오른쪽은 빼고
+        cx = room / 2 if cx is None else min(cx, room / 2) if room < self.width() else cx
         bottom = self.height() - 12.0
         if limit is not None:
             bottom = min(bottom, limit - 8.0)
         if self.channel_text():
             bottom = min(bottom, self._channel_top() - 8.0)
-        x = min(max(4.0, cx - w / 2), self.width() - w - 4.0) if w <= self.width() - 8 else (self.width() - w) / 2
+        x = max(4.0, min(cx - w / 2, room - w - 4.0)) if w <= self.width() - 8 else (self.width() - w) / 2
         for top, end in self._subtitle_zones():
             if bottom > top and bottom - h < end and top - 8.0 - h >= 4.0:
                 bottom = top - 8.0
@@ -159,8 +160,9 @@ class SlotOverlay(QWidget):
             p = cv.player(i)
             if p is None or not p.sub_shown:
                 continue
-            end = y + h * subtitles.PREFS["pos"] / 100
-            out.append(((end - h * (30 + 2 * 42 * 1.15 * subtitles.PREFS["scale"]) / 720) / d, end / d))
+            pos = subtitles.view_props(any(t["secondary"] for t in p.tracks("sub")))["sub-pos"]
+            end = y + h * pos / 100
+            out.append(((end - h * (30 + 2 * subtitles.PREFS["size"] * 1.15 * subtitles.PREFS["scale"]) / 720) / d, end / d))
         return sorted(out, key=lambda z: -z[0])
 
     def _paint_osd(self, p: QPainter):

@@ -207,6 +207,8 @@ class Player:
         self.m.event_callback("end-file")(self._on_end_file)
         self.m.event_callback("playback-restart")(self._on_restart)
         self.subs = subtitles.Session(self)
+        self.sub_second = False
+        self._ass_forced = subtitles.PREFS["ass_force"]
 
     def _on_restart(self, _event):
         """탐색이 끝났다. libmpv 는 가끔(느린 4K 시퀀스) 탐색 뒤 새 프레임을 알리는 콜백을 빼먹어 이전 그림이 남는다
@@ -272,7 +274,12 @@ class Player:
         video = None if isinstance(source, Sequence) or classify(source) != "video" else Path(source)
         self.subs.open(video)          # 옛 파일의 자막 작업을 끊고, 영상이면 옆의 자막을 뒤에서 찾아 붙인다
         self.m["sid"] = "auto"         # 앞 파일에서 고른 트랙 번호·「끔」·시간 맞추기가 새 파일에 남지 않게
+        self.m["secondary-sid"] = "no"
+        self.sub_second = False        # 보조 자막을 골라 둔 상태(주 자막과 안 겹치게 위치를 잡는 데 씀)
         self.m["sub-delay"] = subtitles.delay_for(video) if video else 0.0
+        self.m["secondary-sub-delay"] = subtitles.delay_for(video, True) if video else 0.0
+        for k, v in subtitles.view_props().items():   # 보조 자막 때문에 올렸던 위치 등을 지금 설정으로
+            self.m[k] = v
         self.m.reset_file()
         self.m.pause = True
         self.load_id += 1
@@ -554,25 +561,53 @@ class Player:
             tl = self.m.track_list or []
         except Exception:
             return []
+        # selected = 주 트랙으로 골라짐. 보조 자막으로 골라진 것은 secondary(mpv main-selection 1)
         return [{"id": t.get("id"), "title": t.get("title") or "", "lang": t.get("lang") or "",
-                 "selected": bool(t.get("selected")), "external": bool(t.get("external"))}
+                 "selected": bool(t.get("selected")) and t.get("main-selection") != 1,
+                 "secondary": bool(t.get("selected")) and t.get("main-selection") == 1,
+                 "external": bool(t.get("external"))}
                 for t in tl if t.get("type") == kind]
 
     def select_track(self, kind: str, tid):
         """tid=None 이면 끔"""
         prop = "aid" if kind == "audio" else "sid"
+        if kind == "sub" and tid is not None and any(t["secondary"] and t["id"] == tid for t in self.tracks("sub")):
+            self.m["secondary-sid"] = "no"      # 보조로 쓰던 트랙을 주 자막으로 옮긴다
+            self.sub_second = False
         self.m[prop] = tid if tid is not None else "no"
 
     def add_subtitle(self, path) -> None:
         """영상에 자막 파일을 붙이고 고른다(인코딩 변환·SMI 는 subtitles 가, 작업 스레드에서)"""
         self.subs.add(path)
 
+    def set_sub_tracks(self, primary, secondary=None):
+        """주·보조 자막을 함께(트랙 번호 또는 자막 파일 경로, None = 끔). 파일 붙이기는 뒤에서 한다."""
+        self.subs.pair(primary, secondary)
+
+    def select_pair(self, primary: int | None, secondary: int | None):
+        """이미 붙은 트랙 번호로 바로 고른다"""
+        self.sub_second = secondary is not None and secondary != primary
+        self.m["secondary-sid"] = "no"          # 같은 트랙을 맞바꿀 때 거절되지 않게 먼저 비운다
+        self.m["sid"] = primary if primary is not None else "no"
+        if self.sub_second:
+            self.m["secondary-sid"] = secondary
+        self.apply_sub_prefs()
+
     def apply_sub_prefs(self):
-        """보기 설정(켜기·크기·위치)과 이 파일의 시간 맞추기를 지금 재생에 반영"""
-        self.m["sub-visibility"] = subtitles.PREFS["on"]
-        self.m["sub-scale"] = subtitles.PREFS["scale"]
-        self.m["sub-pos"] = subtitles.PREFS["pos"]
-        self.m["sub-delay"] = subtitles.delay_for(self.subs.video) if self.subs.video else 0.0
+        """보기 설정과 이 파일의 시간 맞추기를 지금 재생에 반영"""
+        for k, v in subtitles.view_props(self.sub_second).items():
+            self.m[k] = v
+        if self._ass_forced and not subtitles.PREFS["ass_force"]:
+            # mpv 0.41: 「원래 꾸밈 무시」를 끄면 ASS 가 안 그려진다 -> 트랙을 다시 골라 원래 꾸밈으로 읽힌다
+            for t in self.tracks("sub"):
+                if t["selected"] or t["secondary"]:
+                    prop = "secondary-sid" if t["secondary"] else "sid"
+                    self.m[prop] = "no"
+                    self.m[prop] = t["id"]
+        self._ass_forced = subtitles.PREFS["ass_force"]
+        video = self.subs.video
+        self.m["sub-delay"] = subtitles.delay_for(video) if video else 0.0
+        self.m["secondary-sub-delay"] = subtitles.delay_for(video, True) if video else 0.0
         if self.paused:
             self._force = True
             self._signal()
@@ -582,7 +617,7 @@ class Player:
     def sub_shown(self) -> bool:
         """지금 화면에 자막 트랙이 그려지는 중인가(캔버스가 작은 영상의 그림 크기를 정할 때 본다)"""
         return (subtitles.PREFS["on"] and self.subs.video is not None
-                and any(t["selected"] for t in self.tracks("sub")))
+                and any(t["selected"] or t["secondary"] for t in self.tracks("sub")))
 
     @property
     def has_media(self) -> bool:
