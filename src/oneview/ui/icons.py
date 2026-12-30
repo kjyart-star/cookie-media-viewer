@@ -210,6 +210,21 @@ def _l_overlay(p):
     p.drawRect(QRectF(6, 7, 10, 8))
 
 
+def _camera(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(2, 5.5, 14, 9.5), 1.5, 1.5)
+    p.drawPolyline(_poly((5.5, 5.5), (6.8, 3), (11.2, 3), (12.5, 5.5)))
+    p.drawEllipse(QPointF(9, 10.2), 2.8, 2.8)
+
+
+def _copy(p):
+    """겹친 종이 두 장(세로, 앞장은 귀 접힘) — 가로 사각형 둘인 「겹치기」와 다르게"""
+    p.setBrush(Qt.NoBrush)
+    p.drawPolyline(_poly((4, 13), (3, 13), (3, 2), (11, 2), (11, 3)))
+    p.drawPolygon(_poly((6, 5), (12, 5), (15, 8), (15, 16), (6, 16)))
+    p.drawPolyline(_poly((11.8, 5), (11.8, 8.2), (15, 8.2)))
+
+
 def _refresh(p):
     p.setBrush(Qt.NoBrush)
     p.drawArc(QRectF(3, 3, 12, 12), 40 * 16, 280 * 16)
@@ -351,7 +366,7 @@ def _info(p):
 _DRAW = {
     "model": _cube, "m3d_plus": _plus, "m3d_minus": _minus, "m3d_fit": _fit_box, "m3d_grid": _floor, "m3d_spin": _spin,
     "m3d_help": lambda p: _letter(p, "?"), "m3d_info": _info,
-    "trash": _trash,
+    "trash": _trash, "camera": _camera, "copy": _copy,
     "undo": _undo, "redo": _redo, "pen": _pen, "marker": _marker, "highlighter": _highlighter, "eraser": _eraser,
     "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye, "eye_off": _eye_off,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,

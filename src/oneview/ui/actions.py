@@ -111,6 +111,8 @@ ACTIONS: list = [
     A("policy_never", "file/policy", lambda w: w.set_policy("never"), check="policy"),
     Sep("file"),
     A("screenshot", "file", lambda w: w.save_screenshot()),
+    A("frame_capture", "file", lambda w: w.framegrab.capture()),
+    A("frame_copy", "file", lambda w: w.framegrab.copy()),
     A("screenshot_dir", "file", lambda w: w.choose_screenshot_dir()),
     A("shot_open", "file", lambda w: w.open_screenshot_dir()),
     Sep("file"),

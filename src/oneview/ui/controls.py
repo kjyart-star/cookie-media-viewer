@@ -270,6 +270,8 @@ class ControlBar(QWidget):
         self.combo_speed.setFocusPolicy(Qt.NoFocus)
         self.b_loop = tool("loop_none", size=40)   # 누르면 메뉴(main_window 가 붙인다). checkable 로 두면 메뉴를 여는 것만으로 체크가 뒤집힌다
         self.b_loop.setPopupMode(QToolButton.InstantPopup)
+        self.b_capture = tool("camera")
+        self.b_copy = tool("copy")
         self.b_mute = tool("volume", checkable=True)
         self.vol = MiniSlider()
         self.vol.setRange(0, 100)
@@ -316,6 +318,8 @@ class ControlBar(QWidget):
         left.addSpacing(8)
         right.addSpacing(8)
         right.addWidget(self.b_loop)
+        right.addWidget(self.b_capture)
+        right.addWidget(self.b_copy)
         right.addStretch(1)
         for key in LAYOUTS:
             b = tool(key, checkable=True)
@@ -375,6 +379,8 @@ class ControlBar(QWidget):
         self.b_fwd.setToolTip(T("step_fwd"))
         self.b_last.setToolTip(T("seek_end"))
         self.combo_speed.setToolTip(T("speed_set", also=("speed_slow", "speed_fast", "speed_reset")))
+        self.b_capture.setToolTip(T("frame_capture", also=("frame_copy",)))
+        self.b_copy.setToolTip(T("frame_copy"))
         self.b_mute.setToolTip(T("mute"))
         self.vol.setToolTip(T("volume", also=("vol_up", "vol_down")))
         self.spin_fps.setToolTip(T("seq_fps"))

@@ -54,7 +54,8 @@ def test_windows_potplayer_basics():
     t = lambda a: AC.table_keys("win", a)  # noqa: E731
     assert "F3" in t("open") and "Ctrl+O" in t("open")
     assert "F11" in t("fullscreen") and "Return" in t("fullscreen")
-    assert "Ctrl+E" in t("screenshot") and not any("Meta" in k for k in sum((AC.table_keys("win", a) for a in keytables.WIN), ()))
+    assert t("screenshot") == ("Ctrl+S",) and t("frame_capture") == ("Ctrl+E",) and t("frame_copy") == ("Ctrl+C",)
+    assert not any("Meta" in k for k in sum((AC.table_keys("win", a) for a in keytables.WIN), ()))
 
 
 def test_mac_basics():

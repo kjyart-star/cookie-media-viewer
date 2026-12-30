@@ -34,6 +34,7 @@ from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label, next_
 from . import seqfps, shellmenu, thumbs
 from .. import player as player_mod
 from .filepanel import MIME, FilePanel
+from .framegrab import FrameGrab
 from .overlay import SlotOverlay
 from .panehandle import PaneHandle
 from .seqcachectl import SeqCacheController
@@ -125,6 +126,7 @@ class MainWindow(QMainWindow):
         self._chapters: list[tuple[float, str]] = []
         self._chap_key = None
         self.controls = ControlBar(self.sync, self.canvas)
+        self.framegrab = FrameGrab(self)
         self._pix = None
         self._pending: list[tuple] = []  # (슬롯, 함수, 마감 시각) — 불러온 뒤 실행
         self._missing: list[int] = []
@@ -520,6 +522,8 @@ class MainWindow(QMainWindow):
         ct.browserRequested.connect(self.toggle_browser)
         ct.swapRequested.connect(lambda: self.swap_slots(0, 1))
         ct.linkToggled.connect(self.set_link_play)
+        ct.b_capture.clicked.connect(lambda _c=False: self.framegrab.capture())
+        ct.b_copy.clicked.connect(lambda _c=False: self.framegrab.copy())
         ct.speedChanged.connect(self.set_speed)
         ct.b_play.clicked.disconnect()
         ct.b_play.clicked.connect(self.toggle_play)    # 재생 단추도 키와 같이 화면 표시(OSD)를 낸다
@@ -1209,6 +1213,8 @@ class MainWindow(QMainWindow):
             return True
         if t in (QEvent.KeyPress, QEvent.KeyRelease):
             k = ev.key()
+            if t == QEvent.KeyPress and self._copy_key(ev):
+                return True
             if k in (Qt.Key_Back, Qt.Key_Forward):
                 if t == QEvent.KeyPress and not ev.isAutoRepeat():
                     self._nav_press(k == Qt.Key_Back, "key")
@@ -1240,6 +1246,16 @@ class MainWindow(QMainWindow):
             self.keyPressEvent(ev)     # 목록 위젯이 Alt+← 를 먼저 먹지 않게 여기서 실행한다
         elif not ev.isAutoRepeat():
             self._nav_press(ev.key() == Qt.Key_Left, "alt")
+        return True
+
+    def _copy_key(self, ev) -> bool:
+        """뷰어의 「프레임 복사」 키는 파일 목록이 먼저 먹지 않게(파일 이름을 복사해 버림) 여기서 실행한다. 글자 입력칸은 그대로."""
+        if self.mode != "viewer" or self._typing():
+            return False
+        a = self._key_action(ev)
+        if a is None or a.id != "frame_copy":
+            return False
+        self.keyPressEvent(ev)
         return True
 
     def _typing(self) -> bool:
@@ -1643,6 +1659,7 @@ class MainWindow(QMainWindow):
         self.crop_acts[self.canvas.crop_name()].setChecked(True)
         self._update_title()
         self.overlay.update()
+        self.framegrab.update_buttons()
 
     def _slots_changed(self):
         for i, p in enumerate(self.canvas.players()):
@@ -1699,6 +1716,7 @@ class MainWindow(QMainWindow):
         ps = [p for p in self.canvas.players() if p is not None and p.source is not None]
         still = self._is_still()
         ct.set_mode(still, any(isinstance(p.source, Sequence) for p in ps))
+        self.framegrab.update_buttons()
         ct.set_playing(s.playing)
         ct.set_speed(s.speed)
         rf = self._ref()
@@ -2660,7 +2678,8 @@ class MainWindow(QMainWindow):
             b = KM.lookup(AC.event_strings(k, e.modifiers()), False, browser=True)
             if b is not None and b.id == "browser_hidden":
                 return b
-        if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
+        if a is None or a.cb is None or (a.id == "frame_copy" and self.mode != "viewer") or \
+                (self.mode == "browser" and not self._browser_key_ok(a)) or \
                 (self.mode == "board" and not self._board_key_ok(a)) or (self._in_3d() and not self._model_key_ok(a)):
             return None
         return a
