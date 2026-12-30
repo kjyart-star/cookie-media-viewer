@@ -127,6 +127,8 @@ class SlotOverlay(QWidget):
             p.drawPolygon(QPolygonF([pt(0.5, 0.2), pt(0.06, 0.5), pt(0.5, 0.8)]))
         elif kind.startswith("loop_") or kind in ("autonext", "camera", "copy"):   # 조작 막대 단추와 같은 그림
             p.drawPixmap(r.topLeft(), icon(kind, int(w)).pixmap(int(w), int(h)))
+        elif kind == "cc":
+            p.drawPixmap(r.topLeft(), icon(kind, int(w)).pixmap(int(w), int(h)))
         else:   # speed: 계기판
             p.setBrush(Qt.NoBrush)
             p.setPen(QPen(col, max(2.0, w * 0.08), Qt.SolidLine, Qt.RoundCap))

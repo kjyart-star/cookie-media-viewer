@@ -12,7 +12,7 @@ import queue
 from collections import deque
 from pathlib import Path
 
-from . import decoders
+from . import decoders, subtitles
 from .media import IMAGE_EXT, Sequence, classify, disp
 
 locale.setlocale(locale.LC_NUMERIC, "C")  # mpv 요구. Qt 초기화 뒤에도 canvas 에서 다시 호출한다.
@@ -40,9 +40,9 @@ def framedrop_value(all_frames: bool) -> str:
 # 동기 속성 읽기/쓰기를 GUI 스레드에서 하면 서로 기다리며 넘길 때마다 수백 ms 가 샌다.
 _OBSERVED = ("dwidth", "dheight", "duration", "container-fps", "estimated-vf-fps", "time-pos",
              "eof-reached", "pause", "speed", "video-params", "chapter-list", "track-list", "file-size", "volume", "mute",
-             "frame-drop-count", "decoder-frame-drop-count", "vo-delayed-frame-count")
+             "frame-drop-count", "decoder-frame-drop-count", "vo-delayed-frame-count", "path")
 _FILE_PROPS = frozenset(("dwidth", "dheight", "duration", "container-fps", "estimated-vf-fps",
-                         "time-pos", "eof-reached", "video-params", "chapter-list", "track-list", "file-size"))
+                         "time-pos", "eof-reached", "video-params", "chapter-list", "track-list", "file-size", "path"))
 _WRITTEN = frozenset(("pause", "speed", "volume", "mute"))  # 쓴 값을 바로 캐시에 반영하는 속성(늦게 온 옛 이벤트는 무시)
 
 
@@ -166,6 +166,7 @@ class Player:
             vo="libmpv", hwdec="auto-safe", hr_seek="yes", keep_open="yes",
             image_display_duration="inf", input_default_bindings="no",
             input_vo_keyboard="no", pause="yes", terminal="no", **decoders.MPV_NO_SCRIPTS,
+            **subtitles.mpv_options(),
         )
         if headless:  # 창·GL 없이 속성만 읽는 점검용(scripts/pathcheck.py)
             opts["vo"] = "null"
@@ -205,6 +206,7 @@ class Player:
         self._goal: int | None = None       # 시퀀스 프레임 이동의 목표. 비교에서 짧은 쪽이 끝에 머문 동안은 범위 밖일 수 있다
         self.m.event_callback("end-file")(self._on_end_file)
         self.m.event_callback("playback-restart")(self._on_restart)
+        self.subs = subtitles.Session(self)
 
     def _on_restart(self, _event):
         """탐색이 끝났다. libmpv 는 가끔(느린 4K 시퀀스) 탐색 뒤 새 프레임을 알리는 콜백을 빼먹어 이전 그림이 남는다
@@ -260,12 +262,17 @@ class Player:
             self.ctx.free()
             self.ctx = None
         self._step_q.put(0)
+        self.subs.close()
         self.m.close()
         self._mpv.terminate()
 
     # ---- 불러오기 ----
     def load(self, source, fps: float = DEFAULT_FPS):
         """파일 경로(str/Path) 또는 Sequence. 불러온 뒤 정지 상태."""
+        video = None if isinstance(source, Sequence) or classify(source) != "video" else Path(source)
+        self.subs.open(video)          # 옛 파일의 자막 작업을 끊고, 영상이면 옆의 자막을 뒤에서 찾아 붙인다
+        self.m["sid"] = "auto"         # 앞 파일에서 고른 트랙 번호·「끔」·시간 맞추기가 새 파일에 남지 않게
+        self.m["sub-delay"] = subtitles.delay_for(video) if video else 0.0
         self.m.reset_file()
         self.m.pause = True
         self.load_id += 1
@@ -381,6 +388,7 @@ class Player:
         return self._native or n or self.size
 
     def stop(self):
+        self.subs.close()
         self.m.reset_file()
         self.m.command("stop")
         self.source = None
@@ -554,9 +562,26 @@ class Player:
         self.m[prop] = tid if tid is not None else "no"
 
     def add_subtitle(self, path) -> None:
-        self.m.command("sub-add", str(path), "select")
+        """영상에 자막 파일을 붙이고 고른다(인코딩 변환·SMI 는 subtitles 가, 작업 스레드에서)"""
+        self.subs.add(path)
+
+    def apply_sub_prefs(self):
+        """보기 설정(켜기·크기·위치)과 이 파일의 시간 맞추기를 지금 재생에 반영"""
+        self.m["sub-visibility"] = subtitles.PREFS["on"]
+        self.m["sub-scale"] = subtitles.PREFS["scale"]
+        self.m["sub-pos"] = subtitles.PREFS["pos"]
+        self.m["sub-delay"] = subtitles.delay_for(self.subs.video) if self.subs.video else 0.0
+        if self.paused:
+            self._force = True
+            self._signal()
 
     # ---- 속성 ----
+    @property
+    def sub_shown(self) -> bool:
+        """지금 화면에 자막 트랙이 그려지는 중인가(캔버스가 작은 영상의 그림 크기를 정할 때 본다)"""
+        return (subtitles.PREFS["on"] and self.subs.video is not None
+                and any(t["selected"] for t in self.tracks("sub")))
+
     @property
     def has_media(self) -> bool:
         return self.source is not None and self.size != (0, 0)

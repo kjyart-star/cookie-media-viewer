@@ -20,7 +20,7 @@ from typing import Callable
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QKeySequence
 
-from . import keytables
+from . import keytables, submenu
 from .i18n import has, tr
 
 ANY, STILL, MOTION, BOARD, BROWSER, VIDEO, MODEL = "any", "still", "motion", "board", "browser", "video", "model"
@@ -172,6 +172,16 @@ ACTIONS: list = [
     Sub("play/audio", "_fill_audio"),
     Sub("play/sub", "_fill_sub"),
     A("load_sub", "play", lambda w: w.load_subtitle()),
+    A("sub_toggle", "play/subview", lambda w: submenu.toggle(w), ctx=MOTION),
+    A("sub_next", "play/subview", lambda w: submenu.next_track(w), ctx=MOTION),
+    Sep("play/subview"),
+    A("sub_scale_down", "play/subview", lambda w: submenu.scale(w, -1), ctx=MOTION),
+    A("sub_scale_up", "play/subview", lambda w: submenu.scale(w, 1), ctx=MOTION),
+    A("sub_pos_up", "play/subview", lambda w: submenu.move(w, 1), ctx=MOTION),
+    A("sub_pos_down", "play/subview", lambda w: submenu.move(w, -1), ctx=MOTION),
+    A("sub_delay_minus", "play/subview", lambda w: submenu.delay(w, -1), ctx=MOTION),
+    A("sub_delay_plus", "play/subview", lambda w: submenu.delay(w, 1), ctx=MOTION),
+    A("sub_reset", "play/subview", lambda w: submenu.reset(w), ctx=MOTION),
     Sep("play"),
     A("file_prev", "play/playlist", lambda w: w.step_entry(-1)),
     A("file_next", "play/playlist", lambda w: w.step_entry(1)),

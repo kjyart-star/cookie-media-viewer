@@ -31,8 +31,8 @@ from .board import Board
 from .boardtabs import BoardTabs
 from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal, kind_ok
 from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label, next_playable
-from . import seqfps, shellmenu, thumbs
-from .. import player as player_mod
+from . import seqfps, shellmenu, submenu, thumbs
+from .. import player as player_mod, subtitles
 from .filepanel import MIME, FilePanel
 from .framegrab import FrameGrab
 from .overlay import SlotOverlay
@@ -48,7 +48,7 @@ CROP_IDS = {"none": "crop_none", "16:9": "crop_169", "4:3": "crop_43", "1:1": "c
             "2.35:1": "crop_235", "9:16": "crop_916"}
 RECENT_MAX = 10
 POLICIES = ("always", "ask", "never")
-SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub"
+SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub *.smi *.idx"
 ALT_ARROW_NAV = sys.platform == "win32"   # Alt+←/→ = 뒤로·앞으로(맥의 ⌥←/→ 는 프레임 이동 등이라 그대로)
 
 
@@ -186,6 +186,7 @@ class MainWindow(QMainWindow):
 
         KM.load(self.cfg)
         KM.changed.connect(self._keys_changed)
+        submenu.setup(self)
         self._build_menus()
         self._wire()
         self._load_settings()
@@ -1615,8 +1616,13 @@ class MainWindow(QMainWindow):
         paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
         if not paths:
             return
+        subs = [p for p in paths if subtitles.is_subtitle(p)]
+        paths = [p for p in paths if p not in subs]
         single_file = len(paths) == 1 and not Path(paths[0]).is_dir()
-        self.open_paths(paths, slot if (single_file and slot is not None) else None if single_file else 0)
+        if paths:
+            self.open_paths(paths, slot if (single_file and slot is not None) else None if single_file else 0)
+        if subs:      # 영상과 함께 놓았으면 방금 연 영상에, 자막만 놓았으면 놓은 칸(없으면 선택 칸)의 영상에
+            submenu.attach(self, subs, None if paths and not single_file else slot)
         e.acceptProposedAction()
 
     # ================= 표시 갱신 =================
@@ -1719,6 +1725,7 @@ class MainWindow(QMainWindow):
         self.framegrab.update_buttons()
         ct.set_playing(s.playing)
         ct.set_speed(s.speed)
+        submenu.sync(self)
         rf = self._ref()
         if rf is not None and isinstance(rf.source, Sequence):
             ct.set_fps(rf.fps)   # 칸은 기준 슬롯 시퀀스의 fps 를 따라간다
@@ -2635,6 +2642,8 @@ class MainWindow(QMainWindow):
             p.m["vid"] = tid if tid is not None else "no"
         else:
             p.select_track(kind, tid)
+            if kind == "sub" and tid is not None:
+                submenu.set_on(self, True)
 
     def load_subtitle(self):
         p = self.canvas.player(self.canvas.active_slot)
@@ -2643,8 +2652,7 @@ class MainWindow(QMainWindow):
             return
         f, _ = QFileDialog.getOpenFileName(self, tr("dlg.sub"), self._start_dir(), f"{tr('filter.sub')} ({SUB_EXT});;{tr('filter.all')} (*)")
         if f:
-            p.add_subtitle(f)
-            self.say(tr("say.sub", name=disp(Path(f).name)))
+            submenu.attach(self, [f])
 
     # ================= 단축키 =================
     def _keys_changed(self):
