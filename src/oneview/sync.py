@@ -54,17 +54,23 @@ class SyncController(QObject):
     def _players(self):
         return [(i, p) for i, p in enumerate(self.canvas.players()) if p is not None and p.source is not None]
 
+    @staticmethod
+    def _moving(ps):
+        """정지 이미지 칸을 뺀 목록. 움직이는 칸이 하나도 없으면(이미지끼리) 그대로."""
+        mv = [(i, p) for i, p in ps if not getattr(p, "is_still", False)]
+        return mv or ps
+
     def _ctl(self):
-        """재생·탐색·프레임 이동이 닿는 슬롯들: 묶음이면 전부, 풀면 선택 슬롯만"""
+        """재생·탐색·프레임 이동이 닿는 슬롯들: 묶음이면 움직이는 칸 전부(정지 이미지는 끝나지 않아 뺀다), 풀면 선택 슬롯만"""
         ps = self._players()
         if self._linked:
-            return ps
+            return self._moving(ps)
         a = self.canvas.active_slot
         one = [(i, p) for i, p in ps if i == a]
         return one or ps[:1]
 
     def _ref_pair(self):
-        """시간·프레임 표시의 기준 슬롯: 묶음이면 첫 슬롯, 풀면 선택 슬롯"""
+        """시간·프레임 표시의 기준 슬롯: 묶음이면 움직이는 첫 슬롯, 풀면 선택 슬롯"""
         ps = self._ctl()
         return ps[0] if ps else None
 
@@ -83,10 +89,11 @@ class SyncController(QObject):
             self.pause_all()
             self._linked = True
             if ps:
-                i0, p0 = ps[0]
+                i0, p0 = self._moving(ps)[0]
                 t = max(0.0, p0.time_pos - self.offsets[i0] / p0.fps)
-                for i, p in ps[1:]:
-                    self.offsets[i] = round((p.time_pos - t) * p.fps)
+                for i, p in ps:
+                    if i != i0:
+                        self.offsets[i] = round((p.time_pos - t) * p.fps)
         else:
             self._linked = False
         self.changed.emit()

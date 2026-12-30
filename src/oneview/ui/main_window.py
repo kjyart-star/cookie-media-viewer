@@ -1707,7 +1707,7 @@ class MainWindow(QMainWindow):
         key = (self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
                tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), tuple(self.seqcache.badge(i) for i in range(MAX_SLOTS)),
                self.overlay.show_labels,
-               self.overlay.show_frames, self.overlay.wave_positions())
+               self.overlay.show_frames, self.overlay.wave_positions(), self.canvas.wipe_vertical)
         if key != self._ovl_key:
             self._ovl_key = key
             self.overlay.update()
@@ -1965,6 +1965,11 @@ class MainWindow(QMainWindow):
             return
         slot = self.canvas.active_slot
         p = self.canvas.player(slot)
+        if p is not None and getattr(p, "is_still", False):   # 선택 칸이 정지 이미지면 끝난 쪽은 움직이는 칸(영상)
+            mv = [i for i, q in enumerate(self.canvas.players()) if q is not None and q.source is not None and not q.is_still]
+            if mv:
+                slot = mv[0]
+                p = self.canvas.player(slot)
         if p is None or p.source is None:
             return
         src = p.source

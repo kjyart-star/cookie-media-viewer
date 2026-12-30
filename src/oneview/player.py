@@ -13,7 +13,7 @@ from collections import deque
 from pathlib import Path
 
 from . import decoders
-from .media import Sequence, classify, disp
+from .media import IMAGE_EXT, Sequence, classify, disp
 
 locale.setlocale(locale.LC_NUMERIC, "C")  # mpv 요구. Qt 초기화 뒤에도 canvas 에서 다시 호출한다.
 import mpv  # noqa: E402
@@ -593,6 +593,12 @@ class Player:
     def duration(self) -> float:
         d = self.m.duration
         return float(d) if d else 0.0
+
+    @property
+    def is_still(self) -> bool:
+        """정지 이미지 한 장: 시간이 없어 끝나지 않는다(움직이는 gif/webp/apng 은 duration 이 있어 제외)"""
+        return (self.source is not None and not isinstance(self.source, Sequence)
+                and self.source.suffix.lower().lstrip(".") in IMAGE_EXT and self.duration <= 0)
 
     @property
     def time_pos(self) -> float:

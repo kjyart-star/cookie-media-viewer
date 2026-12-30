@@ -657,7 +657,7 @@ class ThumbDelegate(QStyledItemDelegate):
         # 테두리
         p.setBrush(Qt.NoBrush)
         if sel:
-            p.setPen(QPen(QColor(theme.ACCENT), 2))
+            p.setPen(QPen(QColor(theme.SELECT_LINE), 2))
             p.drawRoundedRect(img_rect.adjusted(1, 1, -1, -1), 5, 5)
         else:
             p.setPen(QPen(QColor(theme.LINE), 1))
