@@ -165,6 +165,7 @@ class Canvas(QOpenGLWidget):
     slotPressed = Signal(int)        # 왼쪽 버튼으로 슬롯 위를 눌렀음(선택 슬롯 지정용)
     _frame = Signal()
     colorChanged = Signal()          # 채널·노출·감마가 바뀜(표시·버튼 강조 갱신용)
+    wipeChanged = Signal()           # 와이프 분할선 위치·방향이 바뀜(겹쳐 그리는 표시가 같이 따라가도록)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -466,10 +467,13 @@ class Canvas(QOpenGLWidget):
 
     def set_wipe(self, pos: float | None = None, vertical: bool | None = None):
         """와이프 분할선 위치(0~1)·방향(vertical=True 면 세로선, 좌우로 나뉨)"""
+        before = (self._wipe, self._wipe_vertical)
         if pos is not None:
             self._wipe = min(1.0, max(0.0, pos))
         if vertical is not None:
             self._wipe_vertical = vertical
+        if (self._wipe, self._wipe_vertical) != before:
+            self.wipeChanged.emit()
         self.update()
 
     @property

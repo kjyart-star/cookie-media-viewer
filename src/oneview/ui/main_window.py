@@ -1707,7 +1707,7 @@ class MainWindow(QMainWindow):
         key = (self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
                tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), tuple(self.seqcache.badge(i) for i in range(MAX_SLOTS)),
                self.overlay.show_labels,
-               self.overlay.show_frames, self.overlay.wave_positions())
+               self.overlay.show_frames, self.overlay.wave_positions(), self.canvas.wipe_vertical)
         if key != self._ovl_key:
             self._ovl_key = key
             self.overlay.update()

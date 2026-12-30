@@ -36,6 +36,7 @@ class SlotOverlay(QWidget):
         self._new: list[tuple[int, QRectF]] = []
         self.waves = waveform.WaveStore(self)
         self.waves.ready.connect(self.update)
+        canvas.wipeChanged.connect(self.update)   # 분할선을 끌 때 캔버스와 같은 순간에 라벨·테두리도 옮긴다(주기 갱신을 기다리지 않음)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WA_NoSystemBackground)
         self.setAutoFillBackground(False)
