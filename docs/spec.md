@@ -192,6 +192,15 @@
 - `/Applications` 안의 번들로 실행했을 때만 「등록」이 켜지고, 아니면 창에 이유를 적는다.
 - 점검: `tests/test_defaultapp.py`(가짜 호출로 순서·건너뛰기·거절·오류·중지, 맥은 셀렉터 서명·블록 확인). 실제 설정 호출은 시험하지 않는다.
 
+## 파인더 썸네일 확장 (맥, packaging/mac/thumbnail)
+
+- `Contents/PlugIns/CMVThumbnail.appex`(Quick Look thumbnail extension). 대상은 macOS 26.6 에서 시스템이 썸네일을 만들지 못한 mkv·webm·avi·flv(avi 중 MJPEG 만 시스템이 만든다). 앱 Info.plist 는 `org.matroska.mkv`·`org.webmproject.webm` 을 `UTImportedTypeDeclarations` 로 알리고, 확장은 IINA·VLC 가 선언한 식별자도 받는다(VLC 것은 확인하지 못함).
+- 디코더(`decode.c`)는 앱이 묶은 `Contents/Frameworks` 의 ffmpeg dylib 을 그대로 링크한다. brew 헤더와 주 버전이 다르면 `build.sh` 가 실패한다. 확장의 최소 macOS = 그 dylib 들의 minos(지금 26.0).
+- 제한: 전체 5초(감시 타이머 6초), 여는 한 번에 384MB, 8K 까지. `file` 프로토콜과 영상 컨테이너만 연다(hls·concat 제외). 10% 지점, 검으면 30%·55%. 회전·화소 비율·투명 webm 반영, 키우지 않음. 실패하면 오류를 돌려 기본 아이콘.
+- 서명 순서: `--deep`(안쪽) → 확장(샌드박스 entitlements) → 앱(`--deep` 없이). `--deep` 만 쓰면 entitlements 가 지워져 확장이 쓰이지 않는다.
+- 설치 뒤 앱을 한 번 열어야 등록된다. 등록 전에 이미 그 형식의 썸네일을 요청한 시스템 프로세스(`ThumbnailsAgent`)는 시스템 영상 확장을 계속 쓰는 것이 관찰됐다(다시 로그인하면 풀릴 것으로 보이나 확인 못 함). 임시 폴더(/tmp)에 둔 앱의 확장은 쓰이지 않는다.
+- 점검: `tests/test_mac_thumbnail.py`(plist·빌드 순서·디코더). 로그: `log show --predicate 'subsystem == "com.appleseed.cookiemediaviewer.thumbnail"'`.
+
 ## 이름·버전·배포 (0.2.0)
 
 - 화면 이름: ko 「쿠키미디어 뷰어」 / en 「Cookie Media Viewer」(`i18n` 의 `app.name`). 코드 패키지는 `src/oneview`(내부 이름), ASCII 이름 `APP_ID = "CookieMediaViewer"`(`oneview/__init__.py`)를 실행 파일·캐시 폴더·QSettings 조직/앱 이름에 쓴다. 버전은 `pyproject.toml` = `__version__`(테스트가 대조), `CMV_FAKE_VERSION` 환경변수는 업데이트 시험용 덮어쓰기.

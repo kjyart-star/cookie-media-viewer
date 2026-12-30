@@ -80,5 +80,18 @@ if IS_MAC:
             "NSHighResolutionCapable": True,
             "NSPrincipalClass": "NSApplication",
             "CFBundleDocumentTypes": _types,
+            # 시스템에 없는 영상 형식: 파인더 썸네일 확장(packaging/mac/thumbnail)이 받을 수 있게 알려 둔다
+            "UTImportedTypeDeclarations": [
+                {
+                    "UTTypeIdentifier": uti,
+                    "UTTypeDescription": label,
+                    "UTTypeConformsTo": ["public.movie"],
+                    "UTTypeTagSpecification": {"public.filename-extension": [ext], "public.mime-type": [mime]},
+                }
+                for uti, label, ext, mime in (
+                    ("org.matroska.mkv", "Matroska Video", "mkv", "video/x-matroska"),
+                    ("org.webmproject.webm", "WebM Video", "webm", "video/webm"),
+                )
+            ],
         },
     )

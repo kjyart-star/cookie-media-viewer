@@ -37,6 +37,11 @@ done
 cp build/mpvlibs/libmpv.2.dylib build/mpvlibs/deps/* "$FW/"
 echo "   묶은 dylib: libmpv + 의존 $(ls build/mpvlibs/deps | wc -l | tr -d ' ')개"
 
+echo "== 파인더 썸네일 확장"
+APPEX="$APP/Contents/PlugIns/CMVThumbnail.appex"
+APPEX_ENT=packaging/mac/thumbnail/thumbnail.entitlements
+packaging/mac/thumbnail/build.sh "$APP" "$VERSION"
+
 echo "== /opt/homebrew 참조 검사"
 BAD=0
 while IFS= read -r -u 3 f; do
@@ -48,8 +53,15 @@ done 3< <(find "$APP" -type f)
 echo "   /opt/homebrew 참조 0개"
 
 echo "== ad-hoc 서명"
+# --deep 은 확장의 entitlements(샌드박스)를 지운다: 안쪽 라이브러리·바이너리 -> 확장 -> 앱(--deep 없이) 순서로 서명한다
 codesign --force --deep -s - "$APP"
+codesign --force -s - --entitlements "$APPEX_ENT" "$APPEX"
+codesign --force -s - "$APP"
 codesign --verify --deep --strict "$APP"
+case "$(codesign -d --entitlements - --xml "$APPEX" 2>/dev/null)" in
+  *com.apple.security.app-sandbox*) echo "   썸네일 확장의 샌드박스 권한 확인" ;;
+  *) echo "실패: 썸네일 확장에 샌드박스 권한이 없음(파인더가 쓰지 않는다)"; exit 1 ;;
+esac
 
 echo "== dmg"
 mkdir -p build/dmg

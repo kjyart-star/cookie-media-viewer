@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>com.appleseed.cookiemediaviewer.thumbnail</string>
+	<key>CFBundleName</key><string>CMVThumbnail</string>
+	<key>CFBundleDisplayName</key><string>쿠키미디어 뷰어 썸네일</string>
+	<key>CFBundleExecutable</key><string>CMVThumbnail</string>
+	<key>CFBundlePackageType</key><string>XPC!</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key><string>ko</string>
+	<key>CFBundleShortVersionString</key><string>__VERSION__</string>
+	<key>CFBundleVersion</key><string>__VERSION__</string>
+	<key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+	<key>LSMinimumSystemVersion</key><string>__MINOS__</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key><string>com.apple.quicklook.thumbnail</string>
+		<key>NSExtensionPrincipalClass</key><string>CMVThumbnailProvider</string>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>QLThumbnailMinimumDimension</key><integer>0</integer>
+			<!-- 형식 식별자는 그 컴퓨터에서 먼저 선언한 앱의 것이 쓰여서, 다른 재생기의 식별자도 함께 적는다 -->
+			<key>QLSupportedContentTypes</key>
+			<array>
+				<string>org.matroska.mkv</string>
+				<string>io.iina.mkv</string>
+				<string>org.videolan.mkv</string>
+				<string>org.webmproject.webm</string>
+				<string>io.iina.webm</string>
+				<string>org.videolan.webm</string>
+				<string>public.avi</string>
+				<string>io.iina.avi</string>
+				<string>org.videolan.avi</string>
+				<string>com.adobe.flash.video</string>
+				<string>io.iina.flash</string>
+				<string>org.videolan.flv</string>
+			</array>
+		</dict>
+	</dict>
+</dict>
+</plist>
