@@ -416,6 +416,36 @@ OUT["focus"] = focus
 # ---- 이름·실패 ----
 import shutil  # noqa: E402
 
+# ---- 자막이 떠 있어도 캡처에는 원본 프레임만 ----
+(MEDIA / "sub").mkdir(exist_ok=True)
+shutil.copy(videos["h264_bframes_24"][0], MEDIA / "sub" / "clip.mp4")
+(MEDIA / "sub" / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:04,000\nSUBTITLE SUBTITLE\nSUBTITLE SUBTITLE\n", encoding="utf-8")
+open_(videos["h264_bframes_24"][0])
+seek(20)
+clean = capture()[1]
+open_(MEDIA / "sub" / "clip.mp4")
+assert wait(lambda: c.player(0).sub_shown), "자막이 안 붙음"
+seek(20)
+pump(0.3)
+
+
+def screen():
+    return arr(c.grabFramebuffer())
+
+
+before = screen()
+got = capture()[1]
+pump(0.3)
+after = screen()
+c.player(0)._mpv["sub-visibility"] = False
+c.player(0)._force = True
+c.player(0)._signal()
+pump(0.4)
+hidden = screen()
+c.player(0)._mpv["sub-visibility"] = True
+OUT["subs"] = {"capture_vs_clean": int(np.abs(got.astype(int) - clean).max()), "screen_has_subs": int(np.abs(before.astype(int) - hidden).max()),
+               "screen_kept": int(np.abs(before.astype(int) - after).max())}
+
 uni = MEDIA / ("한글 映像テスト " + "가" * 60 + ".mp4")
 shutil.copy(videos["h264_bframes_24"][0], uni)
 open_(uni)

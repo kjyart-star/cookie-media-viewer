@@ -821,11 +821,14 @@ class Canvas(QOpenGLWidget):
         w, h = max(1, int(w * k)), max(1, int(h * k))
         self.makeCurrent()
         tmp = background = None
+        subs = p.sub_shown      # 캡처는 원본 프레임만: 자막이 떠 있으면 읽을 때만 끄고 새로 그린다
         try:
+            if subs:
+                p._mpv["sub-visibility"] = False
             if alpha:   # 화면은 투명한 곳에 바둑판을 깔아 그린다 -> 읽을 때만 끄고 알파를 남긴다(결과는 미리 곱한 알파)
                 background = p._mpv["background"]
                 p._mpv["background"] = "none"
-            if not alpha and slot is not None and (slot.w, slot.h) == (w, h) and not slot.dirty:
+            if not subs and not alpha and slot is not None and (slot.w, slot.h) == (w, h) and not slot.dirty:
                 fbo = slot.fbo      # 화면이 이미 원본 크기면 보이는 그림 그대로
             else:
                 tmp = _Slot(p)
@@ -837,6 +840,8 @@ class Canvas(QOpenGLWidget):
         finally:
             if background is not None:
                 p._mpv["background"] = background
+            if subs:
+                p._mpv["sub-visibility"] = True
             if tmp is not None and tmp.fbo:
                 GL.glDeleteFramebuffers(1, [tmp.fbo])
                 GL.glDeleteTextures([tmp.tex])

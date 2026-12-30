@@ -130,6 +130,11 @@ def test_copy_key_with_list_focus(probe):
     assert f["search"] == f["browser"] == f["board"] == [0, 1], f
 
 
+def test_subtitles_not_in_capture(probe):
+    r = probe["subs"]
+    assert r["screen_has_subs"] > 100 and r["capture_vs_clean"] <= SCREEN_TOL and r["screen_kept"] <= SCREEN_TOL, r
+
+
 def test_names_failure_audio(probe):
     first, second, size = probe["names"]
     assert first.startswith("한글 映像テスト") and second.endswith("_2.png") and size <= framegrab.NAME_BYTES
