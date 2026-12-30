@@ -158,7 +158,8 @@ class SyncController(QObject):
                 return p.frame
             t, until = self._landing
         want = min(p.frame_count - 1, int(round(self._target(i, p, t) * p.fps)))
-        if self._scrub_t is None and (abs(p.frame - want) <= 1 or time.monotonic() > until):
+        ahead = p.frame - want
+        if self._scrub_t is None and (ahead == 0 or (self._playing and 0 < ahead <= 3) or time.monotonic() > until):
             self._landing = None     # 화면이 놓은 곳에 닿았다
             return p.frame
         return want
