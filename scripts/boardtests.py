@@ -887,7 +887,7 @@ def run(ctx: dict):
     check("정리: 캔버스(뷰포트) 위에 떠 있는 위젯 0", not [w_ for w_ in vp.findChildren(QWidget) if w_.isVisible()], str(vp.findChildren(QWidget)))
     check("정리: 보드 위젯에 슬라이더·콤보 없음", not b.findChildren(_QS) and not b.findChildren(QComboBox))
     tb = [w_ for w_ in b.findChildren(QAbstractButton) if w_.isVisible()]
-    check("정리: 위쪽 한 줄 단추 6개 이하(새 보드·열기·저장·전체 맞춤·선택 맞춤·정렬)", 0 < len(tb) <= 6 and len({w_.y() for w_ in tb}) == 1, str(len(tb)))
+    check("정리: 위쪽 한 줄 단추 9개 이하(새 보드·열기·저장·되돌리기·다시 하기·전체 맞춤·선택 맞춤·정렬·그리기)", 0 < len(tb) <= 9 and len({w_.y() for w_ in tb}) == 1, str(len(tb)))
     check("정리: 창 투명도 동작·메뉴·함수·문구 없음", not [k for k in AC.BY_ID if "opac" in k or k.startswith("board_op_")]
           and not hasattr(win, "set_board_opacity") and not hasattr(b, "slider_op") and abs(win.windowOpacity() - 1.0) < 0.01)
 

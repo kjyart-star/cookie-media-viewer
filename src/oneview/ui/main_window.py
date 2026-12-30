@@ -1105,6 +1105,7 @@ class MainWindow(QMainWindow):
     def _board_changed(self):
         self.bg_acts[self.board.bg].setChecked(True)
         self.qact["board_gray"].setChecked(self.board.gray)
+        self.qact["board_draw"].setChecked(self.board.drawing)
         if self.mode == "board":
             self._update_title()
 
@@ -1293,7 +1294,8 @@ class MainWindow(QMainWindow):
         elif self.mode == "browser":
             self.browser.clear_selection()
         elif self.mode == "board":
-            self.board.clear_selection()
+            if not self.board.end_draw():       # 그리기 중이면 그것부터 끝낸다(선택은 그대로)
+                self.board.clear_selection()
 
     def _panel_follow_browser(self):
         """브라우저에서 파일을 열면 왼쪽 패널도 그 폴더·같은 정렬로(이전/다음 파일 순서가 브라우저와 같아진다)"""
