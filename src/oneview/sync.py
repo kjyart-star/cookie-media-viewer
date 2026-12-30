@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import time
 
 from PySide6.QtCore import QElapsedTimer, QObject, QTimer, Signal
 
@@ -35,6 +36,8 @@ class SyncController(QObject):
         self._playing = False
         self._linked = True
         self._speed = 1.0
+        self._scrub_t: float | None = None   # 타임라인을 끄는 중이면 마우스가 가리키는 시각
+        self._landing: tuple[float, float] | None = None   # 놓은 직후: (놓은 시각, 포기 시각). 화면이 닿을 때까지 그 번호를 보인다
         self._audio_slot = 0
         self._volume = 100
         self._muted = False
@@ -144,9 +147,21 @@ class SyncController(QObject):
 
     @property
     def frame(self) -> int:
-        """기준 슬롯의 현재 프레임(0 기준)"""
+        """기준 슬롯의 현재 프레임(0 기준). 타임라인을 끄는 동안은 화면이 따라오기 전이라도 가리킨 프레임"""
         r = self._ref_pair()
-        return r[1].frame if r else 0
+        if r is None:
+            return 0
+        i, p = r
+        t = self._scrub_t
+        if t is None:
+            if self._landing is None:
+                return p.frame
+            t, until = self._landing
+        want = min(p.frame_count - 1, int(round(self._target(i, p, t) * p.fps)))
+        if self._scrub_t is None and (abs(p.frame - want) <= 1 or time.monotonic() > until):
+            self._landing = None     # 화면이 놓은 곳에 닿았다
+            return p.frame
+        return want
 
     @property
     def target_frame(self) -> int:
@@ -328,6 +343,7 @@ class SyncController(QObject):
     def _align(self, t: float, soft: bool = False):
         """모든 슬롯을 t 에 맞춘다. soft 면 이미 반 프레임 안에 있는 슬롯은 건드리지 않는다
         (정확 탐색은 libmpv 에서 200ms 이상 걸려서, 재생 시작마다 걸면 첫 0.2초를 잃는다)."""
+        self._landing = None
         for i, p in self._ctl():
             tgt = self._target(i, p, t)
             if soft and abs(p.time_pos - tgt) <= 0.5 / p.fps:
@@ -345,6 +361,7 @@ class SyncController(QObject):
         """프레임 단위 이동(정지 상태로 만든다). 시퀀스는 목표 프레임으로 탐색, 영상은 ±1 이면 mpv 프레임 스텝, 그 이상은 탐색."""
         if self._playing:
             self.pause()
+        self._landing = None
         ps = self._ctl()
         if abs(delta) == 1 or all(isinstance(p.source, Sequence) for _, p in ps):
             # 움직일 여유가 있는 칸이 하나라도 있는 만큼만 옮긴다. 짧은 칸은 끝에 머물되 목표는 같이 가서 어긋나지 않는다
@@ -359,7 +376,9 @@ class SyncController(QObject):
             self.seek_time(self.time + delta / self.fps)
         self.changed.emit()
 
-    # ---- 타임라인 스크럽: 끄는 동안 키프레임(빠름), 놓으면 정확 탐색 ----
+    # ---- 타임라인 스크럽: 끄는 동안에도 정확 탐색 ----
+    # 키프레임 탐색은 GOP 가 긴 영상에서 그림이 안 바뀐다. 밀린 절대 탐색은 libmpv 가 마지막 것만 남기고, 앞 탐색의 그림이
+    # 나올 때까지(최대 0.3초) 기다려 주므로 여기서 따로 조절하지 않는다(mpv player/playloop.c execute_queued_seek).
     def scrub_begin(self):
         """스크럽 시작. 재생 중이었으면 멈추고, scrub_end 에서 되돌린다."""
         self._scrub_was_playing = self._playing
@@ -368,7 +387,7 @@ class SyncController(QObject):
             self.pause()
 
     def scrub_to(self, t: float):
-        """끄는 중 위치(초). 슬롯마다 키프레임으로 빠르게 이동(시퀀스·이미지는 어차피 프레임 단위)."""
+        """끄는 중 위치(초). 슬롯마다 그 프레임으로 이동(시퀀스는 모든 프레임이 키프레임이라 빠른 탐색으로 충분)."""
         t = max(0.0, t)
         if t == self._scrub_t:      # 같은 프레임 칸 안에서 움직임 — 다시 탐색하지 않는다
             return
@@ -378,8 +397,9 @@ class SyncController(QObject):
             if isinstance(p.source, Sequence):
                 # mpv 의 키프레임 탐색은 프레임 사이 시각을 내림한다(정확 탐색은 올림). 그대로 넘기면 끄는 동안 한 칸 앞
                 # 프레임이 보이고 놓는 순간 튄다(깜박임) -> 같은 프레임의 안쪽 시각으로 겨냥
-                tgt = (math.ceil(tgt * p.fps - 1e-6) + 0.25) / p.fps
-            p.seek_fast(tgt)
+                p.seek_fast((math.ceil(tgt * p.fps - 1e-6) + 0.25) / p.fps)
+            else:
+                p.seek(tgt)
         self.changed.emit()
 
     def scrub_end(self, t: float | None = None):
@@ -387,10 +407,11 @@ class SyncController(QObject):
         t = self._scrub_t if t is None else t
         if t is not None:
             self.seek_time(t)
+            self._landing = (t, time.monotonic() + 1.0)
         self._scrub_t = None
         if getattr(self, "_scrub_was_playing", False):
             self._scrub_was_playing = False
-            self.play()
+            self.start()   # 위에서 이미 맞췄다. play() 는 아직 갱신 전인 옛 위치·끝 표시를 보고 되돌려 놓을 수 있다
 
     def seek_relative(self, seconds: float):
         self.seek_time(self.time + seconds)
@@ -454,6 +475,7 @@ class SyncController(QObject):
         p = self.canvas.players()[slot]
         if p is None:
             return
+        self._landing = None
         p.speed = self._speed
         p.set_loop(False)
         self._apply_audio()

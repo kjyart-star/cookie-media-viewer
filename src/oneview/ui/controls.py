@@ -392,7 +392,7 @@ class ControlBar(QWidget):
         self.color_popup.retranslate()
         self.set_loop_mode(self.loop_mode)
 
-    # ---- 스크럽: 끄는 동안 빠른(키프레임) 탐색, 놓으면 정확 탐색 한 번 ----
+    # ---- 스크럽: 끄는 동안 가리킨 프레임으로, 놓으면 한 번 더 맞춘다 ----
     def _t(self, n: int) -> float:
         return max(0.0, n - 0.25) / self.sync.fps
 
