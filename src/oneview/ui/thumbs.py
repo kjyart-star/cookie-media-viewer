@@ -19,7 +19,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QObject, QRunnable, QSize, Qt, S
 from PySide6.QtGui import QImage, QImageReader, QPainter, QPixmap
 
 from .. import decoders
-from . import waveform
+from . import coverart, waveform
 from .daemonpool import DaemonPool
 from ..media import AUDIO_EXT
 
@@ -570,7 +570,12 @@ class ThumbManager(QObject):
                         self._failed.add(r.key)
 
     def _do_audio(self, req: Req):
-        """파형 썸네일. 그림은 캐시하지 않고 파형 값(.wave)에서 그때 그린다."""
+        """앨범 그림이 있으면 그것, 없으면 파형 썸네일(파형 그림은 캐시하지 않고 값(.wave)에서 그때 그린다)."""
+        art = coverart.thumb(req.path, SIZE, lambda: self._stop)
+        if art is not None:
+            img, dur, hit = art
+            self.stats["cached" if hit else "made"] += 1
+            return self._finish(req, img, dur)
         hit = waveform.cache_read(req.path)
         w = hit or waveform.load(req.path, lambda: self._stop)
         if w is None:

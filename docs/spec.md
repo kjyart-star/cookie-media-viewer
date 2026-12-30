@@ -82,7 +82,8 @@
 이미지: jpg jpeg png gif webp bmp tif tiff tga exr hdr dpx cin psd psb avif heic heif jxl jp2 j2k pbm pgm ppm pnm pfm sgi ico svg(가능하면) + RAW(cr2 cr3 nef arw dng raf orf rw2 pef srw)
 오디오: mp3 wav flac m4a aac ogg opus
 
-오디오 화면(`ui/waveform.py`, `Player.audio_only` = 영상 트랙 없음. 표지 그림이 든 파일은 그 그림을 보여 준다): 빈 화면 대신 파일 전체 파형 + 소리 아이콘 + 파일 이름 + 길이·코덱·샘플레이트·채널. 지나간 부분은 강조색, 재생 머리는 세로선, 파형 클릭·끌기 = 그 위치로(타임라인과 같은 `SyncController.seek_time`). 파형이 준비되기 전·만들 수 없을 때·칸이 260×180 보다 작을 때는 소리 아이콘만. 전체 화면·분할 칸에서도 그린다(차이 보기는 두 칸이 모두 오디오일 때만). 파형은 헤드리스 mpv 의 `lavfi-complex` `showwavespic`(8kHz 모노, 열 1600개의 봉우리 값)로 작업 스레드에서 만들고 썸네일 폴더에 `.wave` 로 캐시한다.
+오디오 화면(`ui/waveform.py`, `Player.audio_only` = 영상 트랙 없음. 앨범 그림 트랙은 영상으로 치지 않는다 — 재생·타임라인·상태줄은 그림 없는 파일과 같고 그림은 표시층이 그린다): 빈 화면 대신 파일 전체 파형 + 소리 아이콘 + 파일 이름 + 길이·코덱·샘플레이트·채널. 지나간 부분은 강조색, 재생 머리는 세로선, 파형 클릭·끌기 = 그 위치로(타임라인과 같은 `SyncController.seek_time`). 파형이 준비되기 전·만들 수 없을 때·칸이 260×180 보다 작을 때는 소리 아이콘만. 전체 화면·분할 칸에서도 그린다(차이 보기는 두 칸이 모두 오디오일 때만). 파형은 헤드리스 mpv 의 `lavfi-complex` `showwavespic`(8kHz 모노, 열 1600개의 봉우리 값)로 작업 스레드에서 만들고 썸네일 폴더에 `.wave` 로 캐시한다.
+앨범 그림(`ui/coverart.py`): 파일에 포함된 그림(mp3 APIC·m4a covr·flac PICTURE·ogg/opus METADATA_BLOCK_PICTURE, 앞표지 우선, 폴더의 cover.jpg 는 안 씀)이 있으면 그림(원본의 2배까지) + 파형 + 「곡 이름 / 가수 · 앨범 / 정보」. 가로가 세로의 1.6배 이상(420 이상)이면 그림 왼쪽·파형 오른쪽, 아니면 그림 위. 작은 칸은 그림만. Latin-1 로 잘못 표시된 CP949 ID3 는 한글로 되돌린다. 썸네일·목록도 그 그림(♪·길이 그대로, 캐시 키 `-art1` 의 `.art`+`.jpg`), 그림이 없으면 위의 파형 그대로.
 3D: glb gltf fbx obj stl ply 3mf dae usd usda usdc usdz vox blend (`model3d.MODEL_EXT`, 종류 `model`)
 목록에 없는 확장자도 mpv 로 일단 열어 본다.
 

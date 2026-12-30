@@ -123,6 +123,7 @@ class WaveStore(QObject):
 
     ready = Signal()
     MAX = 32
+    loader = staticmethod(load)     # (path, cancelled) -> 결과. 앨범 그림 저장소(coverart)가 바꿔 끼운다
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -160,7 +161,7 @@ class WaveStore(QObject):
                     self._thread = None
                     return
                 key = self._queue[-1]       # 가장 최근에 연 것부터
-            w = load(Path(key[0]), lambda: self._stop)
+            w = self.loader(Path(key[0]), lambda: self._stop)
             with self._lock:
                 if key in self._queue:
                     self._queue.remove(key)

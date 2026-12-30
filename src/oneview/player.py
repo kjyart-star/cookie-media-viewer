@@ -165,7 +165,7 @@ class Player:
         opts = dict(
             vo="libmpv", hwdec="auto-safe", hr_seek="yes", keep_open="yes",
             image_display_duration="inf", input_default_bindings="no",
-            input_vo_keyboard="no", pause="yes", terminal="no", **decoders.MPV_NO_SCRIPTS,
+            input_vo_keyboard="no", pause="yes", terminal="no", audio_display="no", **decoders.MPV_NO_SCRIPTS,
         )
         if headless:  # 창·GL 없이 속성만 읽는 점검용(scripts/pathcheck.py)
             opts["vo"] = "null"
@@ -412,11 +412,11 @@ class Player:
 
     @property
     def audio_only(self) -> bool:
-        """영상 트랙이 없는 소스(표지 그림이 든 음악 파일은 아님). 트랙 목록이 오기 전에는 확장자로 판단한다."""
+        """영상 트랙이 없는 소스(앨범 그림 트랙은 영상이 아님 — 표시층이 그린다). 트랙 목록이 오기 전에는 확장자로 판단한다."""
         if not isinstance(self.source, Path) or self.size != (0, 0):
             return False
         try:
-            kinds = {t.get("type") for t in (self.m.track_list or [])}
+            kinds = {t.get("type") for t in (self.m.track_list or []) if not t.get("albumart")}
         except Exception:  # noqa: BLE001
             kinds = set()
         if kinds:
