@@ -31,11 +31,12 @@ from PySide6.QtWidgets import (
     QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QTabBar, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
+from ..hidden import check, skip_name
 from ..media import Sequence, classify, disp, natural_key
 from . import actions as AC
 from . import fileops, places, shellmenu, theme, thumbs, waveform
 from .daemonpool import DaemonPool
-from .icons import icon
+from .icons import hidden_icon, icon
 from .entries import Entry, FolderPrefs, folder_prefs, seq_id, seq_label, split_sequences
 from .i18n import language, tr
 from .sidebar import Sidebar
@@ -74,6 +75,7 @@ class Item:
     is_open: bool = False           # 지금 슬롯에 열려 있는 항목(패널에서 강조)
     grp: tuple | None = None        # 낱장으로 펼쳐 둔 시퀀스에서 나온 낱장이면 그 시퀀스의 seq_id
     res: tuple | None = None        # 시퀀스 첫 프레임의 (가로, 세로) — 읽을 수 있을 때만
+    hidden: bool = False            # 숨김 항목(「숨김 보기」로 보이는 것): 흐리게 그린다
     _req: thumbs.Req | None = field(default=None, repr=False)
     _entry: Entry | None = field(default=None, repr=False)
 
@@ -193,7 +195,7 @@ class _Scan(QRunnable):
     def run(self):
         sig, gen = self.sig, self.gen
         folders: list[Item] = []
-        files: list[tuple[str, str, int, float, int]] = []   # (이름, 종류, 크기, 수정시각, mtime_ns)
+        files: list[tuple[str, str, int, float, int, bool]] = []   # (이름, 종류, 크기, 수정시각, mtime_ns, 숨김)
         try:
             it = os.scandir(self.folder)
         except OSError:
@@ -205,20 +207,26 @@ class _Scan(QRunnable):
                 if not self.alive():
                     return
                 name = e.name
-                if name.startswith(".") and not self.hidden:
+                if skip_name(name, self.hidden):
                     continue
                 try:
                     if e.is_dir():
                         st = e.stat()
+                        hid = check(e, st, self.hidden)
+                        if hid is None:
+                            continue
                         folders.append(Item("folder", self.folder / name, disp(name), st.st_mtime, 0,
-                                            tm=st.st_mtime_ns))
+                                            tm=st.st_mtime_ns, hidden=hid))
                         n += 1
                     else:
                         k = classify(name)
                         if k == "unknown":
                             continue
                         st = e.stat()
-                        files.append((name, k, st.st_size, st.st_mtime, st.st_mtime_ns))
+                        hid = check(e, st, self.hidden)
+                        if hid is None:
+                            continue
+                        files.append((name, k, st.st_size, st.st_mtime, st.st_mtime_ns, hid))
                         n += 1
                 except OSError:
                     continue
@@ -228,13 +236,13 @@ class _Scan(QRunnable):
         info = {f[0]: f for f in files}
         seqs, rest, opened = split_sequences(self.folder, [f[0] for f in files if f[1] == "image"], self.group, self.expand)
         out: list[Item] = folders + [Item(f[1], self.folder / f[0], disp(f[0]), f[3], f[2], tm=f[4], ts=f[2],
-                                          grp=opened.get(f[0]))
+                                          grp=opened.get(f[0]), hidden=f[5])
                                      for f in files if f[1] != "image" or f[0] in rest]
         for seq, members in seqs:
             first = info[members[0]]
             out.append(Item("seq", seq.path_for(seq.first), seq_label(seq), max(info[m][3] for m in members),
                             sum(info[m][2] for m in members), seq, tm=first[4], ts=first[2],
-                            res=_image_size(seq.path_for(seq.first))))
+                            res=_image_size(seq.path_for(seq.first)), hidden=all(info[m][5] for m in members)))
         out.sort(key=lambda i: (i.kind != "folder", natural_key(i.name)))
         for i in range(0, len(out), BATCH):
             if not self.alive():
@@ -488,6 +496,8 @@ class ThumbDelegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.setBrush(c)
             p.drawRoundedRect(QRectF(r).adjusted(2, 1, -2, -1), 5, 5)
+        if it.hidden:
+            p.setOpacity(theme.HIDDEN_OPACITY)
         ir = QRect(r.x() + 8, r.y() + (r.height() - 16) // 2, 16, 16)
         if it.kind == "folder":
             draw_folder(p, QRectF(ir).adjusted(-8, -8, 8, 8))
@@ -520,6 +530,8 @@ class ThumbDelegate(QStyledItemDelegate):
             p.drawRoundedRect(QRectF(r).adjusted(2, 1, -2, -1), 5, 5)
         elif index.row() & 1:
             p.fillRect(r, QColor(255, 255, 255, 8))
+        if it.hidden:
+            p.setOpacity(theme.HIDDEN_OPACITY)
         w0, w1, w2, w3 = self.cols
         ir = QRect(r.x() + TCHK, r.y() + (r.height() - 18) // 2, 18, 18)
         pm = None
@@ -579,6 +591,7 @@ class ThumbDelegate(QStyledItemDelegate):
             rr = QRect(x + 8, r.y(), max(0, w - 16), r.height())
             p.drawText(rr, al | Qt.AlignVCenter, fm.elidedText(text, Qt.ElideRight, rr.width()))
         if self.checks and it.kind != "folder" and (sel or hot or self.view._hover_row == index.row() or self.view.select_mode):
+            p.setOpacity(1.0)
             self._paint_check(p, r, sel, self.view._circle_hot == index.row())
         p.restore()
 
@@ -610,6 +623,8 @@ class ThumbDelegate(QStyledItemDelegate):
         pm = None if it.kind == "folder" else self.mgr.pixmap(it.req.key)
         if pm is not None and pm.isNull():
             pm = None
+        if it.hidden:
+            p.setOpacity(theme.HIDDEN_OPACITY)
         fit = box   # 그림이 차지하는 사각형(상자 안에서 비율 맞춤)
         if pm is not None:
             s = min(box.width() / pm.width(), box.height() / pm.height())
@@ -726,6 +741,7 @@ class ThumbDelegate(QStyledItemDelegate):
                     p.setPen(QColor("#e0675a"))
                     p.drawText(ir_.adjusted(fm2.horizontalAdvance(base), 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, "  ·  " + miss)
         if self.checks and it.kind != "folder" and (sel or hot or self.view._hover_row == index.row() or self.view.select_mode):
+            p.setOpacity(1.0)
             self._paint_check(p, r, sel, self.view._circle_hot == index.row())
         p.restore()
 
@@ -1116,6 +1132,7 @@ class Browser(QWidget):
     notice = Signal(str)                 # 상태 줄에 띄울 알림(예: 5개 이상 골라 앞의 4개만 비교로 보냄)
     kindFilterChanged = Signal(str)
     modelsFound = Signal()               # 지금 폴더에 3D 파일이 있다
+    hiddenChanged = Signal(bool)         # 「숨김 보기」를 켜거나 껐다(창이 다른 목록·다른 창을 맞춘다)
     seqPrefsChanged = Signal(object)     # 폴더(Path) — 그 폴더의 시퀀스 묶기·펼치기 설정이 바뀌었다(패널 등 다른 목록이 refresh_seq_prefs 로 따라간다)
 
     def __init__(self, parent=None, compact: bool = False, external_sidebar: bool = False):
@@ -1175,7 +1192,7 @@ class Browser(QWidget):
         self.b_refresh.setIcon(icon("refresh"))
         self.b_computer.setIcon(icon("computer"))
         self.b_hidden, self.b_vlist, self.b_vgrid = _tb(obj="navbtn"), _tb(obj="navbtn"), _tb(obj="navbtn")
-        self.b_hidden.setIcon(icon("eye"))
+        self.b_hidden.setIcon(hidden_icon())
         self.b_vlist.setIcon(icon("vm_list"))
         self.b_vgrid.setIcon(icon("vm_small"))
         for b in (self.b_hidden, self.b_vlist, self.b_vgrid):
@@ -1490,8 +1507,20 @@ class Browser(QWidget):
         for w in (self.b_back, self.b_fwd, self.b_up, self.b_fav):
             r1.addWidget(w)
         r1.addStretch(1)
-        for b in self.vm_btns.values():
-            r1.addWidget(b)
+        for b in (self.b_back, self.b_fwd, self.b_up, self.b_fav, self.b_hidden):
+            b.setFixedSize(26, 26)
+        self.head_views = QWidget()      # 숨김 보기 + 보기 방식: 폭이 모자라면 다음 줄로 내린다(_relayout_head)
+        hv = QHBoxLayout(self.head_views)
+        hv.setContentsMargins(0, 0, 0, 0)
+        hv.setSpacing(1)
+        for b in (self.b_hidden, *self.vm_btns.values()):
+            hv.addWidget(b)
+        r1.addWidget(self.head_views)
+        self.head_row1 = r1
+        self.head_row1b = QHBoxLayout()
+        self.head_row1b.setContentsMargins(6, 0, 6, 0)
+        self.head_row1b.addStretch(1)
+        self.setMinimumWidth(1)          # 머리 줄의 최소 폭에 막히지 않고 좁아져야 다시 배치할 수 있다
         r2 = QHBoxLayout()
         r2.setContentsMargins(8, 2, 6, 0)
         r2.addWidget(self.crumbs, 1)
@@ -1503,6 +1532,7 @@ class Browser(QWidget):
         r3.addWidget(self.b_order)
         self.lbl_count.setContentsMargins(10, 2, 10, 3)
         v.addLayout(r1)
+        v.addLayout(self.head_row1b)
         v.addLayout(r2)
         v.addLayout(r3)
         v.addWidget(self.view, 1)
@@ -1691,6 +1721,7 @@ class Browser(QWidget):
         if not self.compact:
             self.b_sidebar.setToolTip(T("sidebar_toggle"))
             self.sidebar.retranslate()
+        self._hidden_tip()
         self.b_back.setToolTip(T("browser_back"))
         self.b_fwd.setToolTip(T("browser_forward"))
         self.b_up.setToolTip(T("browser_up"))
@@ -1734,7 +1765,6 @@ class Browser(QWidget):
         if not self.compact:
             self.b_refresh.setToolTip(T("browser_refresh"))
             self.b_computer.setToolTip(T("browser_computer"))
-            self.b_hidden.setToolTip(T("browser_hidden"))
             self.b_vlist.setToolTip(T("browser_view_list"))
             self.b_vgrid.setToolTip(T("browser_view_grid"))
             self.path_edit.setPlaceholderText(tr("br.path.ph"))
@@ -1783,6 +1813,7 @@ class Browser(QWidget):
             if self.sort_key not in SORTS:
                 self.sort_key = "name"
             self.sort_desc = as_bool(cfg.value("pn_desc"), False)
+            self.set_show_hidden(as_bool(cfg.value("br_hidden"), False), save=False)
             self.set_view_mode(str(cfg.value("pn_mode", "list")), save=False)
             self.retranslate()
             return
@@ -1807,8 +1838,7 @@ class Browser(QWidget):
         self.sidebar_w = max(140, min(480, as_int(cfg.value("sb_width"), 220)))
         self.sidebar.load(cfg)
         self.set_sidebar(as_bool(cfg.value("sb_on"), True), save=False)
-        self.show_hidden = as_bool(cfg.value("br_hidden"), False)
-        self.b_hidden.setChecked(self.show_hidden)
+        self.set_show_hidden(as_bool(cfg.value("br_hidden"), False), save=False)
         self.retranslate()
         self.set_view_kind(str(cfg.value("br_view", "grid")), save=False)
         self._apply_cell()
@@ -2450,7 +2480,10 @@ class Browser(QWidget):
 
     def _relayout_bar(self):
         """썸네일 도구 줄: 한 줄에 다 들어가면 위 줄 오른쪽에, 모자라면 크기·정렬·검색 묶음을 아래 줄로 내린다(글자가 「…」 로 잘리지 않게)."""
-        if self.compact or not hasattr(self, "barw"):
+        if self.compact:
+            self._relayout_head()
+            return
+        if not hasattr(self, "barw"):
             return
         top = self.top_row
         # 줄 배치와 묶음 폭은 늘 아이콘 보기 기준으로 잰다: 보기 방식을 바꿔도 종류 단추가 같은 자리에 있게
@@ -2489,6 +2522,17 @@ class Browser(QWidget):
             top.setContentsMargins(10, 8, 10, 6)
         self.topw.setFixedHeight(self._row_h + (self.barw.sizeHint().height() + 6 if two else 0))
         self.crumbs._build()
+
+    def _relayout_head(self):
+        """패널 머리: 이동·즐겨찾기 4개와 숨김·보기 방식 4개가 한 줄에 안 들어가면 뒤의 묶음을 다음 줄로."""
+        if not hasattr(self, "head_views"):
+            return
+        two = self.width() < 8 * 26 + 7 + 12     # 단추 8개 + 사이 + 좌우 여백
+        if two == (self.head_row1b.indexOf(self.head_views) >= 0):
+            return
+        src, dst = (self.head_row1, self.head_row1b) if two else (self.head_row1b, self.head_row1)
+        src.removeWidget(self.head_views)
+        dst.addWidget(self.head_views)
 
     # ---------- 경로 칸 ----------
     def _path_bad(self, bad: bool):
@@ -2554,17 +2598,36 @@ class Browser(QWidget):
         m.exec(self.b_computer.mapToGlobal(QPoint(0, self.b_computer.height())))
 
     # ---------- 숨김 파일·보기 방식·열 ----------
+    def _hidden_tip(self):
+        a = AC.BY_ID["browser_hidden"]
+        state = tr("br.hidden.on" if self.show_hidden else "br.hidden.off")
+        self.b_hidden.setToolTip(AC.plain_tip(a.name, f"{state} {a.desc}", AC.KM.first_key("browser_hidden")))
+
     def set_show_hidden(self, on: bool, save: bool = True):
-        self.show_hidden = bool(on)
+        """숨김 보기 켜기/끄기. 지금 폴더를 다시 나열하되 검색·선택·스크롤은 지킨다."""
+        on = bool(on)
         self.b_hidden.blockSignals(True)
-        self.b_hidden.setChecked(self.show_hidden)
+        self.b_hidden.setChecked(on)
         self.b_hidden.blockSignals(False)
+        if on == self.show_hidden:
+            return
+        self.show_hidden = on
+        self._hidden_tip()
         for t in self.tabs:
             t.items = None
         if self.cfg is not None and save:
-            self.cfg.setValue("br_hidden", self.show_hidden)
+            self.cfg.setValue("br_hidden", on)
+        if not self.compact:
+            self.sidebar.set_show_hidden(on)
         if self.folder is not None:
-            self.reload()
+            cur, text = self.current_item(), self.search.text()
+            keep = self._tab_restore if self._loading and self._tab_restore is not None else (
+                [i.path for i in self.selected_items()], cur.path if cur else None,
+                self.view.verticalScrollBar().value(), self.view.select_mode)
+            self._start(self.folder, None)
+            self.search.setText(text)
+            self._tab_restore = keep
+        self.hiddenChanged.emit(on)
 
     def toggle_hidden(self):
         self.set_show_hidden(not self.show_hidden)

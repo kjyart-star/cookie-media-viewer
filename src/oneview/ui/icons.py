@@ -239,6 +239,11 @@ def _eye(p):
     p.drawEllipse(QPointF(9, 9), 2.3, 2.3)
 
 
+def _eye_off(p):
+    _eye(p)
+    p.drawLine(QPointF(3, 15.5), QPointF(15, 2.5))
+
+
 def _trash(p):
     p.drawLine(QPointF(3, 5), QPointF(15, 5))
     p.drawLine(QPointF(7, 3), QPointF(11, 3))
@@ -301,7 +306,7 @@ _DRAW = {
     "model": _cube, "m3d_plus": _plus, "m3d_minus": _minus, "m3d_fit": _fit_box, "m3d_grid": _floor, "m3d_spin": _spin,
     "m3d_help": lambda p: _letter(p, "?"), "m3d_info": _info,
     "trash": _trash,
-    "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye,
+    "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye, "eye_off": _eye_off,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
     "loop_all": lambda p: _loop(p, "A"), "loop_pingpong": _pingpong, "autonext": _in_order, "volume": _volume, "mute": _mute,
@@ -339,5 +344,16 @@ def icon(name: str, size: int = 18, accent: bool = False) -> QIcon:
         ic.addPixmap(_pixmap(name, theme.ACCENT, size), QIcon.Normal, QIcon.On)
         ic.addPixmap(_pixmap(name, theme.FG_OFF, size), QIcon.Disabled, QIcon.Off)
         ic.addPixmap(_pixmap(name, theme.FG_OFF, size), QIcon.Disabled, QIcon.On)
+        _cache[key] = ic
+    return _cache[key]
+
+
+def hidden_icon(size: int = 18) -> QIcon:
+    """「숨김 보기」 단추: 꺼짐 = 사선 그은 눈(회색), 켜짐 = 뜬 눈(강조색)"""
+    key = f"hidden_toggle:{size}"
+    if key not in _cache:
+        ic = QIcon()
+        ic.addPixmap(_pixmap("eye_off", theme.FG_DIM, size), QIcon.Normal, QIcon.Off)
+        ic.addPixmap(_pixmap("eye", theme.ACCENT, size), QIcon.Normal, QIcon.On)
         _cache[key] = ic
     return _cache[key]

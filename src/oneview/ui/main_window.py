@@ -544,6 +544,8 @@ class MainWindow(QMainWindow):
         self.panel.br.seqPrefsChanged.connect(b.refresh_seq_prefs)
         b.kindFilterChanged.connect(self.panel.br.set_kind_filter)   # 뷰어의 이전/다음도 거른 목록만 따라간다
         b.kindFilterChanged.connect(self._sync_kind_menu)
+        b.hiddenChanged.connect(self._hidden_changed)               # 「숨김 보기」: 격자·패널·다른 창이 한 상태
+        self.panel.br.hiddenChanged.connect(self._hidden_changed)
         b.modelsFound.connect(self._warm_models)
         self.panel.br.modelsFound.connect(self._warm_models)
         bd = self.boards
@@ -792,8 +794,13 @@ class MainWindow(QMainWindow):
 
     def browser_call(self, name: str):
         """썸네일 화면의 탐색 동작(새로 고침·숨김 보기·경로 입력·탭)을 이름으로 부른다"""
-        if self.mode == "browser":
+        if self.mode == "browser" or (name == "toggle_hidden" and self.mode == "viewer"):   # 뷰어 파일 패널도 따라간다
             getattr(self.browser, name)()
+
+    def _hidden_changed(self, on: bool):
+        for w in dict.fromkeys([self, *windows.all_windows()]):
+            w.browser.set_show_hidden(on)        # 이미 같은 상태면 아무것도 하지 않는다
+            w.panel.br.set_show_hidden(on)
 
     def _paths_gone(self, paths: list):
         """이름이 바뀌었거나 휴지통으로 간 경로들: 그 파일(시퀀스는 그 프레임·폴더 안의 것)을 열어 둔 슬롯은 비워 안전하게 닫는다."""
@@ -820,7 +827,8 @@ class MainWindow(QMainWindow):
 
     def _list_kwargs(self, folder) -> dict:
         """list_entries 인자: 「시퀀스」 화면은 항상 묶고, 「뷰어」 화면은 폴더 설정(기본 낱장)을 따른다"""
-        return {} if self.seq_mode else self.prefs.kwargs(folder)
+        kw = {} if self.seq_mode else self.prefs.kwargs(folder)
+        return {**kw, "hidden": self.browser.show_hidden}
 
     def _resolve_file(self, p: Path) -> Entry | None:
         """파일 하나 -> 항목. 「시퀀스」 화면이거나 묶기를 켠 폴더면 시퀀스의 일부인 낱장은 시퀀스로."""
@@ -1400,14 +1408,18 @@ class MainWindow(QMainWindow):
             i = self.panel.index_of(src)
             if i >= 0:
                 return es, i
-        es = list_entries(parent, **self._list_kwargs(parent))
+        # 「숨김 보기」가 꺼져 있어도 지금 보는 파일(시퀀스의 장들)은 목록에 남긴다
+        keep = [src.path_for(n).name for n in src.numbers] if isinstance(src, Sequence) else [Path(src).name]
+        es = list_entries(parent, keep=keep, **self._list_kwargs(parent))
         if isinstance(src, Sequence):
             if self.seq_mode:
                 es = [e for e in es if e.seq is not None]
             elif not any(e.matches(src) for e in es):
                 # 낱장 목록인데 시퀀스를 보는 중(「시퀀스」 화면·「시퀀스 열기」에서 연 것): 그 시퀀스만 한 항목으로
-                others = {seq_id(e.seq) for e in list_entries(parent) if e.seq is not None and not e.matches(src)}
-                es = list_entries(parent, expand=others)
+                show = self.browser.show_hidden
+                others = {seq_id(e.seq) for e in list_entries(parent, hidden=show, keep=keep)
+                          if e.seq is not None and not e.matches(src)}
+                es = list_entries(parent, expand=others, hidden=show, keep=keep)
         if not self.seq_mode:  # 패널 목록을 못 쓸 때도 종류 거르기는 지킨다(지금 연 파일은 남긴다)
             es = [e for e in es if kind_ok(self.browser.kind_filter, e.kind) or e.matches(src)]
         return es, next((k for k, e in enumerate(es) if e.matches(src)), -1)
@@ -2615,6 +2627,10 @@ class MainWindow(QMainWindow):
         k = AC.event_key(e)
         a = KM.lookup(AC.event_strings(k, e.modifiers()), self._is_still(), self.mode == "board", self.mode == "browser",
                       self._active_has_sound(), model=self._in_3d())
+        if a is None and self.mode == "viewer" and self.panel.isVisible():   # 파일 패널이 떠 있으면 「숨김 보기」 키도 듣는다
+            b = KM.lookup(AC.event_strings(k, e.modifiers()), False, browser=True)
+            if b is not None and b.id == "browser_hidden":
+                return b
         if a is None or a.cb is None or (self.mode == "browser" and not self._browser_key_ok(a)) or \
                 (self.mode == "board" and not self._board_key_ok(a)) or (self._in_3d() and not self._model_key_ok(a)):
             return None

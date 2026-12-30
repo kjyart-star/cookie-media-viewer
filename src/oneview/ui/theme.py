@@ -11,6 +11,7 @@ LINE = "#2d2d33"
 FG = "#cfcfd4"
 FG_DIM = "#85858d"
 FG_OFF = "#4a4a50"
+HIDDEN_OPACITY = 0.6       # 「숨김 보기」로 보이는 숨김 항목
 CANVAS_BG = "#1a1a1a"  # canvas.BG(0.10) 와 같은 값
 
 QSS = f"""

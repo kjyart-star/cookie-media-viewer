@@ -1,7 +1,7 @@
 """썸네일 화면 왼쪽 폴더 사이드바: 스크롤 하나짜리 트리 한 개.
 
 최상위 구역 = 최근 / 즐겨찾기 / 위치. 즐겨찾기·위치의 각 항목을 펼치면 하위 폴더가 바로 내려온다.
-- 하위 폴더는 펼칠 때만 읽는다(작업 스레드에서 scandir, 이름순·숨김 제외). 메인 스레드는 결과 항목만 붙인다.
+- 하위 폴더는 펼칠 때만 읽는다(작업 스레드에서 scandir, 이름순·숨김은 「숨김 보기」를 켰을 때만). 메인 스레드는 결과 항목만 붙인다.
 - 현재 폴더(set_current)는 그 폴더를 품은 가장 깊은 즐겨찾기/위치 아래로 경로 구성요소를 한 단계씩 비동기로 펼쳐 한 곳만 선택한다.
 - 즐겨찾기·최근 폴더는 뷰어 왼쪽 파일 패널과 같은 QSettings 키를 쓴다(ui/places.py).
 - 없는 경로·빠진 볼륨은 최근·위치에서 빼고, 사용자가 추가한 즐겨찾기가 사라졌거나 권한이 없으면 회색으로 둔다.
@@ -22,6 +22,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette, QPen, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import QAbstractItemView, QMenu, QStyle, QStyledItemDelegate, QTreeView, QVBoxLayout, QWidget
 
+from ..hidden import check, skip_name
 from ..media import disp
 from . import actions as AC
 from . import fileops, places, shellmenu
@@ -29,9 +30,10 @@ from .daemonpool import DaemonPool
 from .i18n import language, tr
 from .icons import icon
 from .promo import Promo
-from .theme import ACCENT, BG1, BG2, BG3, FG, FG_DIM, FG_OFF
+from .theme import ACCENT, BG1, BG2, BG3, FG, FG_DIM, FG_OFF, HIDDEN_OPACITY
 
 R_PATH, R_KIND, R_SEC, R_STATE = Qt.UserRole, Qt.UserRole + 1, Qt.UserRole + 2, Qt.UserRole + 3
+R_HIDDEN = Qt.UserRole + 4
 SECTIONS = (("recent", "sb.recent"), ("fav", "sb.favorites"), ("loc", "sb.locations"))
 ROW_H, HEAD_H = 24, 26
 INDENT = 13                     # 단계당 들여쓰기(px)
@@ -51,36 +53,36 @@ def _sortkey(name: str):
     return [int(t) if t.isdigit() else t for t in _NUM.split(s)]
 
 
-def _is_sub(e: os.DirEntry) -> bool:
+def _is_sub(e: os.DirEntry, show: bool = False) -> bool | None:
+    """하위 폴더로 보일 것이면 숨김 여부(True/False), 아니면 None"""
     n = e.name
-    if n.startswith(".") or n.lower().endswith(_SKIP_SUFFIX):
-        return False
+    if skip_name(n, show) or n.lower().endswith(_SKIP_SUFFIX):
+        return None
     try:
         if not e.is_dir():
-            return False
-        if sys.platform == "darwin" and (e.stat().st_flags & 0x8000):      # UF_HIDDEN
-            return False
-    except (OSError, AttributeError):
-        return False
-    return True
+            return None
+        return check(e, e.stat(), show)
+    except OSError:
+        return None
 
 
 class _Bridge(QObject):
-    done = Signal(int, object)          # (작업 번호, [(이름, 경로, 읽기 가능)] | None)
+    done = Signal(int, object)          # (작업 번호, [(이름, 경로, 읽기 가능, 숨김)] | None)
 
 
 class _Scan(QRunnable):
     """폴더 하나의 하위 폴더 이름순 목록을 작업 스레드에서 읽는다."""
 
-    def __init__(self, jid: int, path: str, bridge: _Bridge):
+    def __init__(self, jid: int, path: str, bridge: _Bridge, show: bool = False):
         super().__init__()
-        self.jid, self.path, self.bridge = jid, path, bridge
+        self.jid, self.path, self.bridge, self.show = jid, path, bridge, show
 
     def run(self):
         out = None
         try:
             with os.scandir(self.path) as it:
-                out = [(e.name, e.path, os.access(e.path, os.R_OK | os.X_OK)) for e in it if _is_sub(e)]
+                out = [(e.name, e.path, os.access(e.path, os.R_OK | os.X_OK), h) for e in it
+                       if (h := _is_sub(e, self.show)) is not None]
             out.sort(key=lambda x: _sortkey(x[0]))
         except OSError:
             out = None
@@ -116,6 +118,8 @@ class _Delegate(QStyledItemDelegate):
                 p.drawPolyline([QPoint(cx - 3, cy - 1), QPoint(cx, cy + 2), QPoint(cx + 3, cy - 1)])
             else:
                 p.drawPolyline([QPoint(cx - 1, cy - 3), QPoint(cx + 2, cy), QPoint(cx - 1, cy + 3)])
+        if index.data(R_HIDDEN):
+            p.setOpacity(HIDDEN_OPACITY)
         tx = x + 19
         text = index.data(Qt.DisplayRole) or ""
         f = option.font
@@ -199,6 +203,9 @@ class Sidebar(QWidget):
         self._walk = False                          # 현재 폴더까지 펼치는 중
         self._jobs: dict[int, QPersistentModelIndex] = {}
         self._jid = 0
+        self.show_hidden = False                    # 「숨김 보기」(격자 단추와 같은 상태)
+        self._hgen = 0                              # 바뀌면 나눠 붙이던 옛 목록은 버린다
+        self._relocate = False
         self._pool = DaemonPool(3)
         self._bridge = _Bridge()          # 부모 없음: 창이 닫힌 뒤에 끝난 작업도 살아 있는 객체로 신호를 보낸다
         self._bridge.done.connect(self._scanned)
@@ -477,7 +484,31 @@ class Sidebar(QWidget):
         it.setData(ST_LOADING, R_STATE)
         self._jid += 1
         self._jobs[self._jid] = pix
-        self._pool.start(_Scan(self._jid, str(it.data(R_PATH)), self._bridge))
+        self._pool.start(_Scan(self._jid, str(it.data(R_PATH)), self._bridge, self.show_hidden))
+
+    def set_show_hidden(self, on: bool):
+        """읽어 둔 폴더를 다시 읽어 맞춘다(남는 항목의 펼침·선택은 그대로). 읽는 중이던 것도 새로 읽는다."""
+        on = bool(on)
+        if on == self.show_hidden:
+            return
+        self.show_hidden = on
+        self._hgen += 1
+        self._jobs.clear()
+        todo = []
+
+        def walk(parent):
+            for r in range(parent.rowCount()):
+                c = parent.child(r)
+                if c is not None and c.data(R_STATE) in (ST_LOADING, ST_DONE):
+                    todo.append(c)
+                if c is not None:
+                    walk(c)
+        for h in self.heads.values():
+            walk(h)
+        self._relocate = bool(todo)
+        for c in todo:
+            c.setData(ST_NONE, R_STATE)
+            self._load(c)
 
     def _scanned(self, jid: int, names):
         pix = self._jobs.pop(jid, None)
@@ -487,6 +518,13 @@ class Sidebar(QWidget):
         if it is None:
             return
         self._merge(it, names or [], first=(it.rowCount() == 0 or it.child(0).data(R_KIND) == "loading"))
+        if self._relocate and not self._jobs:
+            # 선택해 둔 항목이 사라졌거나(숨김 폴더) 지금 폴더가 이제 보일 수 있을 때만 다시 찾는다
+            self._relocate = False
+            ix = self.tree.currentIndex()
+            if self._current is not None and (not self.tree.selectionModel().hasSelection()
+                                              or _key(ix.data(R_PATH)) != _key(self._current)):
+                self._locate()
 
     def _merge(self, it: QStandardItem, subs: list, first: bool):
         sec = it.data(R_SEC)
@@ -499,37 +537,40 @@ class Sidebar(QWidget):
         for r in range(it.rowCount()):
             c = it.child(r)
             have[_key(c.data(R_PATH))] = c
-        want = {_key(p) for _n, p, _o in subs}
-        for k, c in list(have.items()):
-            if k not in want:
-                it.removeRow(c.row())
+        want = {_key(p) for _n, p, _o, _h in subs}
+        for k in [k for k in have if k not in want]:
+            it.removeRow(have.pop(k).row())
         row = 0
-        for n, p, ok in subs:
+        for n, p, ok, hid in subs:
             k = _key(p)
             c = have.get(k)
             if c is not None and c.parent() is it:
                 row = c.row() + 1
+                c.setData(hid, R_HIDDEN)
                 continue
-            it.insertRow(row, [self._sub(n, p, ok, sec)])   # 목록으로 넘겨야 Qt 가 소유한다(항목 하나로 넘기면 곧 지워져 빈 줄이 된다)
+            it.insertRow(row, [self._sub(n, p, ok, sec, hid)])   # 목록으로 넘겨야 Qt 가 소유한다(항목 하나로 넘기면 곧 지워져 빈 줄이 된다)
             row += 1
         it.setData(ST_DONE, R_STATE)
         self._after_load()
 
     @staticmethod
-    def _sub(name, path, ok, sec):
-        return Sidebar._mk("sub", disp(name), path, "folder", ok, sec, True)
+    def _sub(name, path, ok, sec, hidden=False):
+        it = Sidebar._mk("sub", disp(name), path, "folder", ok, sec, True)
+        it.setData(hidden, R_HIDDEN)
+        return it
 
-    def _fill_chunk(self, pix, sec, subs, at):
-        if not pix.isValid():
+    def _fill_chunk(self, pix, sec, subs, at, hgen=None):
+        hgen = self._hgen if hgen is None else hgen
+        if not pix.isValid() or hgen != self._hgen:
             return
         it = self.model.itemFromIndex(self.model.index(pix.row(), 0, pix.parent()))
         if it is None:
             return
         part = subs[at:at + CHUNK]
         if part:
-            it.appendRows([self._sub(n, p, ok, sec) for n, p, ok in part])
+            it.appendRows([self._sub(n, p, ok, sec, hid) for n, p, ok, hid in part])
         if at + CHUNK < len(subs):
-            QTimer.singleShot(0, lambda: self._fill_chunk(pix, sec, subs, at + CHUNK))
+            QTimer.singleShot(0, lambda: self._fill_chunk(pix, sec, subs, at + CHUNK, hgen))
             return
         it.setData(ST_DONE, R_STATE)
         self._after_load()

@@ -16,6 +16,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from .hidden import is_hidden
 from .media import _SEQ_RE
 
 NUMBER, RENUMBER, REPLACE = "number", "renumber", "replace"
@@ -145,8 +146,7 @@ def is_target(path: Path) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
-    hidden = getattr(st, "st_flags", 0) & getattr(stat, "UF_HIDDEN", 0) or getattr(st, "st_file_attributes", 0) & 2
-    return stat.S_ISREG(st.st_mode) and not hidden
+    return stat.S_ISREG(st.st_mode) and not is_hidden(path.name, st)
 
 
 def check(rows: list[Row], names: dict[Path, list[str]], windows: bool) -> list[Row]:

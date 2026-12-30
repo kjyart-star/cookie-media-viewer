@@ -1,9 +1,11 @@
 """폴더 목록 항목: 파일 하나 또는 시퀀스 하나(한 줄로 묶음)."""
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..hidden import check, skip_name
 from ..media import Sequence, classify, disp, group_sequences, natural_key
 
 
@@ -150,15 +152,27 @@ def next_playable(entries: list[Entry], i: int, wrap: bool, skip=()) -> int | No
     return None
 
 
-def list_entries(folder, group: bool = True, expand=()) -> list[Entry]:
-    """폴더의 미디어를 자연 정렬로 나열하되 시퀀스는 한 항목으로 묶는다.
-    group=False 면 묶지 않고 전부 낱장, expand 는 낱장으로 펼칠 시퀀스들(seq_id)."""
-    folder = Path(folder)
+def _listable(e: os.DirEntry, show: bool) -> bool:
+    if classify(e.name) == "unknown" or skip_name(e.name, show):
+        return False
     try:
-        files = sorted((e for e in folder.iterdir() if e.is_file() and classify(e) != "unknown"),
-                       key=lambda e: (natural_key(e.stem), e.suffix.lower()))
+        return e.is_file() and check(e, e.stat(), show) is not None
+    except OSError:
+        return False
+
+
+def list_entries(folder, group: bool = True, expand=(), hidden: bool = False, keep=()) -> list[Entry]:
+    """폴더의 미디어를 자연 정렬로 나열하되 시퀀스는 한 항목으로 묶는다.
+    group=False 면 묶지 않고 전부 낱장, expand 는 낱장으로 펼칠 시퀀스들(seq_id).
+    hidden=True 면 숨김 파일도, keep 에 든 이름(지금 보고 있는 것)은 숨김이어도 넣는다."""
+    folder = Path(folder)
+    keep = frozenset(keep)
+    try:
+        with os.scandir(folder) as it:
+            names = [e.name for e in it if (e.name in keep and classify(e.name) != "unknown") or _listable(e, hidden)]
     except OSError:
         return []
+    files = sorted((folder / n for n in names), key=lambda e: (natural_key(e.stem), e.suffix.lower()))
     # 시퀀스는 폴더를 한 번만 훑어 묶는다(파일마다 detect_sequence 로 폴더를 다시 읽으면 O(N²))
     seqs, _single, _opened = split_sequences(folder, [f.name for f in files if classify(f) == "image"], group, expand)
     of = {nm: seq for seq, members in seqs for nm in members}

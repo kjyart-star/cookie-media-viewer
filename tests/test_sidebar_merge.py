@@ -16,7 +16,7 @@ def test_merge_keeps_inserted_rows():
     sb.model.appendRow(it)
     it.appendRows([Sidebar._sub(n, f"/x/{n}", True, "fav") for n in ("a", "c")])
     for names in (("a", "b", "c"), ("a", "b2", "c"), ("0", "a", "c", "d")):
-        sb._merge(it, [(n, f"/x/{n}", True) for n in names], first=False)
+        sb._merge(it, [(n, f"/x/{n}", True, False) for n in names], first=False)
         gc.collect()
         kids = [it.child(r) for r in range(it.rowCount())]
         assert None not in kids
