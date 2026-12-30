@@ -321,19 +321,24 @@ def prepare(path, lang: str = "", app_lang: str = "") -> list[tuple[str, str, st
 
 
 # ---------------- 보기 설정(모든 창·칸 공용) ----------------
-DEFAULTS = {"on": True, "scale": 1.0, "pos": 100}
+SYSTEM_FONT = "Malgun Gothic" if os.name == "nt" else "Apple SD Gothic Neo"
+# pos: 주 자막 아랫줄 높이(100 = 맨 아래), sec_pos: 보조 자막 윗줄(0 = 맨 위). 색은 #AARRGGBB(mpv 표기)
+DEFAULTS = {"on": True, "scale": 1.0, "pos": 100, "sec_pos": 3, "font": "", "size": 42, "color": "#FFFFFFFF",
+            "outline": 2.6, "outline_color": "#FF000000", "shadow": False, "shadow_color": "#FF000000", "ass_force": False}
+RANGES = {"scale": (0.5, 3.0), "pos": (10, 100), "sec_pos": (0, 40), "size": (20, 90), "outline": (0.0, 8.0)}
+STYLE_KEYS = tuple(k for k in DEFAULTS if k != "on")
 PREFS = dict(DEFAULTS, lang="")
 DELAYS: dict[str, float] = {}        # 영상 경로(NFC) -> 시간 맞추기(초)
 MAX_DELAYS = 500
 
 
-def delay_for(video) -> float:
-    return DELAYS.get(nfc(video), 0.0)
+def delay_for(video, second: bool = False) -> float:
+    return DELAYS.get(nfc(video) + ("\n2" if second else ""), 0.0)
 
 
-def set_delay(video, sec: float) -> float:
+def set_delay(video, sec: float, second: bool = False) -> float:
     sec = round(max(-600.0, min(600.0, sec)), 2)
-    k = nfc(video)
+    k = nfc(video) + ("\n2" if second else "")
     DELAYS.pop(k, None)
     if sec:
         DELAYS[k] = sec
@@ -342,16 +347,25 @@ def set_delay(video, sec: float) -> float:
     return sec
 
 
-def load_prefs(cfg) -> None:
-    def num(key, default, lo, hi):
+def _valid(key: str, v):
+    """저장된 값(글일 수 있음) -> 기본값과 같은 형. 못 읽으면 기본값, 숫자는 범위 안으로."""
+    d = DEFAULTS[key]
+    if isinstance(d, bool):
+        return str(v).lower() in ("true", "1")
+    if key in RANGES:
         try:
-            return max(lo, min(hi, float(cfg.value(key, default))))
+            lo, hi = RANGES[key]
+            return type(d)(max(lo, min(hi, float(v))))
         except (TypeError, ValueError):
-            return default
+            return d
+    if key.endswith("color"):
+        return str(v) if re.fullmatch(r"#[0-9a-fA-F]{8}", str(v)) else d
+    return str(v)
 
-    PREFS["on"] = str(cfg.value("sub_on", True)).lower() in ("true", "1")
-    PREFS["scale"] = num("sub_scale", 1.0, 0.5, 3.0)
-    PREFS["pos"] = int(num("sub_pos", 100, 10, 100))
+
+def load_prefs(cfg) -> None:
+    for k, d in DEFAULTS.items():
+        PREFS[k] = _valid(k, cfg.value("sub_" + k, d))
     DELAYS.clear()
     try:
         DELAYS.update({str(k): float(v) for k, v in json.loads(str(cfg.value("sub_delays", "") or "{}")).items()})
@@ -360,19 +374,30 @@ def load_prefs(cfg) -> None:
 
 
 def save_prefs(cfg) -> None:
-    cfg.setValue("sub_on", PREFS["on"])
-    cfg.setValue("sub_scale", PREFS["scale"])
-    cfg.setValue("sub_pos", PREFS["pos"])
+    for k in DEFAULTS:
+        cfg.setValue("sub_" + k, PREFS[k])
     cfg.setValue("sub_delays", json.dumps(DELAYS, ensure_ascii=False))
 
 
+def view_props(second: bool = False) -> dict:
+    """지금 설정의 mpv 속성(이름 -> 값). 글꼴·색·외곽선·그림자는 ASS 자막에는 「원래 꾸밈 무시」일 때만 먹는다.
+    second: 보조 자막을 같이 보이는 중 — 주 자막을 너무 올려도 위의 보조 자막(두 줄)과 안 겹치게 아래로 잡는다."""
+    pos = PREFS["pos"]
+    if second:
+        block = 2 * 1.3 * PREFS["size"] * PREFS["scale"] / 720 * 100      # 두 줄 높이(화면 %)
+        pos = max(pos, min(100, round(PREFS["sec_pos"] + 2 * block)))
+    on = "yes" if PREFS["on"] else "no"
+    return {"sub-visibility": on, "secondary-sub-visibility": on, "sub-scale": PREFS["scale"], "sub-pos": pos,
+            "secondary-sub-pos": PREFS["sec_pos"], "sub-font": PREFS["font"] or SYSTEM_FONT, "sub-font-size": PREFS["size"],
+            "sub-color": PREFS["color"], "sub-border-size": PREFS["outline"], "sub-border-color": PREFS["outline_color"],
+            "sub-shadow-offset": 3 if PREFS["shadow"] else 0, "sub-back-color": PREFS["shadow_color"],
+            "sub-ass-override": "force" if PREFS["ass_force"] else "scale"}
+
+
 def mpv_options() -> dict:
-    """Player 를 만들 때의 mpv 옵션: 흰 글자 + 검은 테두리, 화면 아래. ASS 는 원래 꾸밈 유지(scale = 크기만 조절)."""
-    font = "Malgun Gothic" if os.name == "nt" else "Apple SD Gothic Neo"
-    return dict(sub_auto="no", sub_font=font, sub_font_size=42, sub_color="#FFFFFF", sub_border_color="#000000",
-                sub_border_size=2.6, sub_margin_y=30, sub_ass_override="scale",
-                sub_visibility="yes" if PREFS["on"] else "no", sub_scale=PREFS["scale"], sub_pos=PREFS["pos"],
-                slang=PREFS["lang"])
+    """Player 를 만들 때의 mpv 옵션(기본: 흰 글자 + 검은 테두리, 화면 아래, ASS 는 원래 꾸밈 유지)"""
+    opts = {k.replace("-", "_"): v for k, v in view_props().items()}
+    return dict(opts, sub_auto="no", sub_margin_y=30, slang=PREFS["lang"])
 
 
 # ---------------- 재생기에 붙이기 ----------------
@@ -420,6 +445,51 @@ class Session:
 
         threading.Thread(target=body, daemon=True).start()
 
+    def pair(self, primary, secondary):
+        """주·보조 자막 트랙을 함께 정한다. 각각 트랙 번호(int) 또는 자막 파일 경로(붙여서 고른다), None = 끔."""
+        if self.video is not None:
+            self._run(self._pair, self._gen, primary, secondary)
+
+    def _track_id(self, gen: int, want):
+        """트랙 번호는 그대로, 파일이면 붙이고(이미 붙었으면 그대로) 그 트랙 번호. 실패 None."""
+        if want is None or isinstance(want, int):
+            return want
+        src, key = Path(want), nfc(want)
+        if key not in self._added:
+            f, title, lang = prepare(src, "", PREFS["lang"])[0]
+            with self._lock:
+                if gen != self._gen:
+                    return None
+                self._added[key] = f
+                done = self.p._mpv.command_async("sub-add", f, "auto", title, lang)
+            try:
+                done.result(10)
+            except Exception:  # noqa: BLE001
+                return None
+        end = time.monotonic() + 5.0
+        while time.monotonic() < end and gen == self._gen:
+            for t in self.p.m._c.get("track-list") or []:
+                if t.get("external-filename") == self._added.get(key):
+                    return t.get("id")
+            time.sleep(0.02)
+        return None
+
+    def _pair(self, gen: int, primary, secondary):
+        if not self._wait_ready(gen):
+            return
+        a, b = self._track_id(gen, primary), self._track_id(gen, secondary)
+        with self._lock:
+            if gen == self._gen:
+                self.p.select_pair(a, b)
+
+    def _wait_ready(self, gen: int) -> bool:
+        end = time.monotonic() + self.WAIT
+        while time.monotonic() < end and gen == self._gen and not self.p.failed:
+            if self._ready():
+                return True
+            time.sleep(0.02)
+        return False
+
     def _auto(self, gen: int, video: Path):
         app = PREFS["lang"]
         items = []
@@ -444,14 +514,7 @@ class Session:
                 and c.get("time-pos") is not None and c.get("track-list") is not None)
 
     def _attach(self, gen: int, items):
-        end = time.monotonic() + self.WAIT
-        while time.monotonic() < end:
-            if gen != self._gen or self.p.failed:
-                return
-            if self._ready():
-                break
-            time.sleep(0.02)
-        else:
+        if not self._wait_ready(gen):
             return
         seen: set[str] = set()
         for n, (src, _i, (f, title, lang)) in enumerate(items):

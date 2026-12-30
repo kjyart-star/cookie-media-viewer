@@ -152,7 +152,7 @@ class SlotOverlay(QWidget):
             txt_w = max(txt_w, 44)
         w = pad * 2 + ic + (gap + bar_w if ev["frac"] is not None else 0) + (gap + txt_w if txt_w else 0)
         h = 60 if not ev["sub"] else 74
-        r = QRectF((self.width() - w) / 2, max(14.0, self.height() * 0.06), w, h)
+        r = QRectF(max(4.0, (self.width() - getattr(self, "right_inset", 0) - w) / 2), max(14.0, self.height() * 0.06), w, h)
         p.save()
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 170))

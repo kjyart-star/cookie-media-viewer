@@ -172,6 +172,7 @@ ACTIONS: list = [
     A("load_sub", "play", lambda w: w.load_subtitle()),
     A("sub_toggle", "play/subview", lambda w: submenu.toggle(w), ctx=MOTION),
     A("sub_next", "play/subview", lambda w: submenu.next_track(w), ctx=MOTION),
+    A("sub_settings", "play/subview", lambda w: submenu.settings(w)),
     Sep("play/subview"),
     A("sub_scale_down", "play/subview", lambda w: submenu.scale(w, -1), ctx=MOTION),
     A("sub_scale_up", "play/subview", lambda w: submenu.scale(w, 1), ctx=MOTION),
