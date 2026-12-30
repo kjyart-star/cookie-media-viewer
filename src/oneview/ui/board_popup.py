@@ -13,11 +13,31 @@ from PySide6.QtWidgets import QToolButton, QWidget
 
 from ..canvas import Canvas
 from . import theme
+from .board_draw import UNIT, paint_strokes
 from .i18n import tr
 
 ZREL_MIN, ZREL_MAX = 0.2, 40.0       # 화면 맞춤 대비 배율 범위
 ZREL_MAX_VIDEO = 3.0                 # 재생 중인 영상은 캔버스가 그림 크기만큼 커지므로 확대 상한을 낮게
 CLICK_SLOP = 4                       # 이만큼 안 움직이고 뗐으면 클릭
+
+
+class _InkOverlay(QWidget):
+    """팝업의 그림 자리에 항목의 획을 겹쳐 그린다(보기 전용). 뒤집기·회전 없이 팝업의 그림과 같은 방향."""
+
+    def __init__(self, popup):
+        super().__init__(popup)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, _e):
+        pop = self.parentWidget()
+        it = pop.item
+        if it is None or not it.strokes:
+            return
+        r = pop.image_rect()
+        p = QPainter(self)
+        p.translate(r.center())
+        p.scale(r.height() / UNIT, r.height() / UNIT)
+        paint_strokes(p, it.strokes)
 
 
 class BoardPopup(QWidget):
@@ -41,6 +61,7 @@ class BoardPopup(QWidget):
         self.b_viewer.setFixedHeight(26)
         self.b_viewer.clicked.connect(self._to_viewer)
         board.loader.done.connect(self._loaded)
+        self.ink = _InkOverlay(self)     # 항목에 붙은 획(영상 캔버스보다 위)
         self.hide()
 
     # ---- 열기·닫기·넘기기 ----
@@ -58,6 +79,8 @@ class BoardPopup(QWidget):
         self.zrel, self.pan = 1.0, QPointF(0, 0)
         self.b_viewer.setVisible(item.kind in ("video", "seq"))
         self._start_video(item)
+        self.ink.raise_()
+        self.b_viewer.raise_()
         b = self.board
         b.scene.clearSelection()
         item.setSelected(True)
@@ -199,6 +222,7 @@ class BoardPopup(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self.ink.setGeometry(self.rect())
         self.b_viewer.adjustSize()
         self.b_viewer.move(self.width() - self.b_viewer.width() - 14, 12)
         self._place_video()

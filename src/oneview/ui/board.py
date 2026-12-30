@@ -8,6 +8,7 @@ Qt 객체는 화면 스레드에서만 만지고, 이미지 읽기는 작업 스
 """
 from __future__ import annotations
 
+import html
 import json
 import math
 import os
@@ -20,10 +21,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import shiboken6
-from PySide6.QtCore import QObject, QPointF, QRectF, QRunnable, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject,QPointF, QRectF, QRunnable, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QBrush, QColor, QCursor, QFont, QGuiApplication, QImage, QImageReader, QPainter, QPen, QPixmap, QPolygonF,
-    QUndoCommand, QUndoStack,
+    QBrush, QColor, QCursor, QFont, QGuiApplication, QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap,
+    QPolygonF, QUndoCommand, QUndoStack,
 )
 from PySide6.QtWidgets import (
     QFileDialog, QGraphicsItem, QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QMenu, QMessageBox,
@@ -33,11 +34,14 @@ from PySide6.QtWidgets import (
 from .. import decoders
 from ..media import IMAGE_EXT, VIDEO_EXT, classify, detect_sequence, disp
 from . import actions as AC
-from . import theme, thumbs
+from . import board_draw as BDraw
+from . import icons, theme, thumbs
 from .board_popup import BoardPopup
 from .daemonpool import DaemonPool
 from .entries import Entry, list_entries
-from .i18n import tr
+from .i18n import STR, tr
+from .i18n_ja import STR as JA
+from .i18n_zh import STR as ZH
 from .settings import as_bool
 
 CAP = 4096                                  # 원본 해상도 한 변 최대
@@ -381,8 +385,25 @@ class BoardItem(QGraphicsItem):
         self.saved_path: str | None = None   # 없어진 파일의 원래 경로(저장 때 그대로 보존)
         self.asset: str | None = None        # 보드 옆 assets 폴더 안의 파일 이름(메모리 이미지·불러온 에셋)
         self.text = ""                       # 메모 항목(kind == "memo")의 글
-        self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable)
+        self.strokes: list = []              # 이 그림 위에서 시작한 획(board_draw.Stroke, 그림 좌표)
+        self._ink_rect = QRectF()
+        self.live = None                     # 긋는 중인 획
+        self.ink_ver = 0
+        self.ink_cache = BDraw.InkCache()
+        self.setFlags(QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemUsesExtendedStyleOption)
         self.set_height(ROW_H)
+
+    # ---- 붙은 획 ----
+    def ink_changed(self, added=None):
+        self.prepareGeometryChange()
+        self.ink_ver += added is None
+        self._ink_rect = self._ink_rect.united(added.rect()) if added is not None else BDraw.union_rect(self.strokes)
+        self.update()
+
+    def _ink_scale(self) -> tuple[float, float]:
+        """획 좌표 → 항목 좌표 배율(뒤집기 포함)"""
+        k = self.dims()[1] / BDraw.UNIT
+        return (-k if self.fx else k), (-k if self.fy else k)
 
     # ---- 크기 ----
     def dims(self) -> tuple[float, float]:
@@ -414,7 +435,18 @@ class BoardItem(QGraphicsItem):
         return self.mapToScene(self.frame_rect()).boundingRect()
 
     def boundingRect(self) -> QRectF:
-        return self.frame_rect().adjusted(-1, -1, 1, 1)
+        r = self.frame_rect().adjusted(-1, -1, 1, 1)
+        if self.strokes:                     # 그림 밖으로 나간 획이 잘리지 않게
+            sx, sy = self._ink_scale()
+            i = self._ink_rect
+            r = r.united(QRectF(QPointF(i.left() * sx, i.top() * sy), QPointF(i.right() * sx, i.bottom() * sy)).normalized())
+        return r
+
+    def shape(self) -> QPainterPath:
+        """클릭·사각형 선택은 그림 틀만(밖으로 나간 획은 대상이 아니다)"""
+        p = QPainterPath()
+        p.addRect(self.frame_rect())
+        return p
 
     # ---- 상태(실행 취소용) ----
     def snap(self) -> tuple:
@@ -439,6 +471,17 @@ class BoardItem(QGraphicsItem):
 
     # ---- 그리기 ----
     def paint(self, p: QPainter, opt: QStyleOptionGraphicsItem, widget=None):
+        self._paint_body(p, opt, widget)
+        if self.strokes:
+            sx, sy = self._ink_scale()
+            e = opt.exposedRect
+            p.save()
+            p.scale(sx, sy)
+            seen = QRectF(QPointF(e.left() / sx, e.top() / sy), QPointF(e.right() / sx, e.bottom() / sy)).normalized()
+            self.ink_cache.paint(p, self, widget, self._ink_rect, seen)
+            p.restore()
+
+    def _paint_body(self, p: QPainter, opt: QStyleOptionGraphicsItem, widget=None):
         r = self.frame_rect()
         if self.kind == "memo":
             self._paint_memo(p, r)
@@ -601,6 +644,58 @@ class BoardView(QGraphicsView):
         self._pan = None
         self._press: dict | None = None      # 이동 시작 때 선택 항목들의 상태
         self._h: dict | None = None          # 핸들 끌기 상태
+        self._ink = None                     # 그리기·지우개 끌기(board_draw.Gesture)
+
+    # ---- 그리기 ----
+    def ink_cursor(self):
+        key = (BDraw.PREFS["tool"], BDraw.PREFS["width"], BDraw.PREFS["color"], self.devicePixelRatioF())
+        if getattr(self, "_cursor_key", None) != key:
+            self._cursor_key, self._cursor = key, BDraw.brush_cursor(key[3])
+        return self._cursor
+
+    def refresh_cursor(self):
+        if self._pan is not None:
+            self.viewport().setCursor(Qt.ClosedHandCursor)
+        elif self._space:
+            self.viewport().setCursor(Qt.OpenHandCursor)
+        elif self.board.drawing:
+            self.viewport().setCursor(self.ink_cursor())
+        else:
+            self.viewport().unsetCursor()
+
+    def _ink_press(self, pos: QPointF, pressure=None):
+        if self._ink is None and self._pan is None:
+            self._ink = BDraw.Gesture(self.board, pos, pressure)
+            self.viewport().update()
+
+    def _ink_move(self, pos: QPointF, pressure, mods):
+        self._ink.move(pos, pressure, bool(mods & Qt.ShiftModifier))
+        self.viewport().update()
+
+    def finish_ink(self):
+        """끌던 획·지우개를 지금 자리에서 끝낸다(실행 취소에 쌓는다)"""
+        g, self._ink = self._ink, None
+        if g is not None:
+            g.finish()
+            self.viewport().update()
+
+    def viewportEvent(self, e):
+        # 태블릿 펜: 필압을 받는다. 받아 두면 Qt 가 같은 입력을 마우스로 또 보내지 않는다
+        if e.type() in BDraw.TABLET_EVENTS and self.board.drawing:
+            t = e.type()
+            if t == QEvent.TabletPress and e.button() == Qt.LeftButton and not self._space:
+                self.setFocus()
+                self._ink_press(e.position(), BDraw.event_pressure(e))
+            elif t == QEvent.TabletMove and self._ink is not None:
+                self._ink_move(e.position(), BDraw.event_pressure(e), e.modifiers())
+            elif t == QEvent.TabletRelease and self._ink is not None:
+                self.finish_ink()
+            else:
+                e.ignore()              # 펜의 다른 단추·Space 끌기는 마우스로 다시 온다
+                return False
+            e.accept()
+            return True
+        return super().viewportEvent(e)
 
     # ---- 확대·이동 ----
     @property
@@ -727,6 +822,10 @@ class BoardView(QGraphicsView):
             self.viewport().setCursor(Qt.ClosedHandCursor)
             e.accept()
             return
+        if self.board.drawing and e.button() == Qt.LeftButton:
+            self._ink_press(pos)
+            e.accept()
+            return
         if e.button() == Qt.LeftButton:
             hn = self._hit_handle(pos)
             if hn:
@@ -758,6 +857,13 @@ class BoardView(QGraphicsView):
             self._drag_handle(pos, e.modifiers())
             e.accept()
             return
+        if self.board.drawing:
+            if self._ink is not None:
+                self._ink_move(pos, None, e.modifiers())
+            else:
+                self.refresh_cursor()
+            e.accept()
+            return
         if not e.buttons():
             hn = self._hit_handle(pos)
             cur = {"rot": Qt.PointingHandCursor, "tl": Qt.SizeFDiagCursor, "br": Qt.SizeFDiagCursor,
@@ -774,7 +880,12 @@ class BoardView(QGraphicsView):
     def mouseReleaseEvent(self, e):
         if self._pan is not None:
             self._pan = None
-            self.viewport().setCursor(Qt.OpenHandCursor if self._space else Qt.ArrowCursor)
+            self.refresh_cursor()
+            e.accept()
+            return
+        if self.board.drawing:
+            if e.button() == Qt.LeftButton:
+                self.finish_ink()
             e.accept()
             return
         if self._h is not None:
@@ -790,6 +901,9 @@ class BoardView(QGraphicsView):
         self.viewport().update()
 
     def mouseDoubleClickEvent(self, e):
+        if self.board.drawing:           # 빠르게 두 번 = 점 두 개(팝업을 열지 않는다)
+            self.mousePressEvent(e)
+            return
         it = self.itemAt(e.position().toPoint())
         if e.button() == Qt.LeftButton and it is not None and self._hit_handle(e.position()) is None:
             if it.kind == "memo":
@@ -812,13 +926,14 @@ class BoardView(QGraphicsView):
         if e.key() == Qt.Key_Space and not e.isAutoRepeat():
             self._space = False
             if self._pan is None:
-                self.viewport().unsetCursor()
+                self.refresh_cursor()
             e.accept()
             return
         e.ignore()
 
     def focusOutEvent(self, e):
         self._space = False
+        self.finish_ink()
         super().focusOutEvent(e)
 
     # ---- 끌어다 놓기 ----
@@ -837,7 +952,7 @@ class BoardView(QGraphicsView):
             e.acceptProposedAction()
 
     def contextMenuEvent(self, e):
-        it = self.itemAt(e.pos())
+        it = None if self.board.drawing else self.itemAt(e.pos())     # 그리는 동안은 선택을 바꾸지 않는다
         if it is not None and not it.isSelected():
             self.board.scene.clearSelection()
             it.setSelected(True)
@@ -855,7 +970,7 @@ class BoardView(QGraphicsView):
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawPolygon(vt.map(it.mapToScene(it.frame_rect())))
-        hs = self._handles()
+        hs = {} if b.drawing else self._handles()
         if len(sel) > 1:
             r = b.sel_rect(sel)
             p.setPen(QPen(QColor(theme.SELECT_LINE), 1, Qt.DashLine))
@@ -871,7 +986,7 @@ class BoardView(QGraphicsView):
             top = vt.map(sel[0].mapToScene(QPointF(0, -sel[0].frame_rect().height() / 2)))
             p.setPen(QPen(QColor(theme.ACCENT), 1))
             p.drawLine(top, hs["rot"])
-        if not b.scene.items():
+        if not b.scene.items() and self._ink is None:
             f = QFont(p.font())
             f.setPixelSize(15)
             p.setFont(f)
@@ -893,6 +1008,14 @@ def _tb(text="", checkable=False) -> QToolButton:
     return b
 
 
+def cmd_name(text: str) -> str:
+    """실행 취소에 쌓을 때의 언어로 적힌 동작 이름 → 지금 언어(언어를 바꿔도 풍선에 옛 말이 남지 않게)"""
+    for k, v in STR.items():
+        if k.startswith("board.cmd.") and text in (*v, JA.get(k), ZH.get(k)):
+            return tr(k)
+    return text
+
+
 class Board(QWidget):
     openRequested = Signal(object)          # BoardItem (더블클릭·「뷰어로 열기」)
     compareRequested = Signal(list)         # [BoardItem] 2~4
@@ -908,6 +1031,9 @@ class Board(QWidget):
         self.cfg = cfg
         self.scene = QGraphicsScene(self)
         self.undo = QUndoStack(self)
+        self.drawing = False                 # 「그리기」 켜짐
+        self.ink = BDraw.InkLayer(self.scene)   # 빈 곳에서 시작한 획
+        BDraw.load_prefs(cfg)
         self.view = BoardView(self)
         self.loader = loader()
         self.cache = _cache
@@ -943,20 +1069,37 @@ class Board(QWidget):
         self.b_save.clicked.connect(self.save)
         self.b_fit.clicked.connect(self.fit_all)
         self.b_fit_sel.clicked.connect(self.fit_selection)
+        self.b_undo, self.b_redo, self.b_draw = _tb(), _tb(), _tb(checkable=True)
+        for b, name in ((self.b_undo, "undo"), (self.b_redo, "redo"), (self.b_draw, "pen")):
+            b.setIcon(icons.icon(name))
+            b.setIconSize(QSize(18, 18))
+        self.b_draw.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.b_undo.clicked.connect(lambda _c=False: self.step_undo())
+        self.b_redo.clicked.connect(lambda _c=False: self.step_redo())
+        self.b_draw.clicked.connect(self.set_draw)
+        self.drawbar = BDraw.DrawBar(self)
+        self.drawbar.hide()
+        self.lbl_stats.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)     # 좁으면 개수 글자부터 줄인다
+        self.lbl_stats.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         row1 = QHBoxLayout()
         row1.setContentsMargins(10, 6, 10, 6)
         row1.setSpacing(2)
         for w in (self.b_new_board, self.b_open_board, self.b_save):
             row1.addWidget(w)
         row1.addSpacing(10)
+        for w in (self.b_undo, self.b_redo):
+            row1.addWidget(w)
+        row1.addSpacing(10)
         for w in (self.b_fit, self.b_fit_sel, self.b_arrange):
             row1.addWidget(w)
-        row1.addStretch(1)
-        row1.addWidget(self.lbl_stats)
+        row1.addSpacing(10)
+        row1.addWidget(self.b_draw)
+        row1.addWidget(self.lbl_stats, 1)
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
         v.addLayout(row1)
+        v.addWidget(self.drawbar)
         v.addWidget(self.view, 1)
         self.set_bg("dark")
         self.retranslate()
@@ -974,15 +1117,105 @@ class Board(QWidget):
             a.setText(AC.BY_ID[a.data()].name)
             a.setToolTip(T(a.data()))
         self.lbl_stats.setToolTip(T("board_stats"))
+        self.b_draw.setText(tr("board.draw"))
+        self.b_draw.setToolTip(T("board_draw"))
+        self.drawbar.retranslate()
+        self._sync_draw()
+        self._sync_history()
         self._stats()
         self.view.viewport().update()
+
+    # ================= 되돌리기·다시 하기 =================
+    def step_undo(self):
+        self.view.finish_ink()          # 끌던 중이면 그것부터 한 단계로 마무리
+        self.undo.undo()
+
+    def step_redo(self):
+        self.view.finish_ink()
+        self.undo.redo()
+
+    def _sync_history(self):
+        for b, aid, can, what in ((self.b_undo, "board_undo", self.undo.canUndo(), self.undo.undoText()),
+                                  (self.b_redo, "board_redo", self.undo.canRedo(), self.undo.redoText())):
+            b.setEnabled(can)
+            tip = AC.tip(aid)
+            if can and what:
+                tip += f"<div style='white-space:nowrap'>{html.escape(cmd_name(what))}</div>"
+            b.setToolTip(tip)
+
+    # ================= 그리기 =================
+    def set_draw(self, on: bool):
+        on = bool(on)
+        if on != self.drawing:
+            self.view.finish_ink()
+            self.drawing = on
+            self.view.setDragMode(QGraphicsView.NoDrag if on else QGraphicsView.RubberBandDrag)
+            self.view.refresh_cursor()
+            self.view.viewport().update()
+            self.changed.emit()         # 메뉴의 체크 표시
+        self._sync_draw()
+
+    def toggle_draw(self):
+        self.set_draw(not self.drawing)
+
+    def end_draw(self) -> bool:
+        """Esc: 그리기 중이었으면 끝내고 True"""
+        if not self.drawing:
+            return False
+        self.set_draw(False)
+        return True
+
+    def _set_pref(self, key: str, value):
+        """도구·색·굵기: 고르면 그리기가 켜지고, 마지막 선택을 기억한다(모든 탭·창 공통)"""
+        self.view.finish_ink()
+        BDraw.PREFS[key] = value
+        if self.cfg is not None:
+            self.cfg.setValue(f"board_draw_{key}", value)
+        self.set_draw(True)
+        self.view.refresh_cursor()
+
+    def set_tool(self, tool: str):
+        self._set_pref("tool", tool)
+
+    def set_color(self, i: int):
+        if BDraw.PREFS["tool"] == "eraser":
+            self._set_pref("tool", "pen")       # 지우개에서 색을 고르면 펜으로
+        self._set_pref("color", i)
+
+    def set_width(self, i: int):
+        self._set_pref("width", max(0, min(2, i)))
+
+    def step_width(self, d: int):
+        self.set_width(BDraw.PREFS["width"] + d)
+
+    def has_ink(self) -> bool:
+        return bool(self.ink.strokes) or any(i.strokes for i in self.items())
+
+    def clear_ink(self):
+        """모두 지우기: 한 단계"""
+        self.view.finish_ink()
+        rows = []
+        for o in (*self.items(), self.ink):
+            rows += [(o, i, s) for i, s in reversed(list(enumerate(o.strokes)))]
+        if rows:
+            self.undo.push(BDraw.InkCmd(self, rows, False, tr("board.cmd.clear_ink")))
+
+    def _sync_draw(self):
+        self.b_draw.setChecked(self.drawing)
+        self.drawbar.setVisible(self.drawing)
+        self.drawbar.sync()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.drawbar.sync()             # 다른 탭에서 바꾼 도구·색
+        self.view.refresh_cursor()
 
     def _stats(self):
         n = len(self.items())
         m = len(self.selected())
         self.lbl_stats.setText(tr("board.stats", n=n, m=m, z=round(self.view.zoom * 100)))
         self.b_arrange.setEnabled(n > 0)
-        self.b_fit.setEnabled(n > 0)
+        self.b_fit.setEnabled(n > 0 or bool(self.ink.strokes))
         self.b_fit_sel.setEnabled(m >= 1)
 
     # ================= 상태 질의 =================
@@ -1013,6 +1246,9 @@ class Board(QWidget):
 
     def _after_change(self):
         self._stats()
+        self._sync_history()
+        if self.drawing:
+            self.drawbar.sync()
         self.view.viewport().update()
         self.changed.emit()
 
@@ -1280,6 +1516,9 @@ class Board(QWidget):
             n.setRotation(i.rotation())
             n.setPos(i.pos() + QPointF(28, 28))
             n.setZValue(z + k)
+            if i.strokes:
+                n.strokes = list(i.strokes)
+                n.ink_changed()
             new.append(n)
         self.undo.push(AddCmd(self, new, tr("board.cmd.dup")))
 
@@ -1425,7 +1664,13 @@ class Board(QWidget):
     # ================= 캔버스 보기 =================
     def fit_all(self):
         its = self.items()
-        self.view.fit_rect(self.sel_rect(its) if its else QRectF())
+        r = self.sel_rect(its) if its else QRectF()
+        for i in its:
+            if i.strokes:
+                r = r.united(i.sceneBoundingRect())
+        if self.ink.strokes:
+            r = r.united(self.ink.boundingRect())
+        self.view.fit_rect(r)
 
     def fit_selection(self):
         sel = self.selected()
@@ -1671,6 +1916,9 @@ class Board(QWidget):
         add(m, N("board_add"), self.add_dialog, "board_add")
         add(m, N("board_memo"), self.add_memo, "board_memo")
         m.addSeparator()
+        add(m, N("board_draw"), self.toggle_draw, "board_draw", check=self.drawing)
+        add(m, N("board_draw_clear"), self.clear_ink, "board_draw_clear", self.has_ink())
+        m.addSeparator()
         vm = m.addMenu(tr("sub.boardzoom"))
         add(vm, N("board_fit"), self.fit_all, "board_fit", bool(self.items()))
         add(vm, N("board_fit_sel"), self.fit_selection, "board_fit_sel", bool(sel))
@@ -1722,7 +1970,9 @@ class Board(QWidget):
 
     def _clear(self):
         self._batches.clear()
+        self.view._ink = None
         self.scene.clear()
+        self.ink = BDraw.InkLayer(self.scene)       # 장면에 있던 층은 clear 로 지워졌다
         self._after_change()
 
     def save(self) -> bool:
@@ -1739,6 +1989,7 @@ class Board(QWidget):
         return self.save_to(Path(f))
 
     def save_to(self, path: Path) -> bool:
+        self.view.finish_ink()
         path = Path(path)
         assets = path.with_name(path.stem + "_assets")
         rows = []
@@ -1776,12 +2027,19 @@ class Board(QWidget):
                         d["rel"] = os.path.relpath(p, path.parent)
                     except ValueError:
                         pass
+                if it.strokes:
+                    d["strokes"] = [s.to_json() for s in it.strokes]
                 rows.append(d)
             c = self.view.center_scene()
             data = {"format": "cmvboard", "version": 1, "bg": self.bg, "gray": self.gray,
                     "view": {"cx": c.x(), "cy": c.y(), "zoom": self.view.zoom}, "items": rows}
+            if self.ink.strokes:
+                data["ink"] = [s.to_json() for s in self.ink.strokes]
             tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            # 점 배열을 한 줄에 하나씩 풀면 파일이 몇 배로 커진다: 획이 있으면 들여쓰기 없이
+            inked = "ink" in data or any("strokes" in d for d in rows)
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=None if inked else 1,
+                                      separators=(",", ":") if inked else None), encoding="utf-8")
             os.replace(tmp, path)
         except OSError as ex:
             self.say(tr("say.board_save_fail", err=str(ex)))
@@ -1818,10 +2076,15 @@ class Board(QWidget):
                 it = self._item_from(d, base)
             except (KeyError, TypeError, ValueError):
                 continue
+            it.strokes = BDraw.strokes_from_json(d.get("strokes"))
+            if it.strokes:
+                it.ink_changed()
             self.scene.addItem(it)
             n_missing += 1 if it.missing else 0
             if not it.missing and it.kind != "memo":
                 self.loader.request(it.src, 256)
+        self.ink.strokes = BDraw.strokes_from_json(data.get("ink"))
+        self.ink.ink_changed()
         self.path = Path(path)
         self.set_bg(str(data.get("bg", "dark")))
         self.gray = bool(data.get("gray", False))
@@ -1913,8 +2176,10 @@ class Board(QWidget):
         self.undo.indexChanged.disconnect()
         self.scene.selectionChanged.disconnect(self._sel_changed)
         self._batches.clear()
+        self.view._ink = None
         self.undo.clear()
         self.scene.clear()
+        self.ink = BDraw.InkLayer(self.scene)
 
     def shutdown(self):
         """마지막 창을 닫을 때(읽기 스레드는 모든 보드가 함께 쓴다)"""

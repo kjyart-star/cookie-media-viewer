@@ -250,6 +250,52 @@ def _trash(p):
     p.drawPolyline([QPointF(4.5, 5), QPointF(5.5, 15.5), QPointF(12.5, 15.5), QPointF(13.5, 5)])
 
 
+# ---- 보드: 되돌리기·그리기 ----
+def _undo(p):
+    path = QPainterPath()
+    path.moveTo(3.5, 7)
+    path.lineTo(11, 7)
+    path.cubicTo(17, 7, 17, 14.5, 11, 14.5)
+    path.lineTo(7, 14.5)
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(path)
+    p.drawPolyline([QPointF(6.5, 4), QPointF(3.5, 7), QPointF(6.5, 10)])
+
+
+def _redo(p):
+    p.translate(18, 0)
+    p.scale(-1, 1)
+    _undo(p)
+
+
+def _pen(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawPolygon(_poly((3, 15), (4, 11), (12.5, 2.5), (15.5, 5.5), (7, 14)))
+    p.drawLine(QPointF(11, 4), QPointF(14, 7))
+
+
+def _marker(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawPolygon(_poly((5, 9.5), (11.5, 3), (15, 6.5), (8.5, 13)))
+    p.setBrush(p.pen().color())
+    p.drawPolygon(_poly((5, 9.5), (8.5, 13), (5.5, 14), (4, 12.5)))
+    p.drawLine(QPointF(9, 16), QPointF(15.5, 16))
+
+
+def _highlighter(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawPolygon(_poly((6, 7.5), (11, 2.5), (15.5, 7), (10.5, 12)))
+    p.drawPolyline([QPointF(6, 7.5), QPointF(4, 12), QPointF(6, 14), QPointF(10.5, 12)])
+    p.fillRect(QRectF(2, 15, 14, 2), p.pen().color())
+
+
+def _eraser(p):
+    p.setBrush(Qt.NoBrush)
+    p.drawPolygon(_poly((2.5, 11.5), (10, 3.5), (15.5, 8.5), (9, 15.5), (6, 15.5)))
+    p.drawLine(QPointF(6, 7.8), QPointF(11.7, 12.6))
+    p.drawLine(QPointF(9, 15.5), QPointF(15.5, 15.5))
+
+
 # ---- 3D 보기 ----
 def _cube(p):
     p.setBrush(Qt.NoBrush)
@@ -306,6 +352,7 @@ _DRAW = {
     "model": _cube, "m3d_plus": _plus, "m3d_minus": _minus, "m3d_fit": _fit_box, "m3d_grid": _floor, "m3d_spin": _spin,
     "m3d_help": lambda p: _letter(p, "?"), "m3d_info": _info,
     "trash": _trash,
+    "undo": _undo, "redo": _redo, "pen": _pen, "marker": _marker, "highlighter": _highlighter, "eraser": _eraser,
     "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye, "eye_off": _eye_off,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,
     "last": _last, "loop_none": _loop, "loop_one": lambda p: _loop(p, "1"),
