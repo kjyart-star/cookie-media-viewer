@@ -369,6 +369,8 @@ class Player:
         self._native = (w, h)
         k = limit / max(w, h)
         nw, nh = max(2, int(w * k) & ~1), max(2, int(h * k) & ~1)
+        if self._turned:
+            nw, nh = nh, nw      # 필터는 돌리기 전 그림에 걸린다
         self.m.vf = f"scale=w={nw}:h={nh}:flags=area"
         return True
 
@@ -376,7 +378,7 @@ class Player:
     def native_size(self) -> tuple[int, int]:
         """원본 표시 해상도(한계 때문에 줄여 읽는 중이어도 원본 값)"""
         n = self._cache_native
-        if n is not None and not self.cache_view and self.size == n:
+        if n is not None and not self.cache_view and self.size in (n, n[::-1]):   # 회전 정보가 있는 원본은 n 과 가로세로가 반대
             self._cache_native = n = None      # 원본으로 돌아간 뒤 실제 크기가 따라잡으면 해제(그 사이 줄어든 옛 크기로 화면이 흔들리지 않게)
         return self._native or n or self.size
 
@@ -568,7 +570,17 @@ class Player:
             w, h = self.m.dwidth, self.m.dheight
         except Exception:
             return (0, 0)
-        return (int(w), int(h)) if w and h else (0, 0)
+        if not w or not h:
+            return (0, 0)
+        return (int(h), int(w)) if self._turned else (int(w), int(h))
+
+    @property
+    def _turned(self) -> bool:
+        """파일의 회전 정보가 90·270도인가. mpv 의 dwidth·dheight 는 돌리기 전 크기이고 돌리기는 렌더러가 한다."""
+        try:
+            return (self.m.video_params or {}).get("rotate", 0) % 180 == 90
+        except Exception:
+            return False
 
     @property
     def high_depth(self) -> bool:

@@ -798,10 +798,7 @@ class Canvas(QOpenGLWidget):
         w, h = p.size
         if not w or not h:
             return None
-        params = p.m.video_params or {}
-        if params.get("rotate", 0) % 180 == 90:   # dwidth·dheight 는 돌리기 전 크기
-            w, h = h, w
-        alpha = bool(params.get("alpha"))
+        alpha = bool((p.m.video_params or {}).get("alpha"))
         if slot is not None and p.size == (slot.ow, slot.oh):
             fmt = slot.fmt
         else:
