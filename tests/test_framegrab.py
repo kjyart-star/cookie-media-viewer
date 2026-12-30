@@ -64,10 +64,27 @@ def test_video_frame_size_color(probe, name):
     assert r["color_vs_screen"] <= SCREEN_TOL and r["color_vs_source"] <= SOURCE_TOL, r
 
 
-def test_rotated_video(probe):
-    r = probe["rot"]
-    assert r["size"] == [360, 640] and len(set(r["frame"])) == 1, r
-    assert r["color_vs_source"] <= SOURCE_TOL and r["screen_mean_diff"] <= 4, r
+@pytest.mark.parametrize("deg", [90, 180, 270])
+def test_rotation_metadata(probe, deg):
+    r = probe[f"rot{deg}"]
+    w, h = (640, 360) if deg == 180 else (360, 640)
+    assert r["size"] == r["capture"] == r["pixel"][0] == r["actual"] == [w, h], r
+    assert r["fbo_portrait"] == (h > w) and r["screen"] == [round(w / h, 3), True], r      # 화면비 그대로, 칸에 꽉 차게
+    assert r["user_rotate"] == [round(h / w, 3), True], r
+    assert f"{w}\u00d7{h}" in r["badge"] and f"{w}\u00d7{h}" in r["labels"], r
+    assert len(set(r["frame"])) == 1 and r["color_vs_source"] <= SOURCE_TOL and r["screen_mean_diff"] <= 4, r
+    assert r["pixel"][1] <= SCREEN_TOL and r["pixel"][2] and r["pan"] == [-40, -30], r
+
+
+def test_rotation_elsewhere(probe):
+    assert probe["rot_compare"] == [[0.562, True], [1.778, True]]
+    assert probe["rot_fit_window"] == [0.562, True]
+    capped = probe["rot_capped"]
+    assert capped["fbo"] == [180, 320] and capped["native"] == [360, 640] and capped["screen"] == [0.562, True], capped
+    assert probe["rot_thumb"] == [360, 640]
+    assert all(abs(v - 0.56) <= 0.02 for v in probe["rot_popup"].values()), probe["rot_popup"]
+    r = probe["rot_exif"]
+    assert r["size"] == r["copy"] == [360, 640] and r["number"] == 5 and r["screen"] == [0.562, True], r
 
 
 @pytest.mark.parametrize("name", ["seq_png", "seq_exr"])

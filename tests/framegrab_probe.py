@@ -180,18 +180,125 @@ for name, (path, size) in videos.items():
         r["color_vs_source"] = max(r["color_vs_source"], diff(patches(a), [np.array(x) for x in COLORS]))
     OUT["cases"][name] = r
 
-# ---- 90도 회전 메타데이터 ----
+# ---- 회전 정보 90·180·270 (휴대폰 세로 영상): 화면·해상도·픽셀 값·확대·비교·사용자 회전·캡처 ----
+from PySide6.QtCore import QPointF  # noqa: E402
+from PySide6.QtWidgets import QLabel  # noqa: E402
+
 base = make("base_rot.mp4", 640, 360, 24, 48, H264)
-subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-display_rotation", "90", "-i", str(base), "-c", "copy", str(MEDIA / "rot.mp4")], check=True)
-open_(MEDIA / "rot.mp4")
-seek(19)
-out, a, shown, ms = capture()
-_, part = screen_patches(rot=True)
-small = arr(QImage(str(out)).scaled(part.shape[1], part.shape[0], Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
-upright = np.rot90(a, -1)      # display_rotation 90 = 반시계 -> 되돌리면 시계 방향
-OUT["rot"] = {"size": [a.shape[1], a.shape[0]], "frame": [19, num(upright), shown - 1], "ms": ms,
-              "color_vs_source": diff(patches(upright), [np.array(x) for x in COLORS]),
-              "screen_mean_diff": float(np.abs(small[..., :3].astype(int) - part[..., :3].astype(int)).mean())}
+
+
+def screen_rect():
+    pump(0.25)
+    return c.source_rects()[c.active_slot]
+
+
+def shape(r):
+    """(가로/세로, 칸을 꽉 채우는가)"""
+    x, y, sw, sh = r
+    d = c.devicePixelRatio()
+    cw, ch = next((q.width() * d, q.height() * d) for a_, _b, q in c.cell_rects() if a_ == c.active_slot)
+    return [round(sw / sh, 3), bool(abs(sw - cw) < 2 or abs(sh - ch) < 2)]
+
+
+for deg in (90, 180, 270):
+    f = MEDIA / f"rot{deg}.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-display_rotation", str(deg), "-i", str(base), "-c", "copy", str(f)], check=True)
+    open_(f)
+    seek(19)
+    c.fit()
+    p, turn = c.player(0), deg // 90
+    r = {"size": list(p.size), "fbo_portrait": c._slots[0].h > c._slots[0].w, "screen": shape(screen_rect()), "hw": p._mpv.hwdec_current}
+    r["labels"] = sorted({t for lb in w.findChildren(QLabel) for t in [lb.text()] if "\u00d7" in t and t[:1].isdigit()})
+    r["badge"] = w.overlay.slot_text(0)
+    out, a, shown, ms = capture()
+    upright = np.rot90(a, -turn)
+    r["capture"] = [a.shape[1], a.shape[0]]
+    r["frame"] = [19, num(upright), shown - 1]
+    r["color_vs_source"] = diff(patches(upright), [np.array(x) for x in COLORS])
+    _, part = screen_patches()
+    small = arr(QImage(str(out)).scaled(part.shape[1], part.shape[0], Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+    r["screen_mean_diff"] = float(np.abs(small[..., :3].astype(int) - part[..., :3].astype(int)).mean())
+    # 픽셀 값: 화면의 한 점 -> 돌린 뒤 좌표와 그 자리의 색
+    x, y, sw, sh = screen_rect()
+    d = c.devicePixelRatio()
+    pix = c.pixel_at(QPointF((x + sw * 0.3) / d, (y + sh * 0.8) / d))
+    want = a[pix["y"], pix["x"], :3]
+    r["pixel"] = [list(pix["size"]), int(np.abs(np.array(pix["rgba"][:3]) * 255 - want).max()),
+                  abs(pix["x"] / pix["size"][0] - 0.3) < 0.01 and abs(pix["y"] / pix["size"][1] - 0.8) < 0.01]
+    # 100%: 영상 1픽셀 = 화면 1픽셀, 확대 뒤 끌기
+    c.actual_size()
+    rc = screen_rect()
+    r["actual"] = [round(rc[2]), round(rc[3])]
+    c.set_zoom_percent(800)      # 세로 영상도 칸보다 커져 양쪽으로 끌리게
+    before = screen_rect()
+    c.pan_by(-40, -30)
+    after = screen_rect()
+    r["pan"] = [round(after[0] - before[0]), round(after[1] - before[1])]
+    c.fit()
+    # 사용자가 누르는 회전은 그 위에 더해진다
+    c.rotate(1)
+    r["user_rotate"] = shape(screen_rect())
+    c.rotate(-1)
+    OUT[f"rot{deg}"] = r
+
+# 비교 화면(좌우)에서 세로·가로 영상
+open_(MEDIA / "rot90.mp4", 0)
+open_(videos["h264_bframes_24"][0], 1)
+c.set_layout("side")
+c.set_active_slot(0)
+left = shape(screen_rect())
+c.set_active_slot(1)
+OUT["rot_compare"] = [left, shape(screen_rect())]
+c.set_layout("single")
+c.set_active_slot(0)
+pump(0.3)
+
+# 창 크기 맞춤·GPU 한계를 넘어 줄여 읽기
+c.fit()
+w.fit_window()
+pump(0.5)
+OUT["rot_fit_window"] = shape(screen_rect())
+w.resize(1000, 640)
+limit, c.gl_limit = c.gl_limit, 320
+open_(MEDIA / "rot90.mp4")
+pump(1.0)
+OUT["rot_capped"] = {"fbo": [c._slots[0].w, c._slots[0].h], "native": list(c.player(0).native_size), "screen": shape(screen_rect())}
+c.gl_limit = limit
+
+# 썸네일·보드용 한 장, 보드 팝업 재생
+from oneview.ui import thumbs  # noqa: E402
+
+g = thumbs.grab_frame(MEDIA / "rot90.mp4", "video", 640)
+OUT["rot_thumb"] = [g.width(), g.height()]
+w.show_board()
+pump(0.3)
+item = w.board.add_paths([MEDIA / "rot90.mp4"])[0]
+pump(1.0)
+w.board.open_popup(item)
+assert wait(lambda: w.board.popup.vid is not None and w.board.popup.vid.player(0) is not None and w.board.popup.vid.source_rects())
+pump(0.8)
+rr = w.board.popup.vid.source_rects()[0]
+pr = w.board.popup.image_rect()
+OUT["rot_popup"] = {"item": round(item.sceneBoundingRect().width() / item.sceneBoundingRect().height(), 2),
+                    "video": round(rr[2] / rr[3], 2), "frame": round(pr.width() / pr.height(), 2)}
+w.board.popup.close_popup()
+w.show_viewer()
+pump(0.3)
+
+# 회전 정보(EXIF)가 있는 세로 사진
+from PIL import Image  # noqa: E402
+
+photo = Image.fromarray(frame(5, 640, 360))
+exif = Image.Exif()
+exif[0x0112] = 6        # 시계 방향 90도
+photo.save(MEDIA / "exif.jpg", quality=95, exif=exif)
+open_(MEDIA / "exif.jpg")
+CLIP.clear()
+w.framegrab.copy()
+assert wait(lambda: CLIP)
+a = arr(CLIP[-1])
+OUT["rot_exif"] = {"size": list(c.player(0).size), "copy": [a.shape[1], a.shape[0]], "number": num(np.rot90(a, 1)),
+                   "screen": shape(screen_rect())}
 
 # ---- 시퀀스(png·exr) ----
 make("seq_png/shot.%04d.png", 640, 360, 24, 30, [], first=101)
@@ -467,4 +574,7 @@ pump(1.0)
 OUT["audio"] = {"capture_enabled": ct.b_capture.isEnabled(), "copy_enabled": ct.b_copy.isEnabled()}
 
 print(json.dumps(OUT, ensure_ascii=False, default=float), flush=True)
+from oneview.ui import windows  # noqa: E402
+
+windows.confirmed = True      # 보드에 올린 것을 저장할지 묻는 창(숨김이라 누를 수 없다)을 건너뛴다
 w.close()
