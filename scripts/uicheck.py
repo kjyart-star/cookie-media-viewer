@@ -1945,17 +1945,17 @@ for n_ in ("scrub_begin", "scrub_to", "scrub_end"):
     delattr(sync, n_)
 # 상태줄: 원본 해상도 / 실제 렌더 / 축소 렌더
 win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0); ready([0]); cv.set_layout("single"); cv.fit(); pump(900)
-check("상태줄: 원본 해상도와 축소 렌더 구분", "6000×4000" in win.st_res.text() and "축소 렌더" in win.st_res.text() and len(plain(win.st_res.toolTip())) > 10,
-      win.st_res.text())
+check("상태줄: 원본 해상도와 축소 렌더 구분", "6000×4000" in win.st_res.text() and "축소 렌더" in win.st_note.text() and len(plain(win.st_res.toolTip())) > 10,
+      win.st_res.text() + " | " + win.st_note.text())
 win.st_msg.setText(""); win.set_language("en"); pump(200); win._status()
-check("상태줄(en): Reduced render", "Reduced render" in win.st_res.text() and not HANGUL.search(win.st_res.text() + plain(win.st_res.toolTip())), win.st_res.text())
+check("상태줄(en): Reduced render", "Reduced render" in win.st_note.text() and not HANGUL.search(win.st_res.text() + win.st_note.text() + plain(win.st_res.toolTip())), win.st_note.text())
 win.set_language("ko")
 cv.set_zoom_percent(100); pump(900)
-check("상태줄: 100% 에서는 축소 렌더 표시 없음", "축소" not in win.st_res.text(), win.st_res.text())
+check("상태줄: 100% 에서는 축소 렌더 표시 없음", "축소" not in win.st_res.text() + win.st_note.text(), win.st_res.text() + win.st_note.text())
 old_lim = cv.gl_limit
 cv.gl_limit = 3000
 win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0); wait(lambda: cv.is_limited(0), 6); pump(900)
-check("상태줄: GL 한계로 축소 표시 안내", cv.is_limited(0) and "GL 한계" in win.st_res.text(), win.st_res.text())
+check("상태줄: GL 한계로 축소 표시 안내", cv.is_limited(0) and "GL 한계" in win.st_note.text(), win.st_note.text())
 cv.gl_limit = old_lim
 win.open_paths([str(A)], 0); ready([0]); pump(300)
 

@@ -212,6 +212,7 @@ class MainWindow(QMainWindow):
         self.st_zoom = QLabel("")
         self.st_res = QLabel("")
         self.st_fps = QLabel("")
+        self.st_note = QLabel("")     # 축소 렌더·GL 한계 안내(해상도 칸에 붙이면 뒤의 프레임 번호가 밀린다)
         self.st_seq = QLabel("")
         self.st_cache = QLabel("")
         self.st_frame = QLabel("")
@@ -224,10 +225,11 @@ class MainWindow(QMainWindow):
         self.st_pix.setMinimumWidth(250)
         h.addWidget(self.st_zoom)
         h.addWidget(self.st_res)
+        h.addWidget(self.st_frame)    # 앞 두 칸은 폭이 고정이라 어느 파일에서나 같은 자리
         h.addWidget(self.st_fps)
+        h.addWidget(self.st_note)
         h.addWidget(self.st_seq)
         h.addWidget(self.st_cache)
-        h.addWidget(self.st_frame)
         h.addWidget(self.st_msg, 1)
         h.addWidget(self.st_pix)
 
@@ -1727,12 +1729,12 @@ class MainWindow(QMainWindow):
     def _status(self):
         if self.mode == "board":
             self.st_zoom.setText(f"{round(self.board.view.zoom * 100)}%")
-            for w in (self.st_res, self.st_fps, self.st_seq, self.st_cache, self.st_frame, self.st_pix):
+            for w in (self.st_res, self.st_fps, self.st_note, self.st_seq, self.st_cache, self.st_frame, self.st_pix):
                 w.setText("")
             self.st_res.setToolTip(AC.plain_tip(tr("st.res"), tr("st.res.d")))
             return
         if self.mode == "browser" or self.model_path is not None:   # 썸네일·3D 화면: 직전 영상 정보를 남기지 않는다
-            for w in (self.st_zoom, self.st_res, self.st_fps, self.st_seq, self.st_cache, self.st_frame, self.st_pix):
+            for w in (self.st_zoom, self.st_res, self.st_fps, self.st_note, self.st_seq, self.st_cache, self.st_frame, self.st_pix):
                 w.setText("")
             return
         c = self.canvas
@@ -1743,17 +1745,25 @@ class MainWindow(QMainWindow):
         if not w and p:
             w, h = p.size
         txt, tip = (f"{w}×{h}" if w else ""), AC.plain_tip(tr("st.res"), tr("st.res.d"))
+        note = ""
         if w and c.is_limited(slot):
             dw, dh = c.display_size(slot)
-            txt += "  " + tr("st.limited", w=dw, h=dh)
+            note = tr("st.limited", w=dw, h=dh)
         elif w and c.is_reduced(slot):
             dw, dh = c.display_size(slot)
-            txt += "  " + tr("st.reduced", w=dw, h=dh)
+            note = tr("st.reduced", w=dw, h=dh)
         self.st_res.setText(txt)
         self.st_res.setToolTip(tip)
+        self.st_note.setText(note)
+        self.st_note.setToolTip(tip if note else "")
         still = bool(p) and p.has_media and p.frame_count <= 1
         self._status_fps(p, still)
-        self.st_frame.setText(getattr(self, "_frame_text", ""))
+        ftext = getattr(self, "_frame_text", "")
+        if ftext:   # 가장 긴 번호(끝/끝) 폭을 잡아 두어 번호가 커져도 옆 글이 밀리지 않게
+            last = ftext.rsplit(" ", 1)[-1]
+            fm = self.st_frame.fontMetrics()
+            self.st_frame.setMinimumWidth(max(96, fm.horizontalAdvance(f"{'0' * len(last)} / {'0' * len(last)}") + 8))
+        self.st_frame.setText(ftext)
         if self.seq_mode:
             self.controls.b_cache.setEnabled(p is not None and isinstance(p.source, Sequence))
             self.controls.b_cache.setChecked(bool(p is not None and self.seqcache.is_on(p)))
