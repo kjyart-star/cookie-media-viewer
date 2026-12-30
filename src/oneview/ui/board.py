@@ -38,6 +38,7 @@ from .board_popup import BoardPopup
 from .daemonpool import DaemonPool
 from .entries import Entry, list_entries
 from .i18n import tr
+from .settings import as_bool
 
 CAP = 4096                                  # 원본 해상도 한 변 최대
 LEVELS = (256, 512, 1024, 2048, 4096)       # 표시용 축소본 단계(긴 변 px)
@@ -1130,7 +1131,8 @@ class Board(QWidget):
         for raw in paths:
             p = Path(raw)
             if p.is_dir():
-                for e in list_entries(p):
+                hid = as_bool(self.cfg.value("br_hidden"), False) if self.cfg is not None else False
+                for e in list_entries(p, hidden=hid):
                     t = self._entry_target(e)
                     if t:
                         targets.append(t)

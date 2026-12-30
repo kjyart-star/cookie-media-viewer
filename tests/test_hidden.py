@@ -268,3 +268,17 @@ def test_window_neighbors_and_shared_state(env):
     finally:
         w.close()
         w2.close()
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_board_add_folder_follows_toggle(env, app, on):
+    """보드에 폴더를 올릴 때 「숨김 보기」 설정을 따른다(켜면 숨김 파일도, 끄면 뺀다)."""
+    from oneview.media import disp
+    from oneview.ui.board import Board
+    root, _, files = env
+    cfg = make_settings()
+    cfg.setValue("br_hidden", on)
+    bd = Board(cfg=cfg)
+    got = {i.name for i in bd.add_paths([root])}
+    want = {"a.png", "c.png"} | (files if on else set())
+    assert got == {disp(n) for n in want}
