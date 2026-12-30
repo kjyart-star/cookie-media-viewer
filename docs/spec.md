@@ -183,6 +183,15 @@
 - 프로그램 목록은 하위 메뉴를 펼칠 때 읽는다. 시퀀스 묶음은 전체 프레임 파일을 넘기며 200개를 넘으면 연결 프로그램만 둔다.
 - 점검: `tests/test_shellmenu.py`(메뉴 구성은 가짜 호출, COM 호출은 윈도우에서만).
 
+## 기본 앱으로 등록 (맥, ui/defaultapp.py · macshell.py)
+
+- 메뉴 「파일 > 기본 앱으로 등록…」(동작 `default_app`, 기본 키 없음, 맥에서만 동작 표에 들어간다).
+- 이유: 파일 하나에 「항상 이 앱으로 열기」를 정하면 그 파일에 `com.apple.LaunchServices.OpenWith` 가 붙고, 내려받은 파일의 `com.apple.quarantine` 과 겹치면 열 때마다 「확인할 수 없습니다」 경고가 뜬다(macOS 26.6 에서 확인). 형식 전체의 기본 앱이면 파일별 표시가 필요 없다. 격리 표시를 지우거나 보안 설정을 바꾸는 코드는 두지 않는다.
+- 호출: `NSWorkspace setDefaultApplicationAtURL:toOpenContentType:completionHandler:`(공개 API, ctypes 블록). macOS 26.4 부터 형식마다 시스템 확인 창이 뜨므로 한 번에 하나씩 부르고 답을 받은 뒤 다음으로 간다. 「중지」·창 닫기는 아직 부르지 않은 것만 그만둔다.
+- 줄은 UTType 단위(jpg·jpeg 는 한 줄). 이미 우리 앱(번들 식별자 비교)이면 건너뛰고, 동적 UTType(시스템이 모르는 확장자)은 고를 수 없다. 처음 선택은 영상만이며 `ts`·`mts`·`blend` 가 낀 줄은 뺀다.
+- `/Applications` 안의 번들로 실행했을 때만 「등록」이 켜지고, 아니면 창에 이유를 적는다.
+- 점검: `tests/test_defaultapp.py`(가짜 호출로 순서·건너뛰기·거절·오류·중지, 맥은 셀렉터 서명·블록 확인). 실제 설정 호출은 시험하지 않는다.
+
 ## 이름·버전·배포 (0.2.0)
 
 - 화면 이름: ko 「쿠키미디어 뷰어」 / en 「Cookie Media Viewer」(`i18n` 의 `app.name`). 코드 패키지는 `src/oneview`(내부 이름), ASCII 이름 `APP_ID = "CookieMediaViewer"`(`oneview/__init__.py`)를 실행 파일·캐시 폴더·QSettings 조직/앱 이름에 쓴다. 버전은 `pyproject.toml` = `__version__`(테스트가 대조), `CMV_FAKE_VERSION` 환경변수는 업데이트 시험용 덮어쓰기.

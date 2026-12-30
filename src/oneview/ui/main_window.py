@@ -2700,5 +2700,11 @@ class MainWindow(QMainWindow):
         self._ks = KeySettingsDialog(self, save=lambda: KM.save(self.cfg))
         self._ks.exec()
 
+    def show_default_app(self):
+        from .defaultapp import DefaultAppDialog
+
+        self._defapp = DefaultAppDialog(self)
+        self._defapp.exec()
+
     def show_about(self):
         QMessageBox.about(self, tr("app.name"), tr("about.text", ver=app_version()))

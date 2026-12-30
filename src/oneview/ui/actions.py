@@ -116,6 +116,7 @@ ACTIONS: list = [
     Sep("file"),
     A("settings", "file", lambda w: w.show_settings()),
     A("keysettings", "file", lambda w: w.show_key_settings()),
+    *([A("default_app", "file", lambda w: w.show_default_app())] if sys.platform == "darwin" else []),   # 맥 전용
     Sep("file"),
     A("quit", "file", lambda w: w.quit_app()),
 
