@@ -35,6 +35,7 @@ from . import seqfps, shellmenu, thumbs
 from .. import player as player_mod
 from .filepanel import MIME, FilePanel
 from .overlay import SlotOverlay
+from .panehandle import PaneHandle
 from .seqcachectl import SeqCacheController
 from .update_ui import UpdateController
 from .settings import as_bool, as_float, as_int, make_settings
@@ -168,6 +169,7 @@ class MainWindow(QMainWindow):
         box = QWidget()
         box.setLayout(root)
         self.setCentralWidget(box)
+        self.pane_handle = PaneHandle(self, box)        # 왼쪽 창 모두 접기/펴기 손잡이
         self.canvas.installEventFilter(self)
         self.canvas.wheel_volume = self._wheel_volume
         self._key_repeat = False   # 지금 처리 중인 키가 꾹 누름 반복인가
@@ -614,6 +616,7 @@ class MainWindow(QMainWindow):
         pw = self._panel_w if not self.panel.isHidden() else 0
         total = max(self.splitter.width(), 600)
         self.splitter.setSizes([sw, pw, max(100, total - sw - pw - self.splitter.handleWidth() * (bool(sw) + bool(pw)))])
+        self.pane_handle.sync(fs)
 
     def _split_moved(self, _pos, _idx):
         """손잡이를 끌어 폭을 바꾼다. 사이드바를 끝까지 끌면 접힌 것으로 본다(단추·Tab·F7 로 다시 편다)."""
@@ -2360,6 +2363,7 @@ class MainWindow(QMainWindow):
             self._fs_window(True)
         self._fs_hide_cursor()                      # 처음에는 커서도 숨김(마우스를 움직이면 나타남)
         self._fs_place()
+        self.pane_handle.place()
 
     def _fs_leave(self):
         self._fs_on = False
@@ -2649,11 +2653,11 @@ class MainWindow(QMainWindow):
         self._status()
 
     BROWSER_KEYS = {"browser_toggle", "exit_fullscreen", "panel_toggle", "panel_thumbs", "sidebar_toggle", "ontop",
-                    "mode_viewer", "mode_browser", "mode_board", "mode_seq", "kind_all", "kind_image", "kind_video", "kind_model"}
+                    "left_panes_toggle", "mode_viewer", "mode_browser", "mode_board", "mode_seq", "kind_all", "kind_image", "kind_video", "kind_model"}
     BOARD_KEYS = {"browser_toggle", "exit_fullscreen", "ontop", "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
     MODEL_KEYS = {"play_pause", "file_prev", "file_next", "img_prev", "img_next", "zoom_in", "zoom_out", "fit", "fullscreen",
                   "exit_fullscreen", "browser_toggle", "panel_toggle", "sidebar_toggle", "ontop", "stop_clear",
-                  "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
+                  "left_panes_toggle", "mode_viewer", "mode_browser", "mode_board", "mode_seq"}
 
     def _model_key_ok(self, a: Action) -> bool:
         """3D 화면에서 듣는 키: 3D 동작·파일·도움말·넘기기·확대·화면 전환(재생·비교·영상 색 키는 막는다)"""

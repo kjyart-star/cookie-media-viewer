@@ -1029,6 +1029,8 @@ STR: dict[str, str] = {
     "panel.open_slot": "スロットで開く",
     "slot.n": "スロット {n}",
     "fav.applications": "アプリケーション",
+    "act.left_panes_toggle": "左のパネルをすべて表示/非表示",
+    "act.left_panes_toggle.d": "フォルダサイドバーとファイルリストをまとめて開閉します。",
     "act.sidebar_toggle": "フォルダサイドバー",
     "act.sidebar_toggle.d": "サムネイル・ビューア画面の左にあるフォルダサイドバー(最近・お気に入り・場所・フォルダツリー)を開閉します。フォルダを選ぶとサムネイル画面に戻ってそのフォルダを表示します。",
     "act.sidebar_list": "フォルダショートカット",
