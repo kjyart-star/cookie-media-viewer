@@ -1082,6 +1082,7 @@ class _Tab:
     items: list | None = None
     at: float = 0.0
     free: int = -1
+    lazy: bool = False       # 되살린 탭을 아직 다 읽은 적 없다: 화면 스레드에서 있는지 확인하지 않는다(응답 없는 드라이브)
 
 
 def tab_row(on_new):
@@ -1169,6 +1170,7 @@ class Browser(QWidget):
         self.view_kind = "grid"          # 썸네일 화면의 보기: grid(아이콘) | table(목록)
         self._free = -1                  # 이 폴더가 있는 볼륨의 여유 바이트
         self._tab_restore = None
+        self._restore_when_shown = False     # 화면에 없을 때 되살린 탭: 선택·스크롤은 보일 때
         self._cols_ready = False
         self._cols_vw = 0
         self._hdr_guard = False
@@ -1886,6 +1888,7 @@ class Browser(QWidget):
     def _start(self, folder: Path, select):
         if folder != self.folder:
             self._kept = []
+            self._tab_restore = None
         self._gen += 1
         self.folder = folder
         self._note_dir(folder)
@@ -1971,7 +1974,9 @@ class Browser(QWidget):
         self.empty.setText(self._empty_text())
         self._rt.stop()
         self._rebuild()
-        self._apply_tab_restore()
+        if ok:                  # 못 읽었으면 되살릴 선택·스크롤을 남겨 둔다
+            self.tabs[self.tab_i].lazy = False
+            self._apply_tab_restore()
         if any(i.kind == "model" for i in self._all):
             self.modelsFound.emit()      # 곧 3D 를 열 수 있다: 본 앱이 읽기 프로세스를 미리 띄운다
 
@@ -2460,6 +2465,8 @@ class Browser(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         self._want_soon()
+        if self._restore_when_shown:
+            QTimer.singleShot(0, self._apply_tab_restore)
 
     def _want_visible(self):
         if not self.view.isVisible() or (self.compact and self.delegate.mode == "list"):
@@ -2866,11 +2873,12 @@ class Browser(QWidget):
         sel = self.selected_items()
         cur = self.current_item()
         t.folder = self.folder
-        t.sel = [i.path for i in sel]
-        t.cur = cur.path if cur else None
-        t.scroll = self.view.verticalScrollBar().value()
-        t.select_mode = self.view.select_mode
-        t.items = None if self._loading else self._all
+        if self._tab_restore is None and not self._loading:     # 아직 되살리기 전·읽는 중의 빈 값으로 덮지 않는다
+            t.sel = [i.path for i in sel]
+            t.cur = cur.path if cur else None
+            t.scroll = self.view.verticalScrollBar().value()
+            t.select_mode = self.view.select_mode
+        t.items =None if self._loading else self._all
         t.at = self._scanned_at
         t.free = self._free
 
@@ -2941,6 +2949,7 @@ class Browser(QWidget):
             return
         if self.tab_i >= 0:
             self._tab_capture()
+        self._tab_restore = None
         self.tab_i = i
         t = self.tabs[i]
         self._back, self._fwd = t.back, t.fwd
@@ -2950,7 +2959,7 @@ class Browser(QWidget):
         self._refresh_tab_buttons()
         if t.folder is None:
             return
-        if not t.folder.is_dir():        # 그사이 지워졌거나 이름이 바뀐 폴더: 남아 있는 위 폴더를 보인다
+        if not t.lazy and not t.folder.is_dir():        # 그사이 지워졌거나 이름이 바뀐 폴더: 남아 있는 위 폴더를 보인다
             t.folder = next((p for p in t.folder.parents if p.is_dir()), Path.home())
             t.items = None
             self.tabbar.setTabText(i, self._tab_title(t.folder))
@@ -2985,11 +2994,10 @@ class Browser(QWidget):
 
     def _apply_tab_restore(self):
         """탭을 바꾼 뒤 그 탭의 선택·현재 항목·스크롤을 되살린다(나열이 끝났을 때)"""
-        r, self._tab_restore = self._tab_restore, None
-        if r is None or self._loading:
-            if r is not None:
-                self._tab_restore = r
+        r = self._tab_restore
+        if r is None or self._loading or (self._restore_when_shown and not self.view.isVisible()):
             return
+        self._tab_restore, self._restore_when_shown = None, False
         sel, cur, scroll, mode = r
         self.view.selectionModel().clearSelection()
         self.view.doItemsLayout()
@@ -2997,6 +3005,55 @@ class Browser(QWidget):
         self.view.select_mode = mode and bool(self.selected_items())
         self._update_state()
         self.view.viewport().update()
+
+    # ---------- 끝낸 상태 되살리기(ui/session) ----------
+    def tab_states(self) -> list[dict]:
+        if self.folder is not None:
+            self._tab_capture()
+        return [{"f": str(t.folder), "back": [str(p) for p in t.back[-50:]], "fwd": [str(p) for p in t.fwd[-50:]],
+                 "sel": [str(p) for p in t.sel[:1000]], "cur": str(t.cur) if t.cur else None,
+                 "scroll": t.scroll, "sm": t.select_mode} for t in self.tabs if t.folder is not None]
+
+    def restore_tabs(self, states: list[dict], i: int, hidden: bool = False) -> list:
+        """저장해 둔 탭들로 바꾼다. 지금 탭만 바로 읽는다(작업 스레드)"""
+        self.tabs = [_Tab(folder=Path(s["f"]), back=[Path(p) for p in s["back"]], fwd=[Path(p) for p in s["fwd"]],
+                          sel=[Path(p) for p in s["sel"]], cur=Path(s["cur"]) if s["cur"] else None,
+                          scroll=s["scroll"], select_mode=s["sm"], lazy=True) for s in states]
+        self.tabbar.blockSignals(True)
+        while self.tabbar.count():
+            self.tabbar.removeTab(0)
+        for n, t in enumerate(self.tabs):
+            self.tabbar.addTab(self._tab_title(t.folder))
+            self.tabbar.setTabToolTip(n, disp(t.folder))
+        self.tabbar.setCurrentIndex(i)
+        self.tabbar.blockSignals(False)
+        self.tab_i = i
+        t = self.tabs[i]
+        self._back, self._fwd = t.back, t.fwd
+        self._refresh_tab_buttons()
+        self._restore_when_shown = hidden
+        self._start(t.folder, None)
+        self._tab_restore = (list(t.sel), t.cur, t.scroll, t.select_mode)
+        return self.tabs
+
+    def drop_tab(self, t: _Tab, folder: Path):
+        """되살린 탭의 폴더가 없어졌다: 그 탭만 뺀다. 하나뿐이면 기본 폴더로"""
+        if t not in self.tabs or t.folder != folder:      # 그사이 닫았거나 다른 폴더로 갔다
+            return
+        if len(self.tabs) > 1:
+            self.close_tab(self.tabs.index(t))
+            return
+        t.back.clear()
+        t.fwd.clear()
+        self._start(Path.home(), None)
+
+    def show_in_tab(self, folder: Path):
+        """그 폴더의 탭으로 간다. 없으면 새 탭"""
+        i = next((n for n, t in enumerate(self.tabs) if t.folder == folder), None)
+        if i is None:
+            self.new_tab(folder)
+        else:
+            self._switch_tab(i)
 
     def eventFilter(self, obj, e):
         if e.type() == QEvent.Resize and obj is getattr(self, "topw", None) and e.size().width() != e.oldSize().width():

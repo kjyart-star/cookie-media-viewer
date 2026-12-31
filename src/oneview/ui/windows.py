@@ -58,7 +58,9 @@ def confirm_all() -> bool:
 
 def close_all():
     """(confirm_all 뒤에) 모든 창을 닫는다. 쓰던 창을 마지막에 닫아 그 창의 설정이 남는다"""
-    with no_ask():
+    from . import session
+
+    with session.hold(), no_ask():      # 지금 열린 창 모두가 다음에 되살아난다
         for w in all_windows():
             w.close()
 

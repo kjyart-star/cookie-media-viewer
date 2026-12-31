@@ -26,7 +26,7 @@ from .actions import KM, Action, Sep, Sub
 from .compact import CompactView
 from .controls import LOOP_ALL, LOOP_MODES, LOOP_NONE, LOOP_ONE, LOOP_ORDER, LOOP_PINGPONG, SPEEDS, ControlBar
 from .dialogs import ShortcutsDialog
-from . import batchrename, i18n, macfs, places, timefmt, windows
+from . import batchrename, i18n, macfs, places, session, timefmt, windows
 from .i18n import tr
 from .board import Board
 from .boardtabs import BoardTabs
@@ -108,6 +108,9 @@ class MainWindow(QMainWindow):
         others = windows.all_windows()
         self.updater = others[0].updater if others else UpdateController(self, QApplication.instance())
         self._closed = False
+        self.session_viewer: dict | None = None     # 되살리는 중(ui/session): 뷰어에 열 파일 확인 대기
+        self.session_boards: dict | None = None     # 〃 보드 파일 확인 대기
+        self.session_pos: dict = {}                 # 〃 아직 그 위치로 가는 중인 칸
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
         self.stack.addWidget(self.browser)
@@ -585,7 +588,7 @@ class MainWindow(QMainWindow):
         q = self.cfg
         g = q.value("geometry")
         if g:
-            self.restoreGeometry(g)
+            self.restore_geometry_state(g)
         self.sync.set_volume(as_int(q.value("volume"), 100))
         self.sync.set_muted(as_bool(q.value("muted")))
         self.controls.set_volume(self.sync.volume)
@@ -702,13 +705,20 @@ class MainWindow(QMainWindow):
             self._want_top = False
             self.set_always_on_top(True)
 
+    def geometry_state(self):
+        """저장할 창 크기·위치. 간략히 보기·즉시 전체 화면이면 켜기 직전 것"""
+        if self.compact.on:     # 다음에 켜면 보통 화면: 켜기 직전 창 크기
+            return self.compact.saved["state_full"]
+        return self._fs_saved["state"] if self._fs_manual else self.saveGeometry()
+
+    def restore_geometry_state(self, g):
+        self.restoreGeometry(g)
+        if self.windowState() & Qt.WindowFullScreen:     # 전체 화면은 되살리지 않는다
+            self.setWindowState(self.windowState() & ~Qt.WindowFullScreen)
+
     def _save_settings(self):
         q = self.cfg
-        if self.compact.on:     # 다음에 켜면 보통 화면: 켜기 직전 창 크기
-            geometry = self.compact.saved["state_full"]
-        else:
-            geometry = self._fs_saved["state"] if self._fs_manual else self.saveGeometry()
-        q.setValue("geometry", geometry)
+        q.setValue("geometry", self.geometry_state())
         q.setValue("volume", self.sync.volume)
         q.setValue("muted", self.sync.muted)
         q.setValue("seq_policy_v2", self._seq_policy)
@@ -745,8 +755,12 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         self._save_settings()
+        if windows.all_windows() in ([], [self]):
+            session.save_now()          # 마지막 창: 이 창이 되살아난다
         self._closed = True
         last = windows.remove(self)     # 남은 창이 있으면 공유 자원(썸네일·보드 읽기)은 끄지 않는다
+        if not last:
+            session.save_now()          # 창 하나만 닫았다: 남은 창들만
         if not last and self._fs_on:
             self._fs_leave()
         KM.changed.disconnect(self._keys_changed)
@@ -796,6 +810,13 @@ class MainWindow(QMainWindow):
         f, _ = QFileDialog.getOpenFileName(self, tr("dlg.open_seq"), self._start_dir(), f"{tr('filter.image')} ({exts});;{tr('filter.all')} (*)")
         if f:
             self.open_sequence(Path(f))
+
+    def follow_restored(self, src):
+        """되살린 뷰어의 이전/다음 순서: 탭의 정렬을 따르는 파일 패널을 그 폴더로(나열은 작업 스레드)"""
+        parent = src.folder if isinstance(src, Sequence) else Path(src).parent
+        b = self.browser
+        self.panel.br.set_sort(b.sort_key, b.sort_desc)
+        self.panel.set_folder(parent)
 
     def open_sequence(self, p: Path) -> bool:
         seq = detect_sequence(p) if Path(p).exists() else None
@@ -1085,6 +1106,7 @@ class MainWindow(QMainWindow):
         """같은 창에서 레퍼런스 보드 화면으로(재생은 멈춘다)"""
         if self.mode == "board":
             return
+        self.session_viewer = None
         self.compact.leave()
         self.sync.pause()
         self.mode = "board"
@@ -1156,13 +1178,19 @@ class MainWindow(QMainWindow):
             folder = Path.home()
         if isinstance(select, Sequence) and not (self.seq_mode or self.prefs.group(folder)):
             select = select.path_for(select.first)     # 낱장 목록에는 묶음이 없다: 첫 장을 고른다
+        self.show_browser_screen(folder, select)
+
+    def show_browser_screen(self, folder=None, select=None):
+        """썸네일 화면으로 바꾼다. folder 가 없으면 지금 탭 그대로(디스크를 확인하지 않는다)"""
+        self.session_viewer = None
         self.sync.pause()
         self.mode = "browser"
         self._from_board = False
         self.stack.setCurrentWidget(self.browser)
         self.panel.setVisible(False)
         self.controls.setVisible(False)
-        self.browser.show_folder(folder, select)
+        if folder is not None:
+            self.browser.show_folder(folder, select)
         self.browser.view.setFocus()
         self._mode_changed()
 
@@ -1406,7 +1434,8 @@ class MainWindow(QMainWindow):
         self.browser.set_slot_text(names)
 
     def _load_entries(self, entries: list[Entry], first_slot: int):
-        rest = [e for e in entries if e.kind != "model"]     # 3D 는 캔버스(mpv)에 넣지 않는다
+        self.session_viewer = None     # 새로 여는 것이 되살리기보다 먼저
+        rest =[e for e in entries if e.kind != "model"]     # 3D 는 캔버스(mpv)에 넣지 않는다
         if entries and not rest:
             self._show_model(entries[0].path)
             return
@@ -1443,9 +1472,9 @@ class MainWindow(QMainWindow):
             s.pause()
         self._slots_changed()
 
-    def _later(self, slot: int, fn):
-        """슬롯의 영상 정보가 준비된 뒤 한 번 실행(최대 5초 대기)"""
-        self._pending.append((slot, fn, time.time() + 5.0, time.time() + 0.05))  # 이전 파일 정보는 Player.load 가 비우므로 거의 바로 실행(옛 0.3초 보호 구간 불필요)
+    def _later(self, slot: int, fn, wait: float = 5.0):
+        """슬롯의 영상 정보가 준비된 뒤 한 번 실행(최대 wait 초 대기)"""
+        self._pending.append((slot, fn, time.time() + wait,time.time() + 0.05))  # 이전 파일 정보는 Player.load 가 비우므로 거의 바로 실행(옛 0.3초 보호 구간 불필요)
 
     def _run_pending(self):
         keep, due = [], []
@@ -1925,6 +1954,7 @@ class MainWindow(QMainWindow):
 
     def stop_and_clear(self):
         """재생을 멈추고 슬롯·파일 목록을 모두 비운다"""
+        self.session_viewer = None
         self._leave_model()
         self.sync.pause()
         for i in range(MAX_SLOTS):
