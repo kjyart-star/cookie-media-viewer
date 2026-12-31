@@ -172,3 +172,26 @@ def test_update_waits_for_the_move_then_goes_on(env, monkeypatch):     # noqa: F
     assert not windows.confirm_all(then=lambda: went.append(1))
     assert not went
     assert _wait(lambda: went, 20) and not quit_
+
+
+def test_tree_expansion_follows_a_moved_folder(env):     # noqa: F811
+    """펼쳐 둔 폴더를 옮기면 왼쪽 트리에서도 새 자리에서 펼쳐져 있고, 저장되는 펼침 목록도 새 경로다"""
+    media = env.media
+    (media / "other" / "deep" / "leaf").mkdir(parents=True)
+    w, side = env.w, env.b.sidebar
+    w.browser.add_favorite(media)
+
+    def item(p):
+        return side.find_item(p, sec="fav")
+
+    for p in (media, media / "other", media / "other" / "deep", media / "ai"):
+        assert _wait(lambda: item(p) is not None), p
+        side.tree.expand(item(p).index())
+    assert _wait(lambda: item(media / "other" / "deep" / "leaf") is not None)
+    assert w.mover.start([[media / "other"]], media / "ai")
+    env.settle()
+    new = media / "ai" / "other"
+    assert _wait(lambda: item(new / "deep" / "leaf") is not None), side.open_state()
+    opened = {path for sec, path in side.open_state() if sec == "fav"}
+    assert {str(new), str(new / "deep")} <= opened and str(media / "other") not in opened
+    assert str(media / "other" / "deep") not in opened

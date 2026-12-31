@@ -678,3 +678,4 @@ class MoveController(QObject):
                     br._tab_restore = ([], None, scroll, False)
             for f in folders:
                 w.browser.sidebar.rescan(f)
+            w.browser.sidebar.follow(remap)

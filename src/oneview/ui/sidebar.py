@@ -600,6 +600,13 @@ class Sidebar(QWidget):
         self._want = set(items)
         self._expand_wanted()
 
+    def follow(self, remap):
+        """옮긴 폴더(ui/movectl): 펼쳐 둔 것을 새 자리에서도 펼친다. 옮긴 곳을 다시 읽기 시작한 뒤에 부른다."""
+        state = [tuple(x) for x in self.open_state()]
+        self._want = {(sec, str(remap(p) or p)) for sec, p in self._want}
+        self._want |= {(sec, str(new)) for sec, p in state if (new := remap(p)) is not None}
+        self._expand_wanted()
+
     def _expand_wanted(self):
         if not self._want:
             return
