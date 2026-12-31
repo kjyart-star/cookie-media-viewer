@@ -276,7 +276,7 @@ def flickers(cam, hwnd, shots, sizes) -> tuple[int, float, tuple | None]:
         k = max((i for i, s in enumerate(sizes) if s[0] <= t + 0.004), default=0)
         near = {sizes[i][1] for i in range(max(0, k - 4), min(len(sizes), k + 2))}
         share, ref = min(((float((np.abs(img - still[r]).max(2) > 28).mean()), still[r]) for r in near), key=lambda x: x[0])
-        bad += share > 0.004
+        bad += share > 0.0015       # 고친 코드는 최대 0.02%, 옛 결함은 0.19~0.34%
         if share > worst:
             worst, pair = share, (img, ref)
     return bad, worst, pair
