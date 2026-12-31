@@ -48,6 +48,7 @@ class Run:
         self.pair = False                   # 트랙이 붙으면 원문을 보조로 함께 띄운다
         self.last = 0.0
         self.told = False
+        self.resumed = ""                   # 이어서 번역: 멈춘 것의 캐시 키(원문이 바뀌었으면 달라진다)
 
     def alive(self) -> bool:
         return (self.win in windows.all_windows() and self.player in self.win.canvas.players()
@@ -214,6 +215,40 @@ def translate(win, p=None, track: dict | None = None, user: bool = True):
         submenu.set_on(win, True)
 
 
+def selected_run(p) -> Run | None:
+    """선택한 자막이 지금 붙여 둔 번역 자막이면 그 작업"""
+    r = _run_of(p) if p is not None else None
+    t = _selected(p) if r is not None else None
+    if t is None or r.path is None or t.get("external-filename") != str(r.path):
+        return None
+    return r
+
+
+def source_track(p, origin: str) -> dict | None:
+    """번역했던 원문 트랙. 파일이 없어졌으면 None"""
+    t = next((t for t in _tracks(p) if not _ours(t) and _origin(t) == origin), None)
+    if t is None or (t.get("external-filename") and not Path(t["external-filename"]).is_file()):
+        return None
+    return t
+
+
+def resume(win):
+    """덜 끝난 번역을 남은 줄만. 끝난 줄은 캐시에서 온다(원문이 바뀌었으면 캐시가 안 맞아 처음부터)."""
+    p = _player(win)
+    old = selected_run(p)
+    if old is None:
+        return
+    track = source_track(p, old.job.origin)
+    if track is None:
+        win.say(tr("trans.nosource.d"))
+        return
+    key = old.job.key
+    translate(win, p, track)
+    new = _run_of(p)
+    if new is not old:
+        new.resumed = key
+
+
 def stop(win):
     r = _run_of(_player(win))
     if r is not None:
@@ -237,10 +272,16 @@ def add_menu(win, m):
     m.addSeparator()
     if r is not None and r.job.active:
         m.addAction(tr("trans.stop")).triggered.connect(lambda _c=False: stop(win))
+    elif (mine := selected_run(p)) is not None and len(mine.job.done) < len(mine.job.cues):
+        a = m.addAction(tr("trans.resume", n=len(mine.job.done), total=len(mine.job.cues)))
+        found = source_track(p, mine.job.origin) is not None
+        a.setEnabled(found)
+        a.setToolTip(tr("trans.resume.d" if found else "trans.nosource.d"))
+        a.triggered.connect(lambda _c=False: resume(win))
     else:
         a = m.addAction(tr("trans.to_ko"))
         a.setEnabled(can_translate(p))
-        a.setToolTip(tr("trans.to_ko.d"))
+        a.setToolTip(tr("trans.complete.d" if mine is not None else "trans.to_ko.d"))
         a.triggered.connect(lambda _c=False: translate(win))
     a = m.addAction(tr("trans.auto"))
     a.setCheckable(True)
@@ -359,6 +400,10 @@ def poll():
             continue
         job = r.job
         job.position = _position(p)
+        if r.resumed and job.key:
+            if job.key != r.resumed:
+                r.win.say(tr("trans.changed"))
+            r.resumed = ""
         if r.pair and not p.subs.busy and apply_both(r, both_on(r.win)):
             r.pair = False
         if job.version != r.shown and (now - r.last >= RELOAD_EVERY or not job.active):
