@@ -24,9 +24,10 @@ def env_for(tmp: Path) -> dict:
     return env
 
 
-def run(tmp: Path, code: str = "emit(state(win))", end: str = "quit", args=(), slow=()) -> list:
-    """앱을 한 번 켰다 끈다. emit 한 값들을 돌려준다"""
-    opts = json.dumps({"code": code, "end": end, "args": [str(a) for a in args], "slow": [str(s) for s in slow]})
+def run(tmp: Path, code: str = "emit(state(win))", end: str = "quit", args=(), slow=(), second=False) -> list:
+    """앱을 한 번 켰다 끈다. emit 한 값들을 돌려준다. second: 이미 켜져 있을 때의 두 번째 프로세스처럼"""
+    opts = json.dumps({"code": code, "end": end, "args": [str(a) for a in args], "slow": [str(s) for s in slow],
+                       "second": second})
     cmd = [sys.executable, str(HERE / "session_probe.py"), opts]
     if end == "kill":
         p = subprocess.Popen(cmd, env=env_for(tmp), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,

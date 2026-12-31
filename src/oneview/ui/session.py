@@ -18,13 +18,16 @@ from PySide6.QtCore import QByteArray, QObject, Qt, QTimer, Signal
 
 from ..canvas import LAYOUTS, MAX_SLOTS
 from ..media import Sequence, detect_sequence
-from . import windows
+from . import board, windows
 
 KEY = "session"
 VERSION = 1
 SAVE_MS = 1500
 # 윈도우 네트워크 오류(서버·공유가 지금 응답하지 않음): 「없다」로 치지 않는다
 _NET_ERRORS = {53, 59, 64, 67, 121, 1231, 1232}
+TRY = "session_try"        # 되살리기를 시작했고 아직 STABLE_MS 를 넘기거나 정상으로 끝나지 못했다는 표시
+STABLE_MS = 15000
+_marked = False
 
 _timer: QTimer | None = None
 _bridge = None
@@ -108,7 +111,17 @@ def start():
     _timer.start()
 
 
-def save_now():
+def settle(cfg):
+    """되살린 뒤 무사히 돌았거나 정상으로 끝났다: 표시를 지운다(이 프로세스가 남긴 것만)"""
+    global _marked
+    if _marked:
+        _marked = False
+        cfg.remove(TRY)
+        cfg.sync()
+
+
+def save_now(force: bool = False):
+    """바뀐 때만 쓴다. force(끌 때): 그대로여도 쓰고 디스크까지. 주기 저장은 sync 하지 않는다(화면이 멈칫한다)."""
     global _last
     if _timer is None or _held:
         return
@@ -116,17 +129,20 @@ def save_now():
     if not ws:
         return
     text = json.dumps({"v": VERSION, "windows": [capture(w) for w in ws]}, separators=(",", ":"))
-    if text != _last:
+    if force or text != _last:
         _last = text
         ws[-1].cfg.setValue(KEY, text)
-        ws[-1].cfg.sync()
+        if force:
+            ws[-1].cfg.sync()
 
 
 @contextmanager
 def hold():
     """한꺼번에 끝내는 동안: 지금 상태를 남기고, 창이 하나씩 닫히며 덮어쓰지 않게 한다"""
     global _held
-    save_now()
+    save_now(force=True)
+    for w in windows.all_windows()[-1:]:
+        settle(w.cfg)
     _held += 1
     try:
         yield
@@ -249,7 +265,17 @@ def load(cfg) -> list[dict]:
 def restore(first, make_window, opening: bool = False) -> bool:
     """저장해 둔 창들을 되살린다(first 가 첫 창, 나머지는 make_window). opening 이면 파일·폴더를 열며 켠 것:
     마지막 창의 화면은 그것이 차지하므로 탭·보드만. 되살릴 것이 없으면 False."""
+    global _marked
     states = load(first.cfg)
+    if states:
+        again = first.cfg.contains(TRY)
+        first.cfg.setValue(TRY, 1)
+        first.cfg.sync()                     # 곧바로 죽어도 남게
+        _marked = True
+        QTimer.singleShot(STABLE_MS, lambda: settle(first.cfg))
+        if again:                            # 지난번에는 되살린 직후 죽거나 멈췄다: 파일·보드는 열지 않고 탭만
+            for st in states:
+                st["viewer"], st["boards"], st["mode"] = None, {"files": [], "cur": None}, "browser"
     for n, st in enumerate(states):
         w = first if n == 0 else make_window()
         if st["geo"]:
@@ -327,7 +353,14 @@ def _restore_boards(w, data: dict):
                 if x.path is not None and str(x.path) == data["cur"]:
                     bt.select(i)
 
-    _in_thread(lambda: [gone(f) for f in files], then)
+    def check():
+        lost = [gone(f) for f in files]
+        for f, x in zip(files, lost):
+            if not x:
+                board.probe(f)          # 보드 안의 그림까지 여기서 확인: 응답 없는 드라이브가 화면을 멈추지 않게
+        return lost
+
+    _in_thread(check, then)
 
 
 def _restore_viewer(w, v: dict | None):
@@ -405,4 +438,8 @@ def open_external(w, paths: list, new_tab: bool):
     """밖에서 온 파일·폴더 열기. 켜면서 폴더를 열 때(new_tab)는 되살린 탭을 덮지 않고 그 폴더의 탭(없으면 새 탭)에"""
     if new_tab and len(paths) == 1 and w.folder_open == "thumbs" and w.browser.folder is not None and Path(paths[0]).is_dir():
         w.browser.show_in_tab(Path(paths[0]))
+    elif new_tab and not any(Path(p).is_dir() for p in paths):
+        # 파일을 열며 켰다(맥은 되살린 뒤에 신호가 온다): 되살린 비교 화면에 섞지 않고 한 장 보기로
+        w.stop_and_clear()
+        w.canvas.set_layout("single")
     w.open_paths(paths)

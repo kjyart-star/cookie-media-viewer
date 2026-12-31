@@ -1524,7 +1524,7 @@ STR: dict[str, tuple[str, str]] = {
     "mv.err.net": ("디스크나 네트워크 연결이 끊겼습니다", "the disk or network connection was lost"),
     "mv.err.busy": ("다른 프로그램(또는 재생)에서 쓰는 중입니다", "it is in use by another program or by playback"),
     "mv.err.changed": ("그 사이 내용이 바뀌었습니다", "it changed in the meantime"),
-    "mv.err.leftover": ("원본을 다 지우지 못했습니다", "the original could not be fully removed"),
+    "mv.err.leftover": ("원본을 일부만 지웠습니다. 복사본을 지우지 마세요", "only part of the original was removed. Keep the copy"),
     "mv.err.trash": ("휴지통으로 보내지 못했습니다", "it could not be moved to the trash"),
     "mv.err.fail": ("알 수 없는 오류", "unknown error"),
     # 자막 자동 번역(ui/subtransui.py)

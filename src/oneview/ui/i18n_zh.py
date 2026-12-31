@@ -1372,7 +1372,7 @@ STR: dict[str, str] = {
     "mv.err.net": "磁盘或网络连接已断开",
     "mv.err.busy": "正被其他程序（或播放）使用",
     "mv.err.changed": "期间内容发生了变化",
-    "mv.err.leftover": "原文件未能全部删除",
+    "mv.err.leftover": "原文件只删除了一部分，请不要删除副本",
     "mv.err.trash": "无法移到废纸篓",
     "mv.err.fail": "未知错误",
     "trans.to_ko": "翻译成韩语",

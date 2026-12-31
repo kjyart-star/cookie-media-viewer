@@ -105,6 +105,9 @@ def _ssl():
         return ssl.create_default_context()
 
 
+_PART_LOCK = threading.Lock()
+
+
 def download(dest: Path | None = None, url: str = MODEL_URL, sha256: str = MODEL_SHA, size: int = MODEL_SIZE,
              progress=None, cancel: threading.Event | None = None) -> Path:
     """이어받기(.part) -> 크기·SHA-256 확인 -> 이름 바꿔 확정. 취소하면 받은 만큼 남긴다."""
@@ -114,7 +117,8 @@ def download(dest: Path | None = None, url: str = MODEL_URL, sha256: str = MODEL
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
-    have = part.stat().st_size if part.exists() else 0
+    with _PART_LOCK:                 # 방금 취소한 받기가 쓰는 중이면 다 쓴 뒤의 크기를 본다
+        have = part.stat().st_size if part.exists() else 0
     if have > size:
         part.unlink()
         have = 0
@@ -131,12 +135,14 @@ def download(dest: Path | None = None, url: str = MODEL_URL, sha256: str = MODEL
                     have = 0
                 with open(part, "ab" if have else "wb") as f:
                     while chunk := r.read(1 << 18):
-                        f.write(chunk)
+                        with _PART_LOCK:          # 취소한 뒤에는 한 바이트도 더 쓰지 않는다(새 받기가 같은 파일을 잇는다)
+                            if cancel.is_set():
+                                raise Cancelled
+                            f.write(chunk)
+                            f.flush()
                         have += len(chunk)
                         if progress:
                             progress(have, size)
-                        if cancel.is_set():
-                            raise Cancelled
         except Cancelled:
             raise
         except Exception as e:  # noqa: BLE001  (OSError·http.client.IncompleteRead 등)
@@ -414,6 +420,7 @@ class Server:
         self._key = ""
         self._watch = None                      # 맥: 감시 셸 / 윈도우: Job 손잡이
         self._lock = threading.RLock()
+        self._spawn_lock = threading.Lock()     # 띄우는 중의 stop() 은 다 띄운 뒤에 거둔다(_lock 은 준비를 기다리며 오래 쥔다)
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._stopped = 0
 
@@ -422,7 +429,13 @@ class Server:
         p = self.proc
         return p is not None and p.poll() is None
 
-    def _spawn(self):
+    def _spawn(self, stopped: int, cancel: threading.Event):
+        with self._spawn_lock:
+            if stopped != self._stopped or cancel.is_set():     # 그사이 끄는 중
+                raise Cancelled
+            self._launch()
+
+    def _launch(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -476,7 +489,7 @@ class Server:
             stopped = self._stopped
             while True:
                 try:
-                    self._spawn()
+                    self._spawn(stopped, cancel)
                     ok = self._healthy(cancel, stopped)
                 except OSError:
                     ok = False
@@ -525,9 +538,10 @@ class Server:
         raise TransError("server")
 
     def stop(self):
-        self._stopped += 1
-        p, self.proc = self.proc, None
-        watch, self._watch = self._watch, None
+        with self._spawn_lock:
+            self._stopped += 1
+            p, self.proc = self.proc, None
+            watch, self._watch = self._watch, None
         if watch is not None and os.name != "nt":
             watch.kill()                        # 서버를 거두기 전에(PID 재사용 방지)
             watch.wait()

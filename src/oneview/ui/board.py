@@ -15,6 +15,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -62,6 +63,54 @@ try:
     QImageReader.setAllocationLimit(0)      # 큰 이미지도 읽는다(기본 256MB 제한 해제)
 except Exception:  # noqa: BLE001
     pass
+
+FIND_WAIT = 1.5                     # 보드 그림이 있는지 기다리는 가장 긴 시간(초): 응답 없는 드라이브
+PROBED: dict[str, set] = {}         # 되살리기가 작업 스레드에서 미리 확인해 둔 것: 보드 파일 -> 있는 경로
+
+
+def _candidates(d: dict, base: Path) -> list[str]:
+    """이 항목의 그림이 있을 수 있는 곳(앞의 것이 먼저). 디스크는 읽지 않는다"""
+    if d.get("asset"):
+        return [str(base / d["asset"])]
+    out = [str(d.get("path") or ""), os.path.normpath(base / d["rel"]) if d.get("rel") else ""]
+    return [c for c in out if c]
+
+
+def find_files(rows, base: Path, wait: float = FIND_WAIT) -> set[str]:
+    """보드 항목들의 후보 중 있는 것. 폴더마다 스레드 하나: 답이 없는 폴더는 wait 초 뒤 「없음」(경로는 저장에 남는다)"""
+    folders: dict[str, list[str]] = {}
+    for d in rows:
+        try:
+            for c in _candidates(d, base):
+                folders.setdefault(os.path.dirname(c), []).append(c)
+        except (TypeError, ValueError, AttributeError):
+            continue
+    found: set[str] = set()
+
+    def look(paths):
+        for p in paths:
+            try:
+                os.stat(p)
+            except (OSError, ValueError):
+                continue
+            found.add(p)
+
+    threads = [threading.Thread(target=look, args=(p,), name="oneview-board-find", daemon=True) for p in folders.values()]
+    for t in threads:
+        t.start()
+    end = time.monotonic() + wait
+    for t in threads:
+        t.join(max(0.0, end - time.monotonic()))
+    return set(found.copy())
+
+
+def probe(path) -> None:
+    """(작업 스레드) 보드 파일을 열기 전에 그림이 있는지 확인해 둔다: 열 때 화면 스레드가 기다리지 않게"""
+    try:
+        rows = json.loads(Path(path).read_text(encoding="utf-8")).get("items", [])
+    except (OSError, ValueError, AttributeError):
+        return
+    PROBED[str(Path(path))] = find_files(rows, Path(path).parent)
 
 
 def level_for(px: float) -> int:
@@ -2071,9 +2120,12 @@ class Board(QWidget):
         self._clear()
         base = Path(path).parent
         n_missing = 0
+        found = PROBED.pop(str(Path(path)), None)
+        if found is None:
+            found = find_files(rows, base)
         for d in rows:
             try:
-                it = self._item_from(d, base)
+                it = self._item_from(d, base, found)
             except (KeyError, TypeError, ValueError):
                 continue
             it.strokes = BDraw.strokes_from_json(d.get("strokes"))
@@ -2103,7 +2155,7 @@ class Board(QWidget):
         self.say(tr("say.board_loaded", name=disp(self.path.name), n=len(self.items())))
         return True
 
-    def _item_from(self, d: dict, base: Path) -> BoardItem:
+    def _item_from(self, d: dict, base: Path, existing: set[str]) -> BoardItem:
         nat = (int(d["nat"][0]), int(d["nat"][1]))
         kind = str(d.get("kind", "image"))
         if kind == "memo":
@@ -2117,16 +2169,9 @@ class Board(QWidget):
         asset = d.get("asset")
         found: Path | None = None
         orig = None
-        if asset:
-            f = base / asset
-            if f.exists():
-                found = f
-        else:
+        if not asset:
             orig = str(d.get("path") or "")
-            for cand in (orig, str((base / d["rel"]).resolve()) if d.get("rel") else ""):
-                if cand and Path(cand).exists():
-                    found = Path(cand)
-                    break
+        found = next((Path(c) for c in _candidates(d, base) if c in existing), None)
         name = str(d.get("name") or (disp(Path(found or orig or asset or "?").name)))
         src = file_src(found, "video" if kind == "video" else "image") if found else Src(f"missing:{uuid.uuid4().hex}", None, "image")
         it = BoardItem(self, src, nat, name, known=True)

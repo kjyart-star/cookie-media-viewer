@@ -156,7 +156,7 @@ def _thumb_base(path: Path) -> Path | None:
         return None
 
 
-def thumb_keys(units) -> list[tuple[Path, Path]]:
+def thumb_keys(units, cancel: threading.Event | None = None) -> list[tuple[Path, Path]]:
     """옮기기 전에: (원본 파일, 지금 썸네일 캐시 이름)"""
     out: list[tuple[Path, Path]] = []
 
@@ -164,11 +164,16 @@ def thumb_keys(units) -> list[tuple[Path, Path]]:
         if len(out) < REKEY_MAX and classify(p) != "unknown" and (base := _thumb_base(p)) is not None:
             out.append((p, base))
 
+    stop = cancel.is_set if cancel is not None else lambda: False
     for u in units:
         for f in u.files:
+            if stop():
+                return out
             if os.path.isdir(f):
                 for root, _dirs, names in os.walk(f):
                     for n in names:
+                        if stop():
+                            return out
                         add(Path(root) / n)
                     if len(out) >= REKEY_MAX:
                         break
@@ -208,7 +213,7 @@ class _Job:
 
     def _run(self):
         try:
-            keys = thumb_keys(self.units)
+            keys = thumb_keys(self.units, self.prog.cancel)
             self.report = FM.run(self.units, self.prog)
             rekey_thumbs(keys, self.report)
         except Exception:  # noqa: BLE001
@@ -229,6 +234,7 @@ class MoveController(QObject):
         self.history: list[_Record] = []
         self._pending = None            # 끝난 뒤 할 일: "close" | "quit" | 함수
         self._frame: _Frame | None = None
+        self._drag: dict = {}            # 지금 끌기에서 알아낸 것(eventFilter)
         self.badge = QLabel(win)
         self.badge.setObjectName("movebadge")
         self.badge.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -296,12 +302,20 @@ class MoveController(QObject):
     def eventFilter(self, w, e):
         t = e.type()
         if t == QEvent.DragLeave:
+            self._drag = {}
             self._unmark()
             self.win.dragLeaveEvent(e)      # 창이 표시하던 칸 강조도 지운다
             return False
         if t not in (QEvent.DragEnter, QEvent.DragMove, QEvent.Drop):
             return False
-        pl = payload(e.mimeData())
+        # 끄는 동안 움직일 때마다 디스크를 읽지 않는다(네트워크 드라이브): 끌어 온 것은 한 번, 놓을 폴더마다 한 번
+        if t == QEvent.DragEnter or "pl" not in self._drag:
+            self._drag = {"pl": payload(e.mimeData())}
+        pl = self._drag["pl"]
+        if t == QEvent.Drop:
+            memo, self._drag = self._drag, {}
+        else:
+            memo = self._drag
         if pl is None:
             return False
         if t == QEvent.DragEnter:
@@ -321,7 +335,10 @@ class MoveController(QObject):
         if in_tree:
             side._hot(False)
         dest, rect = hit
-        units = FM.build([[Path(p)] for p in pl.paths], dest, drop_mode(e.modifiers(), e.possibleActions(), pl.external))
+        key = (str(dest), drop_mode(e.modifiers(), e.possibleActions(), pl.external))
+        if key not in memo:
+            memo[key] = FM.build([[Path(p)] for p in pl.paths], dest, key[1])
+        units = memo[key]
         if not units or str(dest) in pl.dirs:     # 이미 있는 폴더·자기 자신·하위 폴더: 조용히 아무것도 안 한다
             self._unmark()
             e.setDropAction(Qt.IgnoreAction)
@@ -542,13 +559,13 @@ class MoveController(QObject):
         n = len(rep.done) + job.trashed
         key = "mv.undone" if job.undo else "mv.copied" if all(d.copy for d in rep.done) else "mv.moved"
         pending, self._pending = self._pending, None
+        self._tell(n, job.bad + rep.failed, rep.kept, rep.cancelled, key, dest)     # 끄기 전에 결과부터 알린다
         if callable(pending):
             QTimer.singleShot(0, pending)
         elif pending == "quit":
             QTimer.singleShot(0, windows.quit_all)
         elif pending == "close":
             QTimer.singleShot(0, self.win.close)
-        self._tell(n, job.bad + rep.failed, rep.kept, rep.cancelled, key, dest)
 
     def _tell(self, n: int, failed, kept, cancelled: bool, key: str, dest: Path | None = None):
         text = tr(key, n=n, folder=disp(dest.name or str(dest)) if dest is not None else "")
@@ -559,7 +576,8 @@ class MoveController(QObject):
         if n or cancelled:
             self.win.say(text)
         lines = [f"{disp(name)}: {tr(f'mv.err.{why}')}" for name, why in failed]
-        lines += [f"{disp(name)}: {tr('mv.kept')}" for name, _why in kept]
+        # 원본이 일부 지워졌으면(leftover) 사본이 온전한 것: 「원본이 남아 있다」고 말하지 않는다
+        lines += [f"{disp(name)}: {tr('mv.err.leftover' if why == 'leftover' else 'mv.kept')}" for name, why in kept]
         if lines:
             more = [f"… (+{len(lines) - MAX_LINES})"] if len(lines) > MAX_LINES else []
             fileops.warn(self.win, tr("mv.failed") + "\n" + "\n".join(lines[:MAX_LINES] + more))
@@ -580,13 +598,14 @@ class MoveController(QObject):
                     continue
                 files = [src.path_for(n) for n in src.numbers] if isinstance(src, Sequence) else [Path(src)]
                 if any(under(f) for f in files):
-                    out.append((w, i, src, p.frame, p.time_pos, p.fps, w.sync.offsets[i], playing))
+                    out.append((w, i, src, p.frame, p.time_pos, p.fps, w.sync.offsets[i], playing, w.opened))
                     w.clear_slot(i)
         return out
 
     def _reopen(self, rows: list, remap):
-        for w, i, src, frame, t, fps, offset, playing in rows:
-            if w._closed:            # 옮기는 동안 닫은 창
+        for w, i, src, frame, t, fps, offset, playing, opened in rows:
+            # 옮기는 동안 닫은 창, 새로 연 것(다른 칸이 비었어도)은 건드리지 않는다
+            if w._closed or w.opened != opened or w.canvas.player(i) is not None or w.model_path is not None:
                 continue
             if isinstance(src, Sequence):
                 first = src.path_for(src.first)

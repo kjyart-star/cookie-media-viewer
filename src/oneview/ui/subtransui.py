@@ -187,7 +187,8 @@ def translate(win, p=None, track: dict | None = None, user: bool = True):
         return
     if not subtrans.model_ready():
         if user:
-            ask_model(win, lambda: translate(win, p, track, user))
+            opened = p.load_id       # 받는 동안 다른 영상을 열었으면 옛 트랙으로 시작하지 않는다
+            ask_model(win, lambda: translate(win, p, track, user) if p.load_id == opened else None)
         return
     video, load_id = p.subs.video, p.load_id
     ext = track.get("external-filename")

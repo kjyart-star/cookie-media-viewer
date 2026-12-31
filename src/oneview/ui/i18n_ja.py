@@ -1372,7 +1372,7 @@ STR: dict[str, str] = {
     "mv.err.net": "ディスクまたはネットワークの接続が切れました",
     "mv.err.busy": "別のアプリ(または再生)で使用中です",
     "mv.err.changed": "その間に内容が変わりました",
-    "mv.err.leftover": "元のファイルをすべて削除できませんでした",
+    "mv.err.leftover": "元のファイルは一部だけ削除されました。コピーは削除しないでください",
     "mv.err.trash": "ゴミ箱に移動できませんでした",
     "mv.err.fail": "不明なエラー",
     "trans.to_ko": "韓国語に翻訳",

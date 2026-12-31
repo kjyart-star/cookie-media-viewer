@@ -113,6 +113,7 @@ class MainWindow(QMainWindow):
         self.session_viewer: dict | None = None     # 되살리는 중(ui/session): 뷰어에 열 파일 확인 대기
         self.session_boards: dict | None = None     # 〃 보드 파일 확인 대기
         self.session_pos: dict = {}                 # 〃 아직 그 위치로 가는 중인 칸
+        self.opened = 0                              # 새로 열거나 비운 횟수(파일 옮기기 뒤 다시 열 때 확인)
         self.stack = QStackedWidget()
         self.stack.addWidget(self.canvas)
         self.stack.addWidget(self.browser)
@@ -761,7 +762,8 @@ class MainWindow(QMainWindow):
             return
         self._save_settings()
         if windows.all_windows() in ([], [self]):
-            session.save_now()          # 마지막 창: 이 창이 되살아난다
+            session.save_now(force=True)    # 마지막 창: 이 창이 되살아난다
+            session.settle(self.cfg)
         self._closed = True
         last = windows.remove(self)     # 남은 창이 있으면 공유 자원(썸네일·보드 읽기)은 끄지 않는다
         if not last:
@@ -1445,6 +1447,7 @@ class MainWindow(QMainWindow):
 
     def _load_entries(self, entries: list[Entry], first_slot: int):
         self.session_viewer = None     # 새로 여는 것이 되살리기보다 먼저
+        self.opened += 1
         rest =[e for e in entries if e.kind != "model"]     # 3D 는 캔버스(mpv)에 넣지 않는다
         if entries and not rest:
             self._show_model(entries[0].path)
@@ -1965,6 +1968,7 @@ class MainWindow(QMainWindow):
     def stop_and_clear(self):
         """재생을 멈추고 슬롯·파일 목록을 모두 비운다"""
         self.session_viewer = None
+        self.opened += 1
         self._leave_model()
         self.sync.pause()
         for i in range(MAX_SLOTS):

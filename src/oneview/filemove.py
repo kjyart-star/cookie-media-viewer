@@ -126,7 +126,7 @@ def wants_copy(src: Path, dest: Path, mode: str) -> bool:
         return True
     if mode == MOVE:
         return False
-    a, b = _device(src), _device(dest)
+    a, b = _device(src), _device(os.path.realpath(dest))     # 링크 폴더는 그것이 가리키는 디스크로
     return a is not None and b is not None and a != b
 
 
@@ -196,11 +196,12 @@ def resolve(units: list[Unit], ask) -> list[Unit] | None:
 
 
 # ---------------- 복사 ----------------
-def scan(root: Path) -> list[tuple[str, str, int, int]]:
+def scan(root: Path, check=lambda: None) -> list[tuple[str, str, int, int]]:
     """(상대 경로, f|d|l, 크기, mtime_ns). 폴더는 안의 것 뒤에 온다. 특수 파일·정션은 OSError"""
     out: list[tuple[str, str, int, int]] = []
 
     def walk(path: str, rel: str):
+        check()                     # 큰 폴더를 읽는 중에도 취소가 듣게
         st = os.lstat(path)
         if stat.S_ISLNK(st.st_mode):
             out.append((rel, "l", 0, 0))
@@ -240,7 +241,7 @@ def _copy_meta(src: str, dst: str):
     """수정 시각·권한·숨김 표시·맥 확장 속성. 대상 볼륨이 지원하지 않으면 되는 것만 옮긴다"""
     if sys.platform == "darwin":
         libc = ctypes.CDLL(None, use_errno=True)
-        flags = 1 | 2 | 4                           # COPYFILE_ACL | STAT | XATTR
+        flags = 2 | 4      # COPYFILE_STAT | XATTR. ACL 은 옮기지 않는다: 홈 폴더의 「삭제 금지」가 임시 이름 바꾸기를 막는다
         if os.path.islink(src):
             flags |= (1 << 18) | (1 << 19)          # 링크 자체(NOFOLLOW)
         if libc.copyfile(os.fsencode(src), os.fsencode(dst), None, flags) == 0:
@@ -336,6 +337,8 @@ def _remove_source(root: Path, items) -> bool:
         p = _at(root, rel)
         try:
             if kind == "d":
+                if sys.platform == "win32":
+                    os.chmod(p, stat.S_IWRITE)      # 읽기 전용 표시가 붙은 폴더는 못 지운다
                 os.rmdir(p)
                 continue
             st = os.lstat(p)
@@ -431,13 +434,15 @@ def run(units: list[Unit], prog: Progress | None = None) -> Report:
     def scanned(u: Unit) -> int:
         for s in u.files:
             if s not in scans:
-                scans[s] = scan(s)
+                scans[s] = scan(s, prog.check)
         return sum(t[2] for s in u.files for t in scans[s])
 
     for u in units:                       # 진행 표시의 전체 용량(복사하는 것만)
         if u.copy or _device(u.files[0]) != _device(u.dest):
             try:
                 prog.bytes += scanned(u)
+            except Cancelled:
+                break                    # 아래에서 「취소」로 끝낸다
             except OSError:
                 pass
     for n, u in enumerate(units):

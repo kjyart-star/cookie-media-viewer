@@ -102,7 +102,7 @@ def state(w):
 t0 = time.perf_counter()
 win = MainWindow()
 win.show()
-wire_open(app, win, opts.get("args", []))
+wire_open(app, win, opts.get("args", []), **({"first": False} if opts.get("second") else {}))
 t_shown = time.perf_counter() - t0
 
 

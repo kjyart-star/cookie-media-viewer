@@ -65,24 +65,51 @@ def make_app(argv=None) -> CookieApp:
     return app
 
 
-def _hold_windows_mutex():
-    """Inno Setup(AppMutex=CookieMediaViewerMutex)이 실행 중인 앱을 알아보게 이름 있는 뮤텍스를 쥔다."""
-    if sys.platform == "win32":
-        import ctypes
+def _create_mutex():
+    """(손잡이, 이미 다른 프로세스가 쥐고 있었는가). 윈도우가 아니면 (None, False)"""
+    if sys.platform != "win32":
+        return None, False
+    import ctypes
+    from ctypes import wintypes
 
-        return ctypes.windll.kernel32.CreateMutexW(None, False, "CookieMediaViewerMutex")
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateMutexW.restype = wintypes.HANDLE
+    k.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    handle = k.CreateMutexW(None, False, "CookieMediaViewerMutex")
+    return handle, ctypes.get_last_error() == 183       # ERROR_ALREADY_EXISTS
 
 
-def wire_open(app, win, paths):
+def _close_mutex(handle):
+    import ctypes
+    from ctypes import wintypes
+
+    ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def _claim_instance(wait: float):
+    """Inno Setup(AppMutex=CookieMediaViewerMutex)이 실행 중인 앱을 알아보게 이름 있는 뮤텍스를 쥔다.
+    (손잡이, 첫 프로세스인가). 이미 있으면 wait 초까지 다시 본다: 업데이트 재시작 때 옛 프로세스가 막 끝나는 중일 수 있다."""
+    end = time.monotonic() + wait
+    while True:
+        handle, exists = _create_mutex()
+        if not exists or time.monotonic() >= end:
+            return handle, not exists
+        _close_mutex(handle)          # 쥐고 있으면 옛 프로세스가 끝나도 뮤텍스가 남는다
+        time.sleep(0.1)
+
+
+def wire_open(app, win, paths, first: bool = True):
     """Finder「다음으로 열기」·Dock(fileOpened)·명령행 인자를 뷰어로 잇는다(모두 open_paths -> 열린 뒤 자동 재생).
-    끝냈던 상태(ui/session)를 먼저 되살리고, 없고 인자도 없으면 마지막 폴더의 Finder 화면."""
+    끝냈던 상태(ui/session)를 먼저 되살리고, 없고 인자도 없으면 마지막 폴더의 Finder 화면.
+    first=False(윈도우: 이미 켜져 있는데 또 켰다): 되살리기도 상태 저장도 하지 않는다(첫 프로세스의 것)."""
     from .ui import session, windows
 
     t0 = time.monotonic()
     # 맥은 더블클릭으로 켜면 인자 대신 이 신호가 곧바로 온다
     app.fileOpened.connect(lambda p: session.open_external(windows.current(win), [p], time.monotonic() - t0 < 3.0))
-    restored = session.restore(win, type(win), opening=bool(paths))
-    session.start()
+    restored = first and session.restore(win, type(win), opening=bool(paths))
+    if first:
+        session.start()
     if paths:
         target = windows.current(win) if restored else win
         QTimer.singleShot(0, lambda: session.open_external(target, paths, restored))
@@ -112,7 +139,9 @@ def main() -> int:
         from . import testmode
 
         testmode.force_hide()
-    _mutex = _hold_windows_mutex()  # noqa: F841  (프로세스가 끝날 때까지 유지)
+    paths = [a for a in args if not a.startswith("--")]
+    # 손잡이는 프로세스가 끝날 때까지 유지. 파일을 열며 켠 때는 짧게만 기다린다(이미 켜져 있는 것이 보통)
+    _mutex, first = _claim_instance(wait=0.0 if args[:1] == ["--qa"] else 1.0 if paths else 3.0)  # noqa: F841
     app = make_app()
     if args[:1] == ["--qa"]:  # 숨은 옵션: 설치본 검수 `--qa <미디어 폴더> <출력 폴더>` (src/oneview/qa.py). 사용자 설정·캐시는 건드리지 않는다
         from . import qa
@@ -125,7 +154,7 @@ def main() -> int:
 
     win = MainWindow()
     win.show()
-    wire_open(app, win, [a for a in args if not a.startswith("--")])
+    wire_open(app, win, paths, first)
     if "--update-now" in args:   # 숨은 옵션: 시험용. 새 버전이 있으면 묻지 않고 바로 내려받아 교체한다
         QTimer.singleShot(1500, lambda: win.updater.check(manual=False, auto_install=True))
     else:
