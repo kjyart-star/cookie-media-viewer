@@ -1436,6 +1436,8 @@ STR: dict[str, tuple[str, str]] = {
     "trans.stop": ("번역 멈추기", "Stop Translating"),
     "trans.auto": ("자동 번역", "Translate Automatically"),
     "trans.auto.d": ("한국어 자막이 없고 영어·일본어·중국어 자막이 있으면 열 때 번역합니다.", "When a video has English, Japanese or Chinese subtitles but no Korean ones, translate them on open."),
+    "trans.both": ("번역과 원문 함께 보기", "Show Translation and Original"),
+    "trans.both.d": ("번역한 한국어를 아래에, 원문을 보조 자막으로 위에 함께 보여 줍니다.", "Show the Korean translation at the bottom and the original as a secondary subtitle at the top."),
     "trans.save": ("번역 자막 저장…", "Save Translated Subtitles…"),
     "trans.delete": ("번역 모델 지우기", "Delete Translation Model"),
     "trans.delete.ask": ("내려받은 번역 모델(1.35GB)을 지울까요? 다시 번역하려면 다시 내려받아야 합니다.", "Delete the downloaded translation model (1.35 GB)? Translating again will require another download."),

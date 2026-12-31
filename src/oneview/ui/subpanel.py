@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from .. import subtitles as S
 from ..media import disp
-from . import submenu, theme
+from . import submenu, subtransui, theme
 from .controls import MiniSlider
 from .i18n import language, tr
 
@@ -200,6 +200,13 @@ class SubPanel(QFrame):
             v.addWidget(box)
             self.chk.append(c)
             self.combo.append(box)
+        self.both = QCheckBox()               # 번역과 원문 함께 보기(번역기가 있는 앱에서만)
+        self.both.setFocusPolicy(Qt.NoFocus)
+        self.both.clicked.connect(lambda on: (subtransui.set_both(self.win, bool(on)), self.sync()))
+        self.both.setVisible(subtransui.available())
+        self._t(self.both.setText, "trans.both")
+        self._t(self.both.setToolTip, "trans.both.d")
+        v.addWidget(self.both)
         self.btn_open = self._button("subset.open", lambda: self.win.load_subtitle())
         v.addWidget(self.btn_open)
         v.addWidget(self._line())
@@ -306,13 +313,15 @@ class SubPanel(QFrame):
         p, video = self._player(), self._video()
         tracks = p.tracks("sub") if video is not None else []
         delay = S.delay_for(video, self.second) if video is not None else 0.0
-        key = (str(video), str(tracks), tuple(S.PREFS.items()), delay, self.second, language())
+        both = subtransui.both_on(self.win)
+        key = (str(video), str(tracks), tuple(S.PREFS.items()), delay, self.second, language(), both)
         if key == self._key:
             return
         self._key = key
         if self._lang != language():
             self.retranslate()
         self.lbl_none.setVisible(not tracks)
+        self.both.setChecked(both)
         chosen = [next((t for t in tracks if t[k]), None) for k in ("selected", "secondary")]
         for i, (c, box) in enumerate(zip(self.chk, self.combo)):
             box.blockSignals(True)

@@ -609,9 +609,14 @@ def load_result(key: str) -> tuple[list, str, dict[int, str]]:
         return [], "", {}
 
 
-def save_result(key: str, cues, lang: str, done: dict):
+def load_origin(key: str) -> str:
+    """어느 자막을 번역한 것인가(외부 파일 경로 또는 "ff:트랙") — 원문을 함께 띄울 때 쓴다"""
+    return str(_read_json(trans_dir() / f"{key}.json").get("origin") or "")
+
+
+def save_result(key: str, cues, lang: str, done: dict, origin: str = ""):
     f = trans_dir() / f"{key}.json"
-    _write_json(f, {"lang": lang, "cues": cues, "done": {str(k): v for k, v in list(done.items())}})
+    _write_json(f, {"lang": lang, "origin": origin, "cues": cues, "done": {str(k): v for k, v in list(done.items())}})
     decoders.prune_cache(trans_dir(), 50 * 1024 * 1024, keep=f)
 
 
@@ -630,6 +635,7 @@ class Job:
         self.done: dict[int, str] = {}
         self.lang = ""
         self.key = ""
+        self.origin = ""                 # 번역한 자막(load_origin 참고)
         self.state = "read"
         self.error = ""
         self.version = 0                 # 새 줄이 생길 때마다
@@ -673,6 +679,7 @@ class Job:
         if self.restore:
             self.key = self.restore
             self.cues, self.lang, self.done = load_result(self.key)
+            self.origin = load_origin(self.key)
             if not self.done:
                 raise TransError("empty")
             self.version += 1
@@ -706,12 +713,12 @@ class Job:
                 raise Cancelled
             res = translate_batch(ask, self.cues, batch, self.lang, self.cancel)
             self.done = {**self.done, **res}       # 읽는 쪽(GUI)이 도는 중에 바뀌지 않게 새 것으로 바꿔 끼운다
-            save_result(self.key, self.cues, self.lang, self.done)
+            save_result(self.key, self.cues, self.lang, self.done, self.origin)
             if not saved:
                 remember(self.video, self.key)
                 saved = True
             self.version += 1
         if not saved:
-            save_result(self.key, self.cues, self.lang, self.done)
+            save_result(self.key, self.cues, self.lang, self.done, self.origin)
             remember(self.video, self.key)
         self._set("done")

@@ -44,6 +44,7 @@ class Run:
         self.path: Path | None = None       # mpv 에 붙인 번역 srt
         self.shown = 0                      # 화면에 반영한 job.version
         self.asked_add = False
+        self.pair = False                   # 트랙이 붙으면 원문을 보조로 함께 띄운다
         self.last = 0.0
         self.told = False
 
@@ -99,8 +100,54 @@ def track_lang(t: dict) -> str | None:
     return _detected[f]
 
 
+def _primary(t: dict) -> bool:
+    return bool(t.get("selected")) and t.get("main-selection") != 1        # 1 = 보조 자막
+
+
 def _selected(p) -> dict | None:
-    return next((t for t in _tracks(p) if t.get("selected")), None)
+    return next((t for t in _tracks(p) if _primary(t)), None)
+
+
+def _origin(t: dict) -> str:
+    return t.get("external-filename") or f"ff:{t.get('ff-index')}"
+
+
+# ---------------- 번역과 원문 함께 보기 ----------------
+def both_on(win) -> bool:
+    return str(win.cfg.value("sub_trans_both", False)).lower() in ("true", "1")
+
+
+def set_both(win, on: bool):
+    """체크를 바꾼다: 설정에 남아 다음 영상에도. 지금 번역 자막이 떠 있는 영상에는 바로."""
+    win.cfg.setValue("sub_trans_both", bool(on))
+    for p, r in list(_runs.items()):
+        if r.alive():
+            apply_both(r, on, user=True)
+
+
+def apply_both(r, on: bool, user: bool = False) -> bool:
+    """on: 번역 = 기본 자막, 원문 = 보조 자막. off: 번역만. 번역 트랙이 아직 없으면 False."""
+    from . import submenu
+
+    p = r.player
+    tracks = _tracks(p)
+    mine = next((t for t in tracks if r.path is not None and t.get("external-filename") == str(r.path)), None)
+    if mine is None:
+        return False
+    others = [t for t in tracks if not _ours(t)]
+    src = next((t for t in others if _origin(t) == r.job.origin), None) or next(
+        (t for t in others if track_lang(t) == r.job.lang), None)
+    if src is None or (not on and not _primary(mine)):
+        return True
+    second = src["id"] if on else None
+    video = p.subs.video
+    if on and not subtitles.delay_for(video, True):     # 원문에 맞춰 둔 시간은 보조 자리에서도 같게
+        subtitles.set_delay(video, subtitles.delay_for(video), True)
+    if user and on:
+        submenu.set_tracks(r.win, mine["id"], second, r.win.canvas.players().index(p))     # 누른 것이니 자막도 켠다
+    else:
+        p.set_sub_tracks(mine["id"], second)
+    return True
 
 
 def can_translate(p) -> bool:
@@ -149,6 +196,7 @@ def translate(win, p=None, track: dict | None = None, user: bool = True):
     else:
         ff = track.get("ff-index")
         job.source = lambda: subtrans.extract_embedded(video, ff, job.cancel)
+    job.origin = _origin(track)
     old = _run_of(p)
     if old is not None:
         old.job.stop()
@@ -198,6 +246,11 @@ def add_menu(win, m):
     a.setChecked(auto_on(win))
     a.setToolTip(tr("trans.auto.d"))
     a.triggered.connect(lambda on: set_auto(win, on))
+    a = m.addAction(tr("trans.both"))
+    a.setCheckable(True)
+    a.setChecked(both_on(win))
+    a.setToolTip(tr("trans.both.d"))
+    a.triggered.connect(lambda on: set_both(win, on))
     a = m.addAction(tr("trans.save"))
     a.setEnabled(r is not None and bool(r.job.done))
     a.triggered.connect(lambda _c=False: save(win))
@@ -242,6 +295,23 @@ def _prune_live(keep: int = 30):
         shutil.rmtree(d, ignore_errors=True)
 
 
+def _reload_secondary(p, tid: int, main: int | None):
+    """번역을 보조 자리에 둔 경우: mpv 는 다시 읽은 트랙을 기본 자리에 넣으므로, 다 읽은 뒤 두 자리를 되돌린다"""
+    done, load_id = p._mpv.command_async("sub-reload", tid), p.load_id
+
+    def body():
+        try:
+            done.result(10)
+            if p.load_id == load_id:
+                new = p._mpv._get_property("sid")
+                p.m["sid"] = "no"       # 옵션 값이 옛 번호 그대로라, 먼저 비워야 같은 번호를 다시 고를 수 있다
+                p.select_pair(main, new)
+        except Exception:  # noqa: BLE001  (그사이 파일이 바뀌었거나 닫힘)
+            pass
+
+    threading.Thread(target=body, daemon=True).start()
+
+
 def publish(r: Run) -> bool:
     """번역한 줄까지 담은 srt 를 다시 쓰고 mpv 가 다시 읽게. 아직 못 했으면 False(다음에)."""
     p, job = r.player, r.job
@@ -254,6 +324,7 @@ def publish(r: Run) -> bool:
     track = next((t for t in _tracks(p) if t.get("external-filename") == str(path)), None)
     if track is not None and not track.get("selected"):
         return False                    # 다른 자막을 보는 중이면 건드리지 않는다(다시 고르면 반영)
+    main = _selected(p)
     if track is None and r.asked_add and r.path == path:
         return False                    # sub-add 가 아직 반영 전이거나 사용자가 지웠다
     tmp = path.with_name(path.name + ".tmp")
@@ -266,10 +337,12 @@ def publish(r: Run) -> bool:
     except OSError:
         return False                    # 윈도우: mpv 가 읽는 순간과 겹침
     if track is None:
-        r.path, r.asked_add = path, True
+        r.path, r.asked_add, r.pair = path, True, both_on(r.win)
         p._mpv.command_async("sub-add", str(path), "select", path.name, "ko")
+    elif _primary(track):
+        p._mpv.command_async("sub-reload", track["id"])       # 기본 자막 다시 읽기는 보조 자막을 그대로 둔다
     else:
-        p._mpv.command_async("sub-reload", track["id"])
+        _reload_secondary(p, track["id"], main["id"] if main else None)
     return True
 
 
@@ -285,6 +358,8 @@ def poll():
             continue
         job = r.job
         job.position = _position(p)
+        if r.pair and not p.subs.busy and apply_both(r, both_on(r.win)):
+            r.pair = False
         if job.version != r.shown and (now - r.last >= RELOAD_EVERY or not job.active):
             v = job.version
             if publish(r):
