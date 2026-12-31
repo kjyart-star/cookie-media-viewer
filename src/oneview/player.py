@@ -208,7 +208,23 @@ class Player:
         self.m.event_callback("playback-restart")(self._on_restart)
         self.subs = subtitles.Session(self)
         self.sub_second = False
+        self.sub_lift = 0.0      # 떠 있는 조작 막대를 피하려 잠깐 올리는 양(화면 높이 %). 사용자가 정한 위치 값은 그대로
         self._ass_forced = subtitles.PREFS["ass_force"]
+
+    def _view_props(self) -> dict:
+        """지금 설정 + 이 재생기에만 잠깐 더한 올림(주 자막만. 위쪽 보조 자막은 그대로)"""
+        props = subtitles.view_props(self.sub_second)
+        props["sub-pos"] = max(0, round(props["sub-pos"] - self.sub_lift))
+        return props
+
+    def set_sub_lift(self, lift: float):
+        if abs(lift - self.sub_lift) < 0.5:     # 같은 값이면 다시 그리지 않는다
+            return
+        self.sub_lift = lift
+        self.m["sub-pos"] = self._view_props()["sub-pos"]
+        if self.paused:
+            self._force = True
+            self._signal()
 
     def _on_restart(self, _event):
         """탐색이 끝났다. libmpv 는 가끔(느린 4K 시퀀스) 탐색 뒤 새 프레임을 알리는 콜백을 빼먹어 이전 그림이 남는다
@@ -278,7 +294,7 @@ class Player:
         self.sub_second = False        # 보조 자막을 골라 둔 상태(주 자막과 안 겹치게 위치를 잡는 데 씀)
         self.m["sub-delay"] = subtitles.delay_for(video) if video else 0.0
         self.m["secondary-sub-delay"] = subtitles.delay_for(video, True) if video else 0.0
-        for k, v in subtitles.view_props().items():   # 보조 자막 때문에 올렸던 위치 등을 지금 설정으로
+        for k, v in self._view_props().items():   # 보조 자막 때문에 올렸던 위치 등을 지금 설정으로
             self.m[k] = v
         self.m.reset_file()
         self.m.pause = True
@@ -595,7 +611,7 @@ class Player:
 
     def apply_sub_prefs(self):
         """보기 설정과 이 파일의 시간 맞추기를 지금 재생에 반영"""
-        for k, v in subtitles.view_props(self.sub_second).items():
+        for k, v in self._view_props().items():
             self.m[k] = v
         if self._ass_forced and not subtitles.PREFS["ass_force"]:
             # mpv 0.41: 「원래 꾸밈 무시」를 끄면 ASS 가 안 그려진다 -> 트랙을 다시 골라 원래 꾸밈으로 읽힌다

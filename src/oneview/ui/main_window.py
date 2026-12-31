@@ -1668,6 +1668,8 @@ class MainWindow(QMainWindow):
         if obj is self.canvas and ev.type() == QEvent.Resize:
             self.overlay.setGeometry(self.canvas.rect())
             self.overlay.raise_()
+            if self._floating:
+                QTimer.singleShot(0, self._lift_subs)    # 막대가 새 자리를 잡은 뒤에
         elif obj is self.canvas and ev.type() == QEvent.ToolTip:
             slot = self.overlay.pill_at(QPointF(ev.pos()))
             if slot is None:
@@ -1778,7 +1780,8 @@ class MainWindow(QMainWindow):
         self._frame_text = f"{base + fr} / {base + n - 1}" if ps and not still else ""
         self._status()
         self.compact.sync()
-        key = (self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
+        self._lift_subs()       # 자막이 늦게 붙거나 파일·배치가 바뀐 경우(값이 같으면 아무것도 안 함)
+        key =(self.canvas.layout, self.canvas.active_slot, self.canvas.wipe_pos, self.canvas.size().toTuple(),
                tuple(self.overlay.slot_text(i) for i in range(MAX_SLOTS)), tuple(self.seqcache.badge(i) for i in range(MAX_SLOTS)),
                self.overlay.show_labels,
                self.overlay.show_frames, self.overlay.wave_positions(), self.canvas.wipe_vertical)
@@ -2460,6 +2463,7 @@ class MainWindow(QMainWindow):
             self.model_view.set_immersive(False)
         self.overlay.update()
         self._layout_split(fullscreen=False)
+        self._lift_subs()
         self._focus_viewer()
 
     def isFullScreen(self) -> bool:  # noqa: N802
@@ -2518,6 +2522,24 @@ class MainWindow(QMainWindow):
         h = max(self.controls.sizeHint().height(), 60)
         self.controls.setGeometry(0, box.height() - h, box.width(), h)
 
+    def _lift_subs(self):
+        """떠 있는 조작 막대가 보이는 동안만 아래쪽 자막을 막대 위로. 사용자가 정한 자막 위치 값은 바꾸지 않는다."""
+        c, bar_top = self.canvas, None
+        if self._floating and self.controls.isVisible() and c.rotation == 0 and not c._flip_v:
+            bar_top = self.controls.y() - c.mapTo(self.centralWidget(), QPoint(0, 0)).y()
+        rects, d = c.source_rects(), c.devicePixelRatioF()
+        for i, p in enumerate(c.players()):
+            if p is None:
+                continue
+            lift = 0.0
+            if bar_top is not None and i in rects and p.sub_shown:
+                _x, y, _w, h = rects[i]
+                pos = subtitles.view_props(p.sub_second)["sub-pos"]
+                # 글자 아랫줄은 자막 위치보다 조금(화면 높이의 2% 이상) 위에 있다. 막대 윗변과 4px 띄운다.
+                over = (y + h * (pos - 2) / 100) / d - (bar_top - 4)
+                lift = max(0.0, over / (h / d) * 100) if over > 0 else 0.0
+            p.set_sub_lift(lift)
+
     def _osd_anchor(self):
         """OSD 자리: (가운데 x, 아래 한계 y). 보통은 재생 단추의 x(한계 없음), 전체 화면에서 조작 막대가 떠 있으면 그 윗변."""
         c = self.controls
@@ -2536,6 +2558,7 @@ class MainWindow(QMainWindow):
             self.controls.show()
             self.overlay.update()       # 떠 있는 OSD 를 막대 위로
         self.controls.raise_()
+        self._lift_subs()
         if self.compact.on and not self._fs_on:
             self.compact.traffic(True)
 
@@ -2577,6 +2600,7 @@ class MainWindow(QMainWindow):
 
     def _float_hide(self):
         self.controls.hide()
+        self._lift_subs()
         self.overlay.update()
         if self._in_3d():
             self.model_view.set_chrome(False)

@@ -234,6 +234,7 @@ class CompactView(QObject):
         c.update()
         w.overlay.update()
         self.sync()
+        w._lift_subs()
         w.activateWindow()
         w._focus_viewer()
         if self.cocoa():     # 창 크기를 되돌린 다음 이벤트에서 키 입력 대상이 또 떨어진다

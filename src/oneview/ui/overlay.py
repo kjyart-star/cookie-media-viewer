@@ -160,7 +160,7 @@ class SlotOverlay(QWidget):
             p = cv.player(i)
             if p is None or not p.sub_shown:
                 continue
-            pos = subtitles.view_props(any(t["secondary"] for t in p.tracks("sub")))["sub-pos"]
+            pos = subtitles.view_props(any(t["secondary"] for t in p.tracks("sub")))["sub-pos"] - p.sub_lift
             end = y + h * pos / 100
             out.append(((end - h * (30 + 2 * subtitles.PREFS["size"] * 1.15 * subtitles.PREFS["scale"]) / 720) / d, end / d))
         return sorted(out, key=lambda z: -z[0])

@@ -357,6 +357,161 @@ check("bar", "Esc: 패널부터 닫고 간략히 보기는 유지", not panel.is
 w.resize(900, 506)
 pump(0.3)
 
+# ---- 떠 있는 막대가 보이는 동안만 아래쪽 자막을 막대 위로 ----
+from oneview import subtitles  # noqa: E402
+
+ASS = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n\n[V4+ Styles]\n"
+       "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BorderStyle, Outline, Alignment, MarginL, MarginR, MarginV\n"
+       "Style: Default,Arial,28,&H00FFFFFF,&H00000000,1,2,2,10,10,10\n\n[Events]\n"
+       "Format: Layer, Start, End, Style, Text\nDialogue: 0,0:00:00.00,0:00:19.00,Default,{tag}SUBTITLE LINE\n")
+
+
+def sub_video(name, ext, text):
+    p = TMP / name / "talk.mp4"
+    p.parent.mkdir(exist_ok=True)
+    shutil.copy(wide, p)
+    p.with_suffix(ext).write_text(text, encoding="utf-8")
+    return p
+
+
+def redraw():
+    for p in c.players():
+        if p is not None:
+            p._force = True
+            p._signal()
+    pump(0.35)
+
+
+def sub_rows(prop="sub-visibility"):
+    """자막이 그려진 줄의 (위, 아래) — 화면 좌표 px. 자막을 껐을 때와의 차이"""
+    redraw()
+    a = c.grabFramebuffer()
+    ps = [p for p in c.players() if p is not None]
+    for p in ps:
+        p._mpv[prop] = False
+    redraw()
+    b = c.grabFramebuffer()
+    for p in ps:
+        p._mpv[prop] = True
+    redraw()
+    k = a.devicePixelRatio()
+    ys = [y for y in range(a.height()) if a.constScanLine(y).tobytes() != b.constScanLine(y).tobytes()]
+    return (round(ys[0] / k), round(ys[-1] / k)) if ys else None
+
+
+def bar(on):
+    if on:
+        w._fs_activity()
+        w._fs_timer.stop()
+    else:
+        w._fs_timer.stop()
+        w._float_hide()
+    pump(0.2)
+
+
+def lift_case(label, path, moves):
+    open_(path)
+    wait(lambda: c.player(0).sub_shown)
+    w.sync.seek_time(3.0)
+    pump(0.5)
+    w.sync.pause()
+    bar(False)
+    low = sub_rows()
+    bar(True)
+    top = ct.geometry().top()
+    high = sub_rows()
+    if moves:
+        check("lift", f"{label}: 막대 위로(정지 중)", low and high and low[1] > top and high[1] <= top and top - high[1] < 40,
+              (low, high, top))
+    else:
+        check("lift", f"{label}: 그대로", low and high and abs(high[0] - low[0]) <= 2 and abs(high[1] - low[1]) <= 2, (low, high, top))
+    bar(False)
+    back = sub_rows()
+    check("lift", f"{label}: 사라지면 제자리", back == low, (low, back))
+
+
+w.resize(900, 506)
+pump(0.4)
+srt = "1\n00:00:00,000 --> 00:00:19,000\nSUBTITLE LINE\n"
+saved_pos = dict(subtitles.PREFS)
+lift_case("SRT", sub_video("l_srt", ".srt", srt), True)
+lift_case("ASS 원래 꾸밈", sub_video("l_ass", ".ass", ASS.format(tag="")), True)
+lift_case("ASS 위쪽 정렬", sub_video("l_an8", ".ass", ASS.format(tag="{\\an8}")), False)
+lift_case("ASS 자리 지정", sub_video("l_pos", ".ass", ASS.format(tag="{\\pos(320,60)}")), False)
+check("lift", "사용자 설정 값은 그대로", subtitles.PREFS == saved_pos, (saved_pos, subtitles.PREFS))
+subtitles.PREFS["pos"] = 40
+c.player(0).apply_sub_prefs()
+lift_case("이미 위에 둔 자막", TMP / "l_srt" / "talk.mp4", False)
+subtitles.PREFS["pos"] = 100
+
+# 재생 중: 끊기지 않고, 같은 값은 다시 쓰지 않는다
+open_(TMP / "l_srt" / "talk.mp4")
+w.sync.seek_time(1.0)
+w.sync.play()
+bar(False)
+t0 = c.player(0).time_pos
+for _i in range(6):
+    bar(True)
+    bar(False)
+pump(0.3)
+check("lift", "재생 중 여러 번: 계속 재생", w.sync.playing and c.player(0).time_pos - t0 > 2.0, (t0, c.player(0).time_pos))
+bar(True)
+writes = []
+real_set = type(c.player(0).m).__setattr__
+type(c.player(0).m).__setattr__ = lambda self, k, v: (writes.append(k), real_set(self, k, v))[1]
+pump(1.0)
+type(c.player(0).m).__setattr__ = real_set
+check("lift", "가만히 떠 있는 동안 자막 속성을 다시 쓰지 않음", not [k for k in writes if "sub" in k], writes[:5])
+
+# 보조 자막(위)은 그대로, 비교 화면은 칸마다
+pair = sub_video("l_two", ".ko.srt", srt)
+pair.with_suffix(".en.srt").write_text(srt.replace("LINE", "SECOND"), encoding="utf-8")
+open_(pair)
+wait(lambda: len(c.player(0).tracks("sub")) == 2, 5)
+ids = [t["id"] for t in c.player(0).tracks("sub")]
+c.player(0).select_pair(*ids)
+w.sync.pause()
+pump(0.3)
+bar(False)
+up = sub_rows("secondary-sub-visibility")
+bar(True)
+up2 = sub_rows("secondary-sub-visibility")
+check("lift", "보조 자막은 그대로", up and up == up2, (up, up2))
+c.player(0).select_pair(ids[0], None)
+w.open_paths([str(TMP / "l_srt" / "talk.mp4")], 1)
+wait(lambda: c.player(1) is not None and c.player(1).sub_shown)
+c.set_layout("stack")
+w.resize(600, 675)
+pump(1.0)
+w.sync.pause()
+bar(True)
+c.grabFramebuffer()
+lifts = [c.player(0).sub_lift, c.player(1).sub_lift]
+check("lift", "비교(상하): 막대에 가리는 아래 칸만", lifts[0] == 0 and lifts[1] > 3, lifts)
+c.set_layout("single")
+c.clear(1)
+c.set_active_slot(0)
+pump(0.5)
+w.resize(900, 506)
+pump(0.3)
+# 전체 화면, 그리고 끄면 0
+w.toggle_fullscreen()
+pump(1.0)
+bar(True)
+c.grabFramebuffer()
+w._lift_subs()
+x_, y_, vw_, vh_ = c.source_rects()[0]
+covered = (y_ + vh_) / c.devicePixelRatioF() > ct.geometry().top() + 8     # 영상 아랫부분이 막대 밑에 있는가(화면 비율에 따라)
+check("lift", "전체 화면에서도", (c.player(0).sub_lift > 1) == covered and w.isFullScreen(),
+      (c.player(0).sub_lift, covered, (y_ + vh_) / c.devicePixelRatioF(), ct.geometry().getRect(), c.geometry().getRect()))
+w.toggle_fullscreen()
+pump(1.0)
+cv.leave()
+pump(0.5)
+check("lift", "간략히 보기를 끄면 원래 위치", c.player(0).sub_lift == 0, c.player(0).sub_lift)
+cv.enter()
+pump(0.5)
+
 # ---- 비교 화면: 나뉜 전체 ----
 w.open_paths([str(wide)], 1)
 wait(lambda: c.player(1) is not None and c.player(1).has_media)

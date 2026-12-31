@@ -33,7 +33,7 @@ def _all(checks: dict):
     assert not bad, bad
 
 
-@pytest.mark.parametrize("group", ["enter", "bar", "leave", "esc", "files", "compare", "unavailable", "narrow", "close", "resize", "keys"])
+@pytest.mark.parametrize("group", ["enter", "bar", "leave", "esc", "files", "compare", "unavailable", "narrow", "close", "resize", "keys", "lift"])
 def test_compact(probe, group):
     assert probe[group], group
     _all(probe[group])

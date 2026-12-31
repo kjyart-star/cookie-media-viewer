@@ -101,6 +101,7 @@ def test_above_subtitles(win, monkeypatch):
 
     class _P:
         sub_shown = True
+        sub_lift = 0.0
 
         def tracks(self, _kind):
             return []
