@@ -55,3 +55,37 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExe}"; Tasks: deskto
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{#MyAppName} 실행"; Flags: nowait postinstall skipifsilent
+; 업데이트(조용한 설치)는 여기서 다시 켠다. runasoriginaluser: 모두 사용자용 설치로 올라간 권한이어도 원래 사용자로 켠다
+Filename: "{app}\{#MyAppExe}"; Flags: nowait runasoriginaluser; Check: IsUpdate
+
+[Code]
+// 앱의 업데이트만 가려낸다: 조용한 설치 + /RESTARTAPPLICATIONS (0.2.20 부터의 앱이 붙이는 인자).
+// 앱은 Restart Manager 에 다시 켜 달라고 등록하지 않으므로 RM 이 따로 켜지는 않는다.
+function IsUpdate: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if WizardSilent then
+    for I := 1 to ParamCount do
+      if CompareText(ParamStr(I), '/RESTARTAPPLICATIONS') = 0 then
+        Result := True;
+end;
+
+// 앱은 Setup 을 켜 놓고 끝나는 중이다. AppMutex 검사(「실행 중」 알림)보다 먼저 최대 30초 기다린다.
+function InitializeSetup: Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  // InitializeSetup 때는 WizardSilent 가 이미 정해져 있다
+  if IsUpdate then
+  begin
+    I := 0;
+    while CheckForMutexes('CookieMediaViewerMutex') and (I < 150) do
+    begin
+      Sleep(200);
+      I := I + 1;
+    end;
+  end;
+end;
