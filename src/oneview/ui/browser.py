@@ -2544,6 +2544,10 @@ class Browser(QWidget):
             lay.invalidate()          # 방금 옮긴 위젯까지 넣어 높이를 다시 잰다(안 하면 줄이 눌려 겹친다)
         h = sum(lay.sizeHint().height() for lay in rows)
         self.topw.setFixedHeight(h if two else max(self._row_h, h))
+        # 지금 바로 자리를 잡는다: 다음 이벤트로 미루면 창 가장자리를 끄는 동안 옛 자리가 그려져 깜박인다
+        for lay in (self.topw.parentWidget().layout(), self.top_outer, self.barw.layout()):
+            lay.invalidate()
+            lay.activate()
         self.crumbs._build()
 
     def _action_groups(self):

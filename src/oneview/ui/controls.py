@@ -491,6 +491,9 @@ class ControlBar(QWidget):
                     s.changeSize(0, 0, QSizePolicy.Fixed, QSizePolicy.Minimum)
                 side.invalidate()
         self._row.invalidate()
+        # 지금 바로 자리를 잡는다: 다음 이벤트로 미루면 창 가장자리를 끄는 동안 옛 자리가 그려져 깜박인다(윈도우)
+        self.layout().invalidate()
+        self.layout().activate()
 
     # ---- 스크럽: 끄는 동안 가리킨 프레임으로, 놓으면 한 번 더 맞춘다 ----
     def _t(self, n: int) -> float:
