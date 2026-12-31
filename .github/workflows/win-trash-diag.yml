@@ -4,7 +4,7 @@ name: win-trash-diag
 on:
   push:
     branches: [fix/win-relaunch]
-    paths: [scripts/wintrashcheck.py, .github/workflows/win-trash-diag.yml]
+    paths: [scripts/wintrashcheck.py, scripts/winfscheck.py, .github/workflows/win-trash-diag.yml]
 
 permissions:
   contents: read
@@ -74,6 +74,14 @@ jobs:
         run: |
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv run python scripts/wintrashcheck.py
+
+      - name: 전체 화면 나가기 점검 (scripts/winfscheck.py)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run python scripts/winfscheck.py
 
       - uses: actions/upload-artifact@v4
         if: always()
