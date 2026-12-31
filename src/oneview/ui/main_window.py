@@ -174,7 +174,6 @@ class MainWindow(QMainWindow):
         box = QWidget()
         box.setLayout(root)
         self.setCentralWidget(box)
-        self._size_status()      # 창에 넣은 뒤에 재야 상태줄 글꼴(창 QSS)로 잰다
         self.pane_handle = PaneHandle(self, box)        # 왼쪽 창 모두 접기/펴기 손잡이
         self.canvas.installEventFilter(self)
         self.canvas.wheel_volume = self._wheel_volume
@@ -228,7 +227,9 @@ class MainWindow(QMainWindow):
         self.st_pix = QLabel("")
         self.st_pix.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.st_msg.setMinimumWidth(40)
-        self.st_seq.setMinimumWidth(230)
+        for w, wd in ((self.st_zoom, 52), (self.st_res, 86), (self.st_fps, 150), (self.st_seq, 230), (self.st_frame, 96)):
+            w.setToolTip("")
+            w.setMinimumWidth(wd)
         self.st_pix.setMinimumWidth(250)
         h.addWidget(self.st_zoom)
         h.addWidget(self.st_res)
@@ -239,19 +240,6 @@ class MainWindow(QMainWindow):
         h.addWidget(self.st_cache)
         h.addWidget(self.st_msg, 1)
         h.addWidget(self.st_pix)
-
-    def _size_status(self):
-        """앞 칸 폭 = 그 글꼴로 잰 가장 긴 흔한 글: 글꼴이 넓어도(윈도우·큰 글자) 파일 종류에 따라 자리가 안 움직인다"""
-        def width(label, least, *texts):
-            label.ensurePolished()
-            fm = label.fontMetrics()
-            return max(least, *(fm.horizontalAdvance(t) + 4 for t in texts))
-        self.st_zoom.setMinimumWidth(width(self.st_zoom, 52, "10000%"))
-        self.st_res.setMinimumWidth(width(self.st_res, 86, "16384×16384"))
-        self._frame_w = width(self.st_frame, 96, "00000 / 00000")
-        self._fps_w = width(self.st_fps, 150, tr("st.fps_live", t="23.976", m="119.9"), tr("st.fps_target", t="23.976"))
-        self.st_frame.setMinimumWidth(self._frame_w)
-        self.st_fps.setMinimumWidth(self._fps_w)
 
     def _build_modebar(self):
         """위쪽 전환 줄: 「뷰어」(탐색·뷰어 화면) / 「보드」 두 버튼. 뷰어↔썸네일 전환은 화면 안에서(클릭 열기·더블클릭/Esc 복귀)"""
@@ -1833,11 +1821,12 @@ class MainWindow(QMainWindow):
         self.st_note.setToolTip(tip if note else "")
         still = bool(p) and p.has_media and p.frame_count <= 1
         self._status_fps(p, still)
-        self.st_fps.setMinimumWidth(self._fps_w if self.st_fps.text() else 0)   # 이미지: 빈 fps 칸이 축소 안내를 멀리 밀지 않게
+        self.st_fps.setMinimumWidth(150 if self.st_fps.text() else 0)   # 이미지: 빈 fps 칸이 축소 안내를 멀리 밀지 않게
         ftext = getattr(self, "_frame_text", "")
-        last = ftext.rsplit(" ", 1)[-1]   # 가장 긴 번호(끝/끝) 폭을 잡아 두어 번호가 커져도 옆 글이 밀리지 않게
-        fm = self.st_frame.fontMetrics()
-        self.st_frame.setMinimumWidth(max(self._frame_w, fm.horizontalAdvance(f"{'0' * len(last)} / {'0' * len(last)}") + 8))
+        if ftext:   # 가장 긴 번호(끝/끝) 폭을 잡아 두어 번호가 커져도 옆 글이 밀리지 않게
+            last = ftext.rsplit(" ", 1)[-1]
+            fm = self.st_frame.fontMetrics()
+            self.st_frame.setMinimumWidth(max(96, fm.horizontalAdvance(f"{'0' * len(last)} / {'0' * len(last)}") + 8))
         self.st_frame.setText(ftext)
         if self.seq_mode:
             self.controls.b_cache.setEnabled(p is not None and isinstance(p.source, Sequence))
@@ -2862,7 +2851,6 @@ class MainWindow(QMainWindow):
         if self.model_view is not None:
             self.model_view.retranslate()
         self._retranslate_modebar()
-        self._size_status()
         self._update_title()
         self.overlay.update()
         self._tick()

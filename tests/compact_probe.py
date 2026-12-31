@@ -630,14 +630,6 @@ saved_geo = w.saveGeometry()
 cv.enter()
 pump(0.4)
 small = w.geometry()
-from oneview.ui import windows  # noqa: E402
-
-neww = windows.open_new(w)
-pump(0.6)
-check("close", "간략히 보기 중 새 창 = 켜기 전 크기의 보통 화면", not neww.compact.on and neww.menuBar().isVisible()
-      and neww.size().toTuple() == (1000, 640), (small, neww.geometry()))
-neww.close()
-pump(0.3)
 w.close()
 from oneview.ui.settings import make_settings  # noqa: E402
 

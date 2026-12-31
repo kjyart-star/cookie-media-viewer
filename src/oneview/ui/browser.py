@@ -1271,8 +1271,6 @@ class Browser(QWidget):
         self.chk_seq.setChecked(True)
         self.chk_seq.setFocusPolicy(Qt.NoFocus)
         self.chk_seq.toggled.connect(self.set_seq_group)
-        for c in (self.chk_names, self.chk_seq):
-            c.setAttribute(Qt.WA_LayoutUsesWidgetRect)   # 맥 스타일 여백만큼 옆 칸과 겹치지 않게
         if not compact:
             self.kindw = QWidget()           # 종류 거르기: 붙어 있는 단추 3개(하나만 선택)
             self.kind_btns: dict[str, QToolButton] = {}
@@ -1383,13 +1381,10 @@ class Browser(QWidget):
             self.top_outer.setContentsMargins(0, 0, 0, 0)
             self.top_outer.setSpacing(0)
             self.top_outer.addLayout(top)
-            self.act_rows = [QHBoxLayout() for _ in self._action_groups()]   # 좁을 때 단추가 내려오는 줄
-            self.row_kind = QHBoxLayout()                # 더 좁으면 종류 단추만의 줄
-            self.row2 = QHBoxLayout()                    # 도구 묶음이 내려오면 여백을 준다(_relayout_bar)
-            for lay in (*self.act_rows, self.row_kind, self.row2):
-                lay.setContentsMargins(0, 0, 0, 0)
-                lay.setSpacing(2)
-                self.top_outer.addLayout(lay)
+            self.row2 = QHBoxLayout()
+            self.row2.setContentsMargins(0, 0, 0, 0)     # 도구 묶음이 내려오면 여백을 준다(_relayout_bar)
+            self.top_outer.addLayout(self.row2)
+            self._bar_two = False
             top.setSizeConstraint(QLayout.SetNoConstraint)
             topw.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             self._row_h = top.sizeHint().height()
@@ -2492,11 +2487,7 @@ class Browser(QWidget):
         self.b_up.setEnabled(self.folder is not None and self.folder.parent != self.folder)
         nc = len(self.compare_entries())
         self.b_compare.setEnabled(nc >= 2)
-        label = tr("br.compare_n", n=nc) if nc >= 2 else tr("br.compare")
-        if label != self.b_compare.text():
-            self.b_compare.setText(label)
-            if not self.compact:
-                self._relayout_bar()         # 단추 폭이 바뀌면 줄 배치를 다시 잰다
+        self.b_compare.setText(tr("br.compare_n", n=nc) if nc >= 2 else tr("br.compare"))
         if bool(self.b_compare.property("ready")) != (nc >= 2):   # 2개 이상 고르면 눈에 띄는 색(theme: [ready="true"])
             self.b_compare.setProperty("ready", nc >= 2)
             self.b_compare.style().polish(self.b_compare)
@@ -2512,115 +2503,25 @@ class Browser(QWidget):
         top = self.top_row
         # 줄 배치와 묶음 폭은 늘 아이콘 보기 기준으로 잰다: 보기 방식을 바꿔도 종류 단추가 같은 자리에 있게
         only_grid = (self.lbl_size, self.slider, self.chk_names)
-        self._unwrap_bar()
         self.barw.setMinimumWidth(0)
-        self._fit_sort_bar(False)
+        self.slider.setFixedWidth(120)
+        for w in only_grid:
+            w.setVisible(True)
+        self.chk_seq.setVisible(not self.seq_only)   # 좁을 때 숨긴 「묶기」를 다시 잰다(seq_only 면 원래 숨김)
         fixed = sum(w.sizeHint().width() for w in (self.b_sidebar, self.b_back, self.b_fwd, self.b_up, self.b_refresh, self.b_computer,
                                                   self.b_hidden, self.b_vlist, self.b_vgrid, self.b_compare, self.b_board, self.b_viewer))
         need = fixed + 20 + 6 + 8 + 8 + 8 + 12 + 320 + self.barw.sizeHint().width()   # 여백·간격 + 경로 최소 150
         two = self.topw.width() < need
-        if two:
-            top.removeWidget(self.barw)
-            self.row2.addWidget(self.barw)
-            self._fit_sort_bar(True)
-            if self.barw.sizeHint().width() + 20 > self.topw.width():   # 그래도 넘치면 종류 단추를 윗줄로 따로 뺀다
-                self.barw.layout().removeWidget(self.kindw)
-                self.row_kind.addWidget(self.kindw)
-                self.kindw.show()        # 부모가 바뀌면 잠깐 숨어 폭·높이 계산에서 빠진다
-                self.row_kind.addStretch(1)
-                self._fit_sort_bar(True)
-        width = self.barw.sizeHint().width()
-        if self.view_kind != "grid":   # 크기 조절·파일명 표시는 아이콘 보기에서만. 빈 자리는 묶음 끝에 남는다(왼쪽 정렬)
-            for w in only_grid:
-                w.setVisible(False)
-        self.barw.setMinimumWidth(0 if two else width)
-        top.setContentsMargins(10, 8, 10, 4 if two else 6)
-        # 빈 아래 줄은 여백도 없앤다(남으면 그만큼 위 줄이 눌려 종류 단추 아래가 잘린다)
-        self.row2.setContentsMargins(*((10, 0, 10, 6) if two else (0, 0, 0, 0)))
-        self.row_kind.setContentsMargins(*((10, 0, 10, 4) if self.row_kind.count() else (0, 0, 0, 0)))
-        self._wrap_actions()
-        rows = (top, *self.act_rows, self.row_kind, self.row2)
-        for lay in (*rows, self.top_outer):
-            lay.invalidate()          # 방금 옮긴 위젯까지 넣어 높이를 다시 잰다(안 하면 줄이 눌려 겹친다)
-        h = sum(lay.sizeHint().height() for lay in rows)
-        self.topw.setFixedHeight(h if two else max(self._row_h, h))
-        self.crumbs._build()
-
-    def _action_groups(self):
-        return (self.b_hidden, self.b_vlist, self.b_vgrid), (self.b_compare,), (self.b_board,), (self.b_viewer,)
-
-    def _unwrap_bar(self):
-        """아래로 내린 것을 모두 위 줄로 되돌린다(넓어졌을 때의 배치가 기준)"""
-        top = self.top_row
-        if any(row.count() for row in self.act_rows):
-            for row in self.act_rows:
-                while row.count():
-                    row.takeAt(0)
-                row.setContentsMargins(0, 0, 0, 0)
-            views, *send = self._action_groups()
-            at = top.indexOf(self.pathbar) + 2      # 경로 칸 뒤 간격 다음
-            for i, w in enumerate(views):
-                top.insertWidget(at + i, w)
-            for g in send:
-                top.addWidget(g[0])
-        if self.row_kind.count():
-            while self.row_kind.count():
-                self.row_kind.takeAt(0)
-            self.barw.layout().insertWidget(0, self.kindw)
-            self.kindw.show()
-        if self.row2.indexOf(self.barw) >= 0:
-            self.row2.removeWidget(self.barw)
-            top.insertWidget(top.indexOf(self.b_compare) - 1, self.barw)
-
-    def _wrap_actions(self):
-        """위 줄에 다 안 들어가면 보기 단추·보내기 단추를 아래 줄(들)로 넘긴다(눌려서 서로 겹치지 않게)"""
-        top = self.top_row
-        top.invalidate()
-        if top.minimumSize().width() <= self.topw.width():
-            return
-        avail = self.topw.width() - 20
-        row, used = 0, 0
-        for group in self._action_groups():
-            gw = sum(w.sizeHint().width() for w in group) + 2 * (len(group) - 1)
-            if used and used + 8 + gw > avail:
-                row, used = row + 1, 0
-            lay = self.act_rows[row]
-            if used:
-                lay.addSpacing(8)
-            for w in group:
-                top.removeWidget(w)
-                lay.addWidget(w)
-            used += gw + (8 if used else 0)
-        for lay in self.act_rows:
-            if lay.count():
-                lay.addStretch(1)
-                lay.setContentsMargins(10, 0, 10, 4)
-
-    def _fit_sort_bar(self, two: bool):
-        """크기·정렬 묶음: 아래 줄(two)에서도 넘치면 슬라이더 → 표시 칸 → 정렬 방향 글자 순으로 줄인다"""
-        self.slider.setFixedWidth(120)
-        for w in (self.lbl_size, self.slider, self.chk_names):
-            w.setVisible(True)
-        self.chk_seq.setVisible(not self.seq_only)   # 좁을 때 숨긴 「묶기」를 다시 잰다(seq_only 면 원래 숨김)
-        self._set_order_arrow(False)
-
-        def over() -> int:             # 묶음이 줄 폭을 넘는 px(방금 바꾼 것까지 다시 잰다)
-            self.barw.layout().invalidate()
-            return self.barw.sizeHint().width() + 20 - self.topw.width()
-
-        o = over()
-        if two and o > 60:             # 그래도 넘치면(좁은 창의 긴 글자 언어) 크기 조절은 잠시 숨긴다
+        over = self.barw.sizeHint().width() + 20 - self.topw.width()   # 아래 줄에서도 넘치면 크기 슬라이더를 줄인다
+        if two and over > 60:          # 그래도 넘치면(좁은 창의 긴 글자 언어) 크기 조절은 잠시 숨긴다
             self.slider.setVisible(False)
             self.lbl_size.setVisible(False)
-        elif two and o > 0:
-            self.slider.setFixedWidth(120 - o)
-        if two and over() > 0:         # 그래도 넘치면 파일명·묶기 표시를 잠시 숨긴다(글자·단추가 겹치거나 창 밖으로 나가지 않게)
+        elif two and over > 0:
+            self.slider.setFixedWidth(120 - over)
+        if two and self.barw.sizeHint().width() + 20 > self.topw.width():   # 그래도 넘치면 파일명·묶기 표시를 잠시 숨긴다(글자·단추가 겹치거나 창 밖으로 나가지 않게)
             self.chk_names.setVisible(False)
             self.chk_seq.setVisible(False)
-        if two and over() > 0:         # 그래도 넘치면 정렬 방향을 글 대신 화살표로
-            self._set_order_arrow(True)
-
-    def _set_order_arrow(self, arrow: bool):
+        arrow = two and self.barw.sizeHint().width() + 20 > self.topw.width()   # 그래도 넘치면 정렬 방향을 글 대신 화살표로
         if arrow != self._order_arrow:
             self._order_arrow = arrow
             self._order_text()
@@ -2629,6 +2530,26 @@ class Browser(QWidget):
         else:
             self.b_order.setMaximumWidth(16777215)
             self.b_order.setMinimumWidth(self.b_order.sizeHint().width() + 4)
+        width = self.barw.sizeHint().width()
+        if self.view_kind != "grid":   # 크기 조절·파일명 표시는 아이콘 보기에서만. 빈 자리는 묶음 끝에 남는다(왼쪽 정렬)
+            for w in only_grid:
+                w.setVisible(False)
+        self.barw.setMinimumWidth(0 if two else width)
+        if two ==self._bar_two and self.row2.count() == (1 if two else 0):
+            return
+        self._bar_two = two
+        if two:
+            top.removeWidget(self.barw)
+            self.row2.addWidget(self.barw)
+            top.setContentsMargins(10, 8, 10, 4)
+        else:
+            self.row2.removeWidget(self.barw)
+            top.insertWidget(top.indexOf(self.b_compare) - 1, self.barw)
+            top.setContentsMargins(10, 8, 10, 6)
+        # 한 줄이면 빈 아래 줄의 여백도 없앤다(남으면 그만큼 위 줄이 눌려 종류 단추 아래가 잘린다)
+        self.row2.setContentsMargins(*((10, 0, 10, 6) if two else (0, 0, 0, 0)))
+        self.topw.setFixedHeight(self._row_h + self.barw.sizeHint().height() + 6 if two else max(self._row_h, top.sizeHint().height()))
+        self.crumbs._build()
 
     def _relayout_head(self):
         """패널 머리: 이동·즐겨찾기 4개와 숨김·보기 방식 4개가 한 줄에 안 들어가면 뒤의 묶음을 다음 줄로."""

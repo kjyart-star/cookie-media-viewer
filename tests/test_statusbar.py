@@ -6,7 +6,6 @@ os.environ.setdefault("CMV_TEST_HIDE", "1")
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from oneview.ui.i18n import set_language, tr
 from oneview.ui.main_window import MainWindow
 
 
@@ -49,31 +48,3 @@ def test_frame_number_stays_next_to_zoom_and_resolution(win):
         assert w.st_frame.x() < w.st_fps.x() < w.st_seq.x(), "시퀀스 정보·캐시 글은 그 뒤"
         assert w.st_seq.x() < w.st_cache.x()
     assert len(xs) == 1, xs
-
-
-@pytest.mark.parametrize("lang", ["ko", "en", "ja", "zh"])
-def test_wide_font_keeps_columns_in_place(tmp_path, monkeypatch, lang):
-    """넓은 글꼴·큰 글자(윈도우 글꼴처럼)에서도 흔한 글로는 앞 칸 자리가 안 움직인다"""
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setenv("ONEVIEW_SETTINGS_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("ONEVIEW_THUMB_DIR", str(tmp_path / "thumbs"))
-    set_language(lang)
-    try:
-        w = MainWindow()
-        w.resize(3000, 700)
-        w.show()
-        for t in w.findChildren(type(w.sync._timer)):
-            t.stop()
-        w.statusbar.setStyleSheet("QLabel { font-size: 22px; font-weight: bold; }")
-        getattr(w, "_size_status", lambda: None)()
-        app.processEvents()
-        xs = set()
-        for res, frame, fps in (("640×480", "1 / 9", "30 fps"), ("16384×16384", "10000 / 10000", tr("st.fps_target", t="23.976")),
-                                ("1920×1080", "145 / 145", tr("st.fps_live", t="23.976", m="119.9")), ("6000×4000", "", "24 fps")):
-            _show(app, w, zoom="100%", res=res, frame=frame, fps=fps)
-            xs.add((w.st_res.x(), w.st_frame.x(), w.st_fps.x()))
-            assert w.st_res.width() >= w.st_res.fontMetrics().horizontalAdvance(res)
-        w.close()
-        assert len(xs) == 1, xs
-    finally:
-        set_language("ko")

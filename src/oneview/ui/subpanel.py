@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
 from .. import subtitles as S
 from ..media import disp
 from . import submenu, theme
-from .combo import Combo
 from .controls import MiniSlider
 from .i18n import language, tr
 
@@ -45,7 +44,7 @@ class _Slider(MiniSlider):
         e.ignore()
 
 
-class _Combo(Combo):              # 펼침 표시(∨)는 Combo 가 그린다
+class _Combo(QComboBox):
     def __init__(self):
         super().__init__()
         self.setFocusPolicy(Qt.NoFocus)

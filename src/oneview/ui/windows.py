@@ -72,9 +72,7 @@ def open_new(src):
     """src 옆에 살짝 어긋난 새 창(첫 화면 = 썸네일)"""
     src._save_settings()        # 새 창이 지금 설정을 그대로 이어받는다
     w = type(src)()
-    if src.compact.on:           # 작은 창이 아니라 켜기 전의 보통 창 크기(간략히 보기 위의 전체 화면도)
-        g = src.compact.saved["geo"]
-    elif src._fs_manual:
+    if src._fs_manual:
         g = src._fs_saved["geo"]
     else:
         g = src.normalGeometry() if src.isFullScreen() or src.isMaximized() else src.geometry()

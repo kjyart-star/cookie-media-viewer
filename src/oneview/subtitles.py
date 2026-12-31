@@ -413,8 +413,6 @@ class Session:
         self._gen = 0
         self._lock = threading.Lock()
         self._added: dict[str, str] = {}      # 원본 자막 경로 -> mpv 에 준 첫 경로
-        self._order = threading.Lock()        # sub-add·고르기를 한 작업씩(늦게 끝난 자동 고르기가 손으로 고른 것을 덮지 않게)
-        self._asked = False                   # 이 파일에서 손으로 붙이기·고르기를 요청했다 → 자동은 고르지 않는다
         self.busy = 0                          # 도는 중인 작업 수(점검용)
 
     def open(self, video: Path | None):
@@ -423,8 +421,6 @@ class Session:
             self._gen += 1
             self.video = video
             self._added = {}
-            self._order = threading.Lock()    # 옛 파일의 작업이 새 파일을 붙잡지 않게
-            self._asked = False
         if video is not None:
             self._run(self._auto, self._gen, video)
 
@@ -434,8 +430,6 @@ class Session:
     def add(self, path):
         """고르거나 끌어다 놓은 자막: 붙이고 바로 고른다"""
         if self.video is not None:
-            with self._lock:
-                self._asked = True
             self._run(self._manual, self._gen, Path(path))
 
     def _run(self, fn, *args):
@@ -454,8 +448,6 @@ class Session:
     def pair(self, primary, secondary):
         """주·보조 자막 트랙을 함께 정한다. 각각 트랙 번호(int) 또는 자막 파일 경로(붙여서 고른다), None = 끔."""
         if self.video is not None:
-            with self._lock:
-                self._asked = True
             self._run(self._pair, self._gen, primary, secondary)
 
     def _track_id(self, gen: int, want):
@@ -485,11 +477,10 @@ class Session:
     def _pair(self, gen: int, primary, secondary):
         if not self._wait_ready(gen):
             return
-        with self._order:
-            a, b = self._track_id(gen, primary), self._track_id(gen, secondary)
-            with self._lock:
-                if gen == self._gen:
-                    self.p.select_pair(a, b)
+        a, b = self._track_id(gen, primary), self._track_id(gen, secondary)
+        with self._lock:
+            if gen == self._gen:
+                self.p.select_pair(a, b)
 
     def _wait_ready(self, gen: int) -> bool:
         end = time.monotonic() + self.WAIT
@@ -508,7 +499,7 @@ class Session:
             got = prepare(f, lang, app)
             items += [(f, i, x) for i, x in enumerate(got)]
         if items:
-            self._attach(gen, items, auto=True)
+            self._attach(gen, items)
 
     def _manual(self, gen: int, path: Path):
         app = PREFS["lang"]
@@ -522,29 +513,26 @@ class Session:
         return (path is not None and video is not None and os.path.abspath(path) == os.path.abspath(video)
                 and c.get("time-pos") is not None and c.get("track-list") is not None)
 
-    def _attach(self, gen: int, items, auto=False):
+    def _attach(self, gen: int, items):
         if not self._wait_ready(gen):
             return
-        with self._order:
-            seen: set[str] = set()
-            for n, (src, _i, (f, title, lang)) in enumerate(items):
+        seen: set[str] = set()
+        for n, (src, _i, (f, title, lang)) in enumerate(items):
+            with self._lock:                    # open()/close() 와 겹치지 않게: 옛 파일의 자막이 새 파일에 붙지 않는다
+                if gen != self._gen:
+                    return
                 key = nfc(src)
                 if key in self._added and key not in seen:
-                    if n == 0 and not (auto and self._asked):   # 이미 붙은 파일을 다시 고르면 그 트랙을 켠다
-                        tid = self._track_id(gen, src)          # 트랙 목록에 나타날 때까지 기다린다
-                        with self._lock:
-                            if gen == self._gen and tid is not None:
-                                self.p.m["sid"] = tid
+                    if n == 0:                  # 이미 붙은 파일을 다시 고르면 그 트랙을 켠다
+                        for t in self.p.m._c.get("track-list") or []:
+                            if t.get("external-filename") == self._added[key]:
+                                self.p.m["sid"] = t.get("id")
                     continue
-                with self._lock:                    # open()/close() 와 겹치지 않게: 옛 파일의 자막이 새 파일에 붙지 않는다
-                    if gen != self._gen:
-                        return
-                    if key not in seen:
-                        seen.add(key)
-                        self._added[key] = f
-                    select = n == 0 and not (auto and self._asked)
-                    done = self.p._mpv.command_async("sub-add", f, "select" if select else "auto", title, lang)
-                try:
-                    done.result(10)                 # 트랙 번호가 이 순서대로 붙게 하나씩(mpv 는 async sub-add 를 따로따로 돌린다)
-                except Exception:  # noqa: BLE001  (못 읽는 자막)
-                    pass
+                if key not in seen:
+                    seen.add(key)
+                    self._added[key] = f
+                done = self.p._mpv.command_async("sub-add", f, "select" if n == 0 else "auto", title, lang)
+            try:
+                done.result(10)                 # 트랙 번호가 이 순서대로 붙게 하나씩(mpv 는 async sub-add 를 따로따로 돌린다)
+            except Exception:  # noqa: BLE001  (못 읽는 자막)
+                pass
