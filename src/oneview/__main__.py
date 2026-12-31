@@ -1,6 +1,7 @@
 """진입점: uv run python -m oneview [파일...]"""
 import locale
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QTimer, Signal
@@ -25,7 +26,9 @@ class CookieApp(QApplication):
             if not windows.confirm_all():
                 e.ignore()
                 return True
-            with windows.no_ask():
+            from .ui import session
+
+            with session.hold(), windows.no_ask():
                 return super().event(e)
         return super().event(e)
 
@@ -71,13 +74,19 @@ def _hold_windows_mutex():
 
 
 def wire_open(app, win, paths):
-    """Finder「다음으로 열기」·Dock(fileOpened)·명령행 인자를 뷰어로 잇는다(모두 open_paths -> 열린 뒤 자동 재생). 인자가 없으면 마지막 폴더의 Finder 화면."""
-    from .ui import windows
+    """Finder「다음으로 열기」·Dock(fileOpened)·명령행 인자를 뷰어로 잇는다(모두 open_paths -> 열린 뒤 자동 재생).
+    끝냈던 상태(ui/session)를 먼저 되살리고, 없고 인자도 없으면 마지막 폴더의 Finder 화면."""
+    from .ui import session, windows
 
-    app.fileOpened.connect(lambda p: windows.current(win).open_paths([p]))
+    t0 = time.monotonic()
+    # 맥은 더블클릭으로 켜면 인자 대신 이 신호가 곧바로 온다
+    app.fileOpened.connect(lambda p: session.open_external(windows.current(win), [p], time.monotonic() - t0 < 3.0))
+    restored = session.restore(win, type(win), opening=bool(paths))
+    session.start()
     if paths:
-        QTimer.singleShot(0, lambda: win.open_paths(paths))
-    else:
+        target = windows.current(win) if restored else win
+        QTimer.singleShot(0, lambda: session.open_external(target, paths, restored))
+    elif not restored:
         QTimer.singleShot(0, win.show_start)
 
 

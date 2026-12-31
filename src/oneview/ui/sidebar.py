@@ -206,6 +206,7 @@ class Sidebar(QWidget):
         self.show_hidden = False                    # 「숨김 보기」(격자 단추와 같은 상태)
         self._hgen = 0                              # 바뀌면 나눠 붙이던 옛 목록은 버린다
         self._relocate = False
+        self._want: set = set()                     # 되살릴 펼친 폴더 (구역, 경로): 항목이 생기면 펼친다
         self._pool = DaemonPool(3)
         self._bridge = _Bridge()          # 부모 없음: 창이 닫힌 뒤에 끝난 작업도 살아 있는 객체로 신호를 보낸다
         self._bridge.done.connect(self._scanned)
@@ -353,6 +354,7 @@ class Sidebar(QWidget):
                 self.tree.setExpanded(self.heads[sec].index(), sec not in self._folded)
         finally:
             self._building = False
+        self._expand_wanted()
         if changed:
             # 뒤늦게 온 결과로 선택·스크롤·펼침이 바뀌지 않게: 선택이 사라졌거나 더 알맞은 곳이 생겼을 때만 다시 찾는다
             if not self.tree.selectionModel().hasSelection() or self._where(self._best()) != self._at:
@@ -576,8 +578,48 @@ class Sidebar(QWidget):
         self._after_load()
 
     def _after_load(self):
+        self._expand_wanted()
         if self._walk:
             self._advance()
+
+    # ---------- 펼쳐 둔 폴더(ui/session) ----------
+    def open_state(self) -> list:
+        out = []
+
+        def walk(sec, parent):
+            for r in range(parent.rowCount()):
+                c = parent.child(r)
+                if c is not None and c.data(R_PATH) and self.tree.isExpanded(c.index()):
+                    out.append([sec, str(c.data(R_PATH))])
+                    walk(sec, c)
+        for sec, h in self.heads.items():
+            walk(sec, h)
+        return out + sorted([list(x) for x in self._want if list(x) not in out])
+
+    def restore_open(self, items):
+        self._want = set(items)
+        self._expand_wanted()
+
+    def _expand_wanted(self):
+        if not self._want:
+            return
+
+        def walk(sec, parent):
+            for r in range(parent.rowCount()):
+                c = parent.child(r)
+                if c is None or not c.data(R_PATH):
+                    continue
+                key = (sec, str(c.data(R_PATH)))
+                if key in self._want and c.flags() & Qt.ItemIsEnabled:
+                    self._want.discard(key)
+                    self.tree.expand(c.index())      # 펼치면 작업 스레드가 읽고, 끝나면 다시 여기로
+                if self.tree.isExpanded(c.index()):
+                    walk(sec, c)
+            if parent.data(R_STATE) == ST_DONE:      # 다 읽었는데 없는 것은 없어진 폴더
+                up = str(parent.data(R_PATH))
+                self._want -= {k for k in self._want if k[0] == sec and os.path.dirname(k[1]) == up}
+        for sec, h in self.heads.items():
+            walk(sec, h)
 
     # ---------- 현재 폴더 따라가기 ----------
     def set_current(self, path):
