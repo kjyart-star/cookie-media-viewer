@@ -46,6 +46,9 @@ def _outside(box: QWidget):
             continue
         r = QRect(w.mapTo(box, QPoint(0, 0)), w.size())
         over = max(-r.top(), r.bottom() - br.bottom(), -r.left(), r.right() - br.right())
+        # 바로 위 부모(묶음)가 눌려 작아져도 그 밖은 잘려 보인다
+        g, pr = w.geometry(), w.parentWidget().rect()
+        over = max(over, -g.top(), g.bottom() - pr.bottom())
         if over > 0:
             out.append((w.objectName() or type(w).__name__, over))
     return out

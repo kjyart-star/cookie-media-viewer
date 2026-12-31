@@ -1382,7 +1382,7 @@ class Browser(QWidget):
             self.top_outer.setSpacing(0)
             self.top_outer.addLayout(top)
             self.row2 = QHBoxLayout()
-            self.row2.setContentsMargins(10, 0, 10, 6)
+            self.row2.setContentsMargins(0, 0, 0, 0)     # 도구 묶음이 내려오면 여백을 준다(_relayout_bar)
             self.top_outer.addLayout(self.row2)
             self._bar_two = False
             top.setSizeConstraint(QLayout.SetNoConstraint)
@@ -2546,7 +2546,9 @@ class Browser(QWidget):
             self.row2.removeWidget(self.barw)
             top.insertWidget(top.indexOf(self.b_compare) - 1, self.barw)
             top.setContentsMargins(10, 8, 10, 6)
-        self.topw.setFixedHeight(self._row_h + (self.barw.sizeHint().height() + 6 if two else 0))
+        # 한 줄이면 빈 아래 줄의 여백도 없앤다(남으면 그만큼 위 줄이 눌려 종류 단추 아래가 잘린다)
+        self.row2.setContentsMargins(*((10, 0, 10, 6) if two else (0, 0, 0, 0)))
+        self.topw.setFixedHeight(self._row_h + self.barw.sizeHint().height() + 6 if two else max(self._row_h, top.sizeHint().height()))
         self.crumbs._build()
 
     def _relayout_head(self):
