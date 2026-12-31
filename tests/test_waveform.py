@@ -38,7 +38,8 @@ def test_audio_only_detection():
     assert _audio_only(Path("x.mp3"))                              # 트랙 목록이 오기 전: 확장자
     assert not _audio_only(Path("x.mp4"))
     assert _audio_only(Path("x.mp4"), tracks=[a])                  # 소리만 든 영상 파일
-    assert not _audio_only(Path("x.mp3"), tracks=[a, v])           # 표지 그림이 있으면 그림을 보여 준다
+    assert not _audio_only(Path("x.mp3"), tracks=[a, v])           # 진짜 영상 트랙
+    assert _audio_only(Path("x.mp3"), tracks=[a, {**v, "albumart": True}])   # 앨범 그림은 영상이 아님(표시층이 그린다)
     assert not _audio_only(Path("x.mp3"), size=(500, 500))
     assert not _audio_only(None)
 

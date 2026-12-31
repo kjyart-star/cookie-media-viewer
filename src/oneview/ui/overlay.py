@@ -11,7 +11,7 @@ from .. import subtitles
 from ..media import Sequence
 from . import actions as AC
 from .actions import KM
-from . import theme, waveform
+from . import coverart, theme, waveform
 from .entries import seq_label
 from .icons import icon
 from .i18n import tr
@@ -37,7 +37,7 @@ class SlotOverlay(QWidget):
         self.osd_rect = QRectF()                 # 마지막으로 그린 OSD 자리(점검용)
         self.pills: list[tuple[int, QRectF]] = []  # 마지막으로 그린 슬롯 라벨(풍선용)
         self._new: list[tuple[int, QRectF]] = []
-        self.waves = waveform.WaveStore(self)
+        self.waves = coverart.AudioStore(self)
         self.waves.ready.connect(self.update)
         canvas.wipeChanged.connect(self.update)   # 분할선을 끌 때 캔버스와 같은 순간에 라벨·테두리도 옮긴다(주기 갱신을 기다리지 않음)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
@@ -290,10 +290,14 @@ class SlotOverlay(QWidget):
                             (b, QRectF(rect.left(), rect.top() + cut, rect.width(), rect.height() - cut))]
         return [(i, r) for i, r in out if cv.player(i) is not None and cv.player(i).audio_only]
 
+    def audio_layout(self, i: int, cell: QRectF) -> dict:
+        """앨범 그림이 있으면 그림과 함께, 없으면 파형만의 배치"""
+        return coverart.layout(cell, self.waves.cover(self.canvas.player(i).source))
+
     def wave_hit(self, pos):
         """위젯 좌표가 그려진 파형 위면 (슬롯, 파형 사각형)"""
         for i, cell in self.audio_cells():
-            r = waveform.layout(cell).get("wave")
+            r = self.audio_layout(i, cell).get("wave")
             if r is not None and r.contains(pos) and self.waves.get(self.canvas.player(i).source) is not None:
                 return i, r
         return None
@@ -302,7 +306,7 @@ class SlotOverlay(QWidget):
         """재생 머리의 화면 위치들(바뀌면 다시 그린다)"""
         out = []
         for i, cell in self.audio_cells():
-            r, pl = waveform.layout(cell).get("wave"), self.canvas.player(i)
+            r, pl = self.audio_layout(i, cell).get("wave"), self.canvas.player(i)
             out.append((i, round(waveform.pos_to_x(pl.time_pos, pl.duration, r)) if r is not None else 0, round(pl.duration, 2)))
         return tuple(out)
 
@@ -323,7 +327,12 @@ class SlotOverlay(QWidget):
         for i, cell in self.audio_cells():
             pl = self.canvas.player(i)
             wave = self.waves.get(pl.source)
-            at = waveform.layout(cell)
+            info = self.waves.cover(pl.source)
+            at = coverart.layout(cell, info)
+            if "art" in at:
+                coverart.paint(p, at, info, wave, lambda r: waveform.pos_to_x(pl.time_pos, pl.duration or wave.duration, r),
+                               self.font(), pl.title, self.audio_info(pl.duration, wave))
+                continue
             icon = at["icon"]
             p.save()
             r = at.get("wave")
