@@ -14,6 +14,7 @@ pytestmark = pytest.mark.skipif(
 os.environ.setdefault("CMV_TEST_HIDE", "1")
 os.environ.setdefault("ONEVIEW_NOAUDIO", "1")
 
+from fontvariants import VARIANTS, font  # noqa: E402
 from PySide6.QtCore import QPoint, QRect  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
@@ -103,6 +104,28 @@ def _overlaps(box: QWidget):
                     name = lambda w: f"{w.objectName() or type(w).__name__}:{w.text() if hasattr(w, 'text') else ''}"
                     out.append((name(a), name(b), r.width(), r.height()))
     return out
+
+
+@pytest.mark.parametrize("variant", VARIANTS[1:])
+def test_thumb_toolbar_no_overlap_other_fonts(app, media, variant):
+    """글꼴·스타일이 달라도(윈도우) 겹치지 않고 밖으로 안 나간다: 글자가 가장 긴 영어로"""
+    set_language("en")
+    with font(app, variant):
+        b = B.Browser(external_sidebar=True)
+        b.resize(1000, 600)
+        b.show()
+        b.navigate(media)
+        _wait(app, lambda: not b._loading and not b._rt.isActive())
+        bad = {}
+        widths = [*range(320, 1500, 41), 2000]
+        for tw in [*widths, *widths[::-1]]:
+            b.resize(tw, 600)
+            app.processEvents()
+            found = _overlaps(b.topw) + _outside(b.topw)
+            if found:
+                bad[b.topw.width()] = found[:4]
+        b.close()
+    assert not bad
 
 
 @pytest.mark.parametrize("lang", LANGS)
