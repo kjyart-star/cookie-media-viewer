@@ -212,12 +212,15 @@ def install_fails(env: Env):
     k32.CreateFileW.restype = wintypes.HANDLE
     h = k32.CreateFileW(str(env.exe), 0x80000000, 1, None, 3, 0, None)     # 읽기 공유만: 실행은 되고 덮어쓰기는 안 됨
     try:
-        # /NOCLOSEAPPLICATIONS: 없으면 Restart Manager 가 파일을 잡은 이 점검 프로세스를 닫는다
-        code = env.setup(env.new, [*OLD_ARGS, "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS"])
+        # /CLOSEAPPLICATIONS 는 뺀다: 있으면 Restart Manager 가 파일을 잡은 이 점검 프로세스를 닫는다
+        args = [a for a in OLD_ARGS if a != "/CLOSEAPPLICATIONS"]
+        code = env.setup(env.new, [*args, "/NOCLOSEAPPLICATIONS", "/SUPPRESSMSGBOXES", "/NORESTART"])
         result("설치 실패(파일 잠김)", set(), 0, f"설치 종료 코드 {code}, exe 남음 {env.exe.exists()}")
         env.log_tail()
     finally:
         k32.CloseHandle(wintypes.HANDLE(h))
+    p = env.start_app()          # 실패한 뒤에도 남은 설치본이 켜지는가
+    print(f"PASS 설치 실패 뒤 남은 앱 켜짐: {windows({p.pid})}", flush=True)
 
 
 def main() -> int:

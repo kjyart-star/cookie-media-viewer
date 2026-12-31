@@ -59,7 +59,7 @@ Filename: "{app}\{#MyAppExe}"; Description: "{#MyAppName} 실행"; Flags: nowait
 Filename: "{app}\{#MyAppExe}"; Flags: nowait runasoriginaluser; Check: IsUpdate
 
 [Code]
-// 앱의 업데이트만 가려낸다: 조용한 설치 + /RESTARTAPPLICATIONS (0.2.20 부터의 앱이 붙이는 인자).
+// 앱의 업데이트만 가려낸다: 조용한 설치 + /RESTARTAPPLICATIONS (이미 배포된 앱도 붙이는 인자).
 // 앱은 Restart Manager 에 다시 켜 달라고 등록하지 않으므로 RM 이 따로 켜지는 않는다.
 function IsUpdate: Boolean;
 var
