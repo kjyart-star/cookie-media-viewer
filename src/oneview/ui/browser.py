@@ -1123,6 +1123,7 @@ class Browser(QWidget):
     openRequested = Signal(object)       # Entry
     compareRequested = Signal(list)      # [Entry]
     viewerRequested = Signal()
+    _order_arrow = False                 # 도구 줄이 좁아 정렬 방향 단추를 화살표만으로 줄였는지(_relayout_bar)
     viewModeChanged = Signal(str)
     boardRequested = Signal(list)        # [Entry]
     slotOpenRequested = Signal(int, list)  # (슬롯 0~3, [Entry]) — 패널 우클릭 「슬롯 N 에 열기」
@@ -1804,7 +1805,7 @@ class Browser(QWidget):
             s.style().polish(s)
 
     def _order_text(self):
-        if self.compact:
+        if self.compact or self._order_arrow:
             self.b_order.setText("↓" if self.sort_desc else "↑")
         else:
             self.b_order.setText(tr("br.desc") if self.sort_desc else tr("br.asc"))
@@ -2506,6 +2507,7 @@ class Browser(QWidget):
         self.slider.setFixedWidth(120)
         for w in only_grid:
             w.setVisible(True)
+        self.chk_seq.setVisible(not self.seq_only)   # 좁을 때 숨긴 「묶기」를 다시 잰다(seq_only 면 원래 숨김)
         fixed = sum(w.sizeHint().width() for w in (self.b_sidebar, self.b_back, self.b_fwd, self.b_up, self.b_refresh, self.b_computer,
                                                   self.b_hidden, self.b_vlist, self.b_vgrid, self.b_compare, self.b_board, self.b_viewer))
         need = fixed + 20 + 6 + 8 + 8 + 8 + 12 + 320 + self.barw.sizeHint().width()   # 여백·간격 + 경로 최소 150
@@ -2516,8 +2518,18 @@ class Browser(QWidget):
             self.lbl_size.setVisible(False)
         elif two and over > 0:
             self.slider.setFixedWidth(120 - over)
-        if two and self.barw.sizeHint().width() + 20 > self.topw.width():   # 그래도 넘치면 파일명 표시도 잠시 숨긴다(글자가 눌리지 않게)
+        if two and self.barw.sizeHint().width() + 20 > self.topw.width():   # 그래도 넘치면 파일명·묶기 표시를 잠시 숨긴다(글자·단추가 겹치거나 창 밖으로 나가지 않게)
             self.chk_names.setVisible(False)
+            self.chk_seq.setVisible(False)
+        arrow = two and self.barw.sizeHint().width() + 20 > self.topw.width()   # 그래도 넘치면 정렬 방향을 글 대신 화살표로
+        if arrow != self._order_arrow:
+            self._order_arrow = arrow
+            self._order_text()
+        if arrow:
+            self.b_order.setFixedWidth(26)
+        else:
+            self.b_order.setMaximumWidth(16777215)
+            self.b_order.setMinimumWidth(self.b_order.sizeHint().width() + 4)
         width = self.barw.sizeHint().width()
         if self.view_kind != "grid":   # 크기 조절·파일명 표시는 아이콘 보기에서만. 빈 자리는 묶음 끝에 남는다(왼쪽 정렬)
             for w in only_grid:
