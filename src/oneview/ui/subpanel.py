@@ -438,7 +438,7 @@ class SubPanel(QFrame):
         if self.win._floating:     # 전체 화면·간략히 보기: 아래에 겹쳐 뜨는 조작 막대 위까지만
             h -= self.win.controls.sizeHint().height()
         zones = self.win.overlay._subtitle_zones()
-        if zones and c.width() - w < c.width() * 0.8:     # 좁은 창: 가운데의 자막 위까지만(안쪽은 스크롤)
+        if zones and c.width() < 2 * WIDTH:     # 좁은 창: 가운데의 자막 위까지만(안쪽은 스크롤)
             h = max(min(h, 140), min(h, int(zones[0][0]) - 4))
         self.setGeometry(c.width() - w, 0, w, max(80, h))
         self.win.overlay.right_inset = w if self.isVisible() else 0

@@ -309,7 +309,9 @@ for path, ratio, step in ((tall, 9 / 16, 1), (square, 1.0, 1), (wide, 16 / 9, -2
     pump(0.8)
     g = w.geometry()
     check("files", f"{path.stem} 비율", ok and abs(g.width() / g.height() - ratio) < 0.01, g)
-    check("files", f"{path.stem} 가운데 유지", (g.center() - center).manhattanLength() <= 6, (center, g.center()))
+    av = w.screen().availableGeometry()     # 화면 끝에 걸리면 안쪽으로 밀린다
+    check("files", f"{path.stem} 가운데 유지", (abs(g.center().x() - center.x()) <= 3 or g.left() == av.left() or g.right() == av.right())
+          and (abs(g.center().y() - center.y()) <= 3 or g.top() == av.top() or g.bottom() == av.bottom()), (center, g, av))
     check("files", f"{path.stem} 영상이 가득", abs(video_rect().width() - g.width()) <= 2 and abs(video_rect().height() - g.height()) <= 2,
           (video_rect(), g))
     check("files", f"{path.stem} 화면 안", w.screen().availableGeometry().contains(g), (g, w.screen().availableGeometry()))
