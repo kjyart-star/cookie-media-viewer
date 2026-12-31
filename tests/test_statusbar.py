@@ -1,5 +1,8 @@
 """상태줄: 프레임 번호는 배율·해상도 바로 옆, 어떤 파일을 보든 같은 자리. 번호·fps·안내 글이 바뀌어도 밀리지 않는다."""
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("CMV_TEST_HIDE", "1")
@@ -87,12 +90,18 @@ FULL = dict(zoom="100%", res="16384×16384", frame="10000 / 10000", fps="목표 
 NAMES = ("zoom", "res", "frame", "fps", "note", "seq", "cache", "msg", "pix")
 
 
-@pytest.mark.parametrize("variant", VARIANTS)
-def test_narrow_window_never_overlaps(tmp_path, monkeypatch, variant):
-    """창 최소 폭~1400: 상태줄 글 칸이 서로 겹치지 않고 밖으로 나가지 않으며, 프레임 번호는 다 보이고 안 흔들린다"""
-    app = QApplication.instance() or QApplication([])
-    monkeypatch.setenv("ONEVIEW_SETTINGS_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("ONEVIEW_THUMB_DIR", str(tmp_path / "thumbs"))
+def test_narrow_window_never_overlaps(tmp_path):
+    """창 최소 폭~1400: 상태줄 글 칸이 서로 겹치지 않고 밖으로 나가지 않으며, 프레임 번호는 다 보이고 안 흔들린다.
+    별도 프로세스: 글꼴·스타일을 바꿀 때 앞 시험이 남긴 창까지 다시 칠해 몇십 배 느려지지 않게"""
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parent.parent / "src"),
+               ONEVIEW_SETTINGS_DIR=str(tmp_path / "cfg"), ONEVIEW_THUMB_DIR=str(tmp_path / "thumbs"),
+               PYTHONIOENCODING="utf-8")
+    r = subprocess.run([sys.executable, __file__], env=env, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=240)
+    assert r.returncode == 0 and "ALL OK" in r.stdout, r.stdout[-2000:] + r.stderr[-3000:]
+
+
+def check_variant(app, variant):
     with font(app, variant):
         w = MainWindow()
         for t in w.findChildren(type(w.sync._timer)):
@@ -121,6 +130,8 @@ def test_narrow_window_never_overlaps(tmp_path, monkeypatch, variant):
                 front.add((w.st_res.x(), f.x()))
             assert len(front) == 1, (variant, width, front)
         w.close()
+        w.deleteLater()
+        app.processEvents()
 
 
 def test_long_notice_is_elided_not_cut_off_in_thumbnail_screen(win, tmp_path):
@@ -136,3 +147,10 @@ def test_long_notice_is_elided_not_cut_off_in_thumbnail_screen(win, tmp_path):
     assert w.st_msg.text() == long
     assert w.st_msg.geometry().right() < w.statusbar.width() and w.st_msg.width() > w.statusbar.width() / 2
     assert w.st_msg.shown_text().endswith("…")
+
+
+if __name__ == "__main__":
+    application = QApplication([])
+    for name in VARIANTS:
+        check_variant(application, name)
+    print("ALL OK")
