@@ -73,7 +73,15 @@ def child(state: str):
                 QSurfaceFormat.setDefaultFormat(f)
         entry.QSurfaceFormat = Fmt
     app = entry.make_app(sys.argv[:1])
+    from oneview.sync import SyncController
+    from oneview.ui import timefmt
     from oneview.ui.main_window import MainWindow
+
+    if state == "play":
+        # 끄는 중의 화면과 기준 화면은 찍는 때가 달라, 재생 따라 바뀌는 표시는 배치가 같아도 다르게 보인다.
+        # 재생은 그대로 두고 타임바·시간·프레임 번호·실측 fps 가 읽는 값만 고정한다(그 자리는 계속 비교한다).
+        SyncController.frame = property(lambda _s: 45)
+        timefmt.fps_text = lambda target, *_a, **_k: ("live", f"{target:g}", "24.0")
 
     media = tmp / "media"           # 재생은 같은 그림 90장: 프레임이 바뀌어도 기준 화면과 비교할 수 있다
     media.mkdir()
@@ -106,7 +114,11 @@ def child(state: str):
     win.show()
     win.activateWindow()
 
+    seen: set[int] = set()          # 교체된 화면들의 실제 재생 프레임(표시를 고정해도 재생은 도는지 로그로 본다)
+
     def swapped():
+        if state == "play" and (p := win.canvas.player(0)) is not None:
+            seen.add(p.frame)
         if sized:
             delay.append((now() - sized[0]) * 1000)
             sized.clear()
@@ -126,6 +138,9 @@ def child(state: str):
 
     def commands():
         for _ in sys.stdin:
+            if state == "play":
+                print(f"지난 재생 프레임 {len(seen)}종", flush=True)
+                seen.clear()
             print("DELAY", json.dumps(delay), flush=True)
             delay.clear()
         os._exit(0)
