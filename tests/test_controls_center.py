@@ -87,3 +87,14 @@ def test_hide_order(bar):
         app.processEvents()
         seen += [k for k, x in watch.items() if not x.isVisible() and k not in seen]
     assert seen.index("fps") < seen.index("vol") and seen.index("overlay") < seen.index("color"), seen
+
+
+def test_fullscreen_hides_panes_button_and_keeps_play_centered(bar):
+    app, b = bar
+    for w in (640, 900, 1500, 2400):
+        for on in (True, False):
+            b.set_fullscreen(on)
+            b.resize(w, b.sizeHint().height())
+            app.processEvents()
+            assert b.b_panel.isVisible() != on, (w, on)
+            assert abs(b.b_play.geometry().center().x() - w / 2) <= 2, (w, on, b.b_play.geometry())

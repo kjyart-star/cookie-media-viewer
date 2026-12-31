@@ -495,3 +495,11 @@ def test_text_table_is_complete():
     used = set(re.findall(r'tr\("(m3d\.[\w.]+)"', src)) | {f"m3d.err.{c}" for c in re.findall(r'ModelError\("(\w+)"', src)}
     used |= {f"m3d.note.{c}" for c in re.findall(r'\.note\("(\w+)"', src)} | {f"m3d.err.{c}" for c in re.findall(r'"code": "(\w+)"', src)}
     assert sorted(k for k in used if k not in i18n.STR) == []
+
+
+@pytest.mark.parametrize("width", [900, 320, 290])
+def test_bottom_buttons_are_not_cut_when_narrow(view, width):
+    view.resize(width, 600)
+    QApplication.processEvents()
+    assert all(b.isVisible() and view.bar.rect().contains(b.geometry()) for b in view.tools.values())
+    assert view.bar.x() >= 0 and view.bar.geometry().right() < view.gl.width()

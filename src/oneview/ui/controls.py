@@ -122,6 +122,12 @@ def tool(ic: str, tip: str = "", checkable=False, size=26) -> QToolButton:
     return b
 
 
+def left_panes_tip() -> str:
+    """왼쪽 창 접기 단추(조작 막대·3D 단추 줄)의 풍선"""
+    a = AC.BY_ID["left_panes_toggle"]
+    return AC.plain_tip(a.name, f"{a.desc} {tr('ctl.panes.menu')}", AC.KM.first_key(a.id))
+
+
 class ColorPopup(QFrame):
     """채널·노출·감마·초기화"""
 
@@ -305,6 +311,7 @@ class ControlBar(QWidget):
         self.b_full = tool("fullscreen")
         self.b_compact = tool("compact")
         self.compact = False           # 「간략히 보기」의 떠 있는 막대: 꼭 필요한 것만
+        self.fullscreen = False        # 전체 화면의 떠 있는 막대: 왼쪽 창 단추는 할 일이 없어 숨긴다
         self._cache_on = False
         self.b_cache = QToolButton()          # 「시퀀스」 모드에서만 보이는 캐시 재생 켜기/끄기
         self.b_cache.setObjectName("modebtn")
@@ -405,8 +412,7 @@ class ControlBar(QWidget):
     def retranslate(self):
         """풍선·글을 현재 언어와 단축키로 다시 쓴다(동작 표 기준)."""
         T = AC.tip
-        left = AC.BY_ID["left_panes_toggle"]
-        self.b_panel.setToolTip(AC.plain_tip(left.name, f"{left.desc} {tr('ctl.panes.menu')}", AC.KM.first_key(left.id)))
+        self.b_panel.setToolTip(left_panes_tip())
         self.b_browser.setToolTip(T("browser_toggle"))
         self.b_first.setToolTip(T("seek_start"))
         self.b_back.setToolTip(T("step_back"))
@@ -450,6 +456,10 @@ class ControlBar(QWidget):
         self._compact_button()
         self.fit_width()
 
+    def set_fullscreen(self, on: bool):
+        self.fullscreen = bool(on)
+        self.fit_width()
+
     # ---- 좁은 폭: 덜 쓰는 것부터 숨긴다 ----
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         return QSize(240, super().minimumSizeHint().height())    # 폭은 숨기기로 맞추므로 창을 붙잡지 않는다
@@ -475,7 +485,8 @@ class ControlBar(QWidget):
         # 2줄
         for side, order in self._sides:
             for x in order:
-                x.setVisible(not (self.compact and x in self._compact_hidden) and (x is not self.b_cache or self._cache_on))
+                x.setVisible(not (self.compact and x in self._compact_hidden) and not (self.fullscreen and x is self.b_panel)
+                             and (x is not self.b_cache or self._cache_on))
         m = self._row.contentsMargins()
         mid = sum(b.minimumWidth() for b in (self.b_first, self.b_back, self.b_play, self.b_fwd, self.b_last))
         room = (w - m.left() - m.right() - mid - 6 * self._row.spacing()) // 2

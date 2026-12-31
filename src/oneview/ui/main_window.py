@@ -540,7 +540,7 @@ class MainWindow(QMainWindow):
         ct.compactRequested.connect(self.compact.toggle)
         ct.b_cache.clicked.connect(lambda _c=False: self.toggle_seq_cache())
         ct.leftPanesRequested.connect(self.toggle_left_panes)
-        ct.b_panel.customContextMenuRequested.connect(lambda _p: self._left_menu())
+        ct.b_panel.customContextMenuRequested.connect(lambda _p: self._left_menu(ct.b_panel))
         ct.browserRequested.connect(self.toggle_browser)
         ct.swapRequested.connect(lambda: self.swap_slots(0, 1))
         ct.linkToggled.connect(self.set_link_play)
@@ -679,17 +679,20 @@ class MainWindow(QMainWindow):
 
     def _sync_left_button(self):
         """켜짐 = 왼쪽 창이 하나라도 있음"""
-        self.controls.b_panel.setChecked(not self.left_collapsed())
+        on = not self.left_collapsed()
+        self.controls.b_panel.setChecked(on)
+        if self.model_view is not None:
+            self.model_view.tools["left"].setChecked(on)
 
-    def _left_menu(self):
-        """b_panel 오른쪽 클릭: 하나씩 접고 편다(보기 메뉴와 같은 동작)"""
+    def _left_menu(self, button: QToolButton):
+        """왼쪽 창 단추 오른쪽 클릭: 하나씩 접고 편다(보기 메뉴와 같은 동작)"""
         m = QMenu(self)
         m.setToolTipsVisible(True)
         m.addAction(self.act_sidebar)
         m.addAction(self.act_panel)
         m.setAttribute(Qt.WA_DeleteOnClose)
         self._left_popup = m
-        m.popup(self.controls.b_panel.mapToGlobal(QPoint(0, -m.sizeHint().height())))     # 조작 막대가 화면 아래라서 위로
+        m.popup(button.mapToGlobal(QPoint(0, -m.sizeHint().height())))     # 단추가 화면 아래라서 위로
 
     def _split_moved(self, _pos, _idx):
         """손잡이를 끌어 폭을 바꾼다. 사이드바를 끝까지 끌면 접힌 것으로 본다(단추·Tab·F7 로 다시 편다)."""
@@ -1057,8 +1060,12 @@ class MainWindow(QMainWindow):
             v.gl.doubleClicked.connect(self._canvas_double)
             v.fullscreenRequested.connect(self.toggle_fullscreen)
             v.shown.connect(self._model_shown)
+            left = v.tools["left"]      # 조작 막대가 없는 화면이라 3D 단추 줄에도 같은 단추
+            left.clicked.connect(lambda _c=False: self.toggle_left_panes())
+            left.customContextMenuRequested.connect(lambda _p: self._left_menu(left))
             self.stack.addWidget(v)
             self.model_view = v
+            self._sync_left_button()
         return self.model_view
 
     def _warm_models(self):
@@ -2511,6 +2518,7 @@ class MainWindow(QMainWindow):
             self.model_view.set_immersive(True)     # 3D 도 그림만: 단추·정보는 마우스를 움직일 때만
         self._root.removeWidget(self.controls)      # 레이아웃에서 빼 영상 크기를 바꾸지 않고 겹친다
         self.controls.hide()
+        self.controls.set_fullscreen(True)
         self.overlay.fullscreen = True              # 슬롯 라벨·테두리 숨김(OSD 만 남음)
         self.overlay.update()
         self.canvas.set_letterbox_black(True)       # 영상 바깥은 완전한 검정
@@ -2537,6 +2545,7 @@ class MainWindow(QMainWindow):
         for w in self._fs_hidden:
             w.show()
         self._fs_hidden = []
+        self.controls.set_fullscreen(False)
         self.overlay.fullscreen = False
         self.canvas.set_letterbox_black(False)
         self.setStyleSheet(theme.QSS)

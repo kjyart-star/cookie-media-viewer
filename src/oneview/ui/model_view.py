@@ -28,6 +28,7 @@ from ..model3d.worker import Loader
 from . import actions as AC
 from . import icons, theme
 from .combo import Combo as _Combo
+from .controls import left_panes_tip
 from .daemonpool import DaemonPool
 from .i18n import tr
 from .update_ui import log
@@ -778,6 +779,9 @@ class ModelView(QWidget):
         h.setContentsMargins(4, 4, 4, 4)
         h.setSpacing(2)
         self.tools = {}
+        left = self.tools["left"] = _tool("panel", True)    # 왼쪽 창 접기/펴기(연결은 main_window)
+        left.setContextMenuPolicy(Qt.CustomContextMenu)
+        h.addWidget(left)
         for key, ic, fn, chk in (("zoom_in", "m3d_plus", lambda: g.zoom_by(1.25), False), ("zoom_out", "m3d_minus", lambda: g.zoom_by(0.8), False),
                                  ("home", "home", g.home, False), ("fit", "m3d_fit", g.fit, False), ("grid", "m3d_grid", self.set_grid, True),
                                  ("spin", "m3d_spin", self.set_spin, True), ("info", "m3d_info", self.set_info, True),
@@ -894,6 +898,7 @@ class ModelView(QWidget):
         for k, aid in (("zoom_in", "zoom_in"), ("zoom_out", "zoom_out"), ("home", "m3d_home"), ("fit", "m3d_fit"), ("grid", "m3d_grid"),
                        ("spin", "m3d_spin"), ("info", "m3d_info"), ("full", "fullscreen")):
             self.tools[k].setToolTip(AC.tip(aid))
+        self.tools["left"].setToolTip(left_panes_tip())
         self.tools["help"].setToolTip(AC.plain_tip(tr("m3d.help"), tr("m3d.help.d")))
         for m, b in self.mode_btns.items():
             b.setToolTip(AC.plain_tip(tr(f"m3d.mode.{m}"), tr(f"m3d.mode.{m}.d"), AC.KM.first_key("m3d_shade")))
@@ -1204,6 +1209,7 @@ class ModelView(QWidget):
                 self.info.setAttribute(Qt.WA_NoMousePropagation)
             else:
                 self._lay.addWidget(self.info)
+        self.tools["left"].setVisible(not on)      # 전체 화면에는 접고 펼 왼쪽 창이 없다
         self.set_chrome(not on)
 
     def set_chrome(self, on: bool):
@@ -1304,6 +1310,11 @@ class ModelView(QWidget):
             w.setVisible(not narrow)
         self.b_mode.setVisible(narrow)
         self.modes.layout().activate()
+        n = len(self.tools)              # 좁으면 단추 폭을 줄여 아래 단추 줄이 잘리지 않게
+        side = max(20, min(28, (W - 2 * m - 8 - 2 * (n - 1)) // n))
+        for b in self.tools.values():
+            b.setFixedSize(side, 28)
+        self.bar.layout().activate()
         for w in self._over:
             w.adjustSize()
         self.modes.move(m, m)

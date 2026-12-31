@@ -97,6 +97,24 @@ jobs:
           uv run pytest -q tests/test_shellmenu.py tests/test_size_control.py
           uv run pytest -q tests/test_seqmode.py tests/test_size_control.py
 
+      - name: 왼쪽 창 단추 화면 캡처 (scripts/leftshots.py) - 눈으로 확인용
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        continue-on-error: true
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          QT_OPENGL: software
+        run: |
+          $env:PATH = "$PWD\build\libmpv;$env:PATH"
+          uv run python scripts/leftshots.py build/leftshots
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+        with:
+          name: left-panes-shots
+          path: build/leftshots
+          if-no-files-found: ignore
+
       - name: 켜진 채 또 켜기 - 실제 두 프로세스 (scripts/wintwocheck.py) - 실패하면 빌드 실패
         if: ${{ !cancelled() }}
         shell: pwsh

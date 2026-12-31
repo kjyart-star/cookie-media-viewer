@@ -182,8 +182,6 @@ def test_fullscreen_does_nothing(env):
         _pump()
         assert w.isFullScreen()
         _toggle(w)
-        w.controls.b_panel.click()      # 떠 있는 막대의 단추: 아무 일도 없고 표시도 그대로
-        _pump()
         assert _lit(w) == (not collapsed) and w.sidebar_want == w.panel_want == (not collapsed)
         w.toggle_fullscreen()
         _pump()
@@ -288,8 +286,8 @@ def test_minimum_window(env):
     assert _widths(w) == before
 
 
-def _right_click(w):
-    b = w.controls.b_panel
+def _right_click(w, b=None):
+    b = b or w.controls.b_panel
     at = b.rect().center()
     QApplication.sendEvent(b, QContextMenuEvent(QContextMenuEvent.Mouse, at, b.mapToGlobal(at)))
     _pump()
@@ -331,3 +329,78 @@ def test_tooltip(env, lang):
         assert KM.keys("left_panes_toggle") == ["Ctrl+\\"] and KM.first_key("left_panes_toggle") in tip
     finally:
         i18n.set_language("ko")
+
+
+def test_fullscreen_bar_has_no_panes_button(env):
+    w, _, _ = env
+    b = w.controls.b_panel
+    for _ in range(2):
+        w.toggle_fullscreen()
+        _pump()
+        w._fs_show_controls()
+        _pump()
+        ct = w.controls
+        assert ct.isVisible() and not b.isVisible()
+        assert abs(ct.b_play.geometry().center().x() - ct.width() / 2) <= 2
+        w.toggle_fullscreen()
+        _pump()
+        assert b.isVisible() and _lit(w)
+
+
+def _open_3d(w, media):
+    p = media / "t.stl"
+    p.write_text("solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n")
+    w._show_model(p)
+    _pump(200)
+    assert w._in_3d() and not w.controls.isVisible()
+    return w.model_view.tools["left"]
+
+
+def test_3d_button_collapses_and_restores(env):
+    w, media, _ = env
+    b = _open_3d(w, media)
+    assert b.isVisible() and b.isChecked() and b.x() == min(t.x() for t in w.model_view.tools.values())
+    assert b.toolTip() == w.controls.b_panel.toolTip()
+    for want in (False, True):
+        QTest.mouseClick(b, Qt.LeftButton)
+        _pump()
+        assert _shown(w) == (want, want) and b.isChecked() == want == _lit(w)
+    w.set_sidebar(False)
+    w.set_panel(False)      # 다른 길로 접어도 표시가 따라온다
+    _pump()
+    assert not b.isChecked()
+
+
+def test_3d_button_right_click_menu(env):
+    w, media, _ = env
+    b = _open_3d(w, media)
+    for aid in ("sidebar_toggle", "panel_toggle"):
+        m = _right_click(w, b)
+        assert m.isVisible() and m.actions() == [w.qact["sidebar_toggle"], w.qact["panel_toggle"]]
+        w.qact[aid].trigger()
+        m.close()
+        _pump()
+    assert _shown(w) == (False, False) and not b.isChecked()
+
+
+def test_3d_bar_fits_minimum_window(env):
+    w, media, _ = env
+    _open_3d(w, media)
+    w.resize(w.minimumWidth(), w.minimumHeight())
+    _pump(200)
+    v = w.model_view
+    assert all(t.isVisible() and v.bar.rect().contains(t.geometry()) for t in v.tools.values())
+    assert v.bar.x() >= 0 and v.bar.geometry().right() < v.gl.width(), (v.bar.geometry(), v.gl.width())
+
+
+def test_3d_fullscreen_hides_button(env):
+    w, media, _ = env
+    b = _open_3d(w, media)
+    w.toggle_fullscreen()
+    _pump()
+    w._fs_show_controls()
+    _pump()
+    assert w.model_view.bar.isVisible() and not b.isVisible()
+    w.toggle_fullscreen()
+    _pump()
+    assert b.isVisible() and b.isChecked()
