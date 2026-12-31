@@ -37,7 +37,10 @@ def child(work: Path, name: str, extra: int, args: list[str]):
 
     def claiming(wait):
         (work / f"claim-{name}").touch()
-        return claim(wait)
+        t0 = time.perf_counter()
+        got = claim(wait)
+        (work / f"waited-{name}").write_text(f"{time.perf_counter() - t0:.4f}")
+        return got
 
     M._claim_instance = claiming
     run = M.CookieApp.exec
@@ -119,11 +122,24 @@ def main() -> int:
         check("다시 켜면 두 창이 되살아남", windows_of("first", a), 2)
         b = start("second", str(media))
         check("켜진 채 파일을 열며 또 켬: 창 하나만", windows_of("second", b), 1)
+        waited = float((work / "waited-second").read_text())
+        print(f"{'PASS' if waited < 0.1 else 'FAIL'} 파일 더블클릭: 뮤텍스에서 기다린 시간 {waited:.3f}초 (0.1초 아래)", flush=True)
+        if waited >= 0.1:
+            failed.append("wait")
         stop("second", b)
         stop("first", a)
         c = start("after")
         check("둘 다 끈 뒤: 처음 것의 상태 그대로", windows_of("after", c), 2)
-        d = start("restart")                       # 업데이트 재시작: 옛 것이 막 끝나는 중
+        # 업데이트 재시작: 설치를 시작하며 표시를 남기고, 옛 것이 막 끝나는 중에 다시 켜진다
+        from PySide6.QtCore import QSettings
+
+        sys.path.insert(0, str(HERE.parent / "src"))
+        from oneview.updater import UPDATE_MARK
+
+        ini = QSettings(str(work / "cfg" / "oneview.ini"), QSettings.IniFormat)
+        ini.setValue(UPDATE_MARK, time.time())
+        ini.sync()
+        d = start("restart")
         wait_for(work / "claim-restart", d)
         stop("after", c)
         check("끝나는 중인 옛 프로세스를 기다렸다가 되살림", windows_of("restart", d), 2)

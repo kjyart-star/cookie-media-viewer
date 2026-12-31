@@ -351,6 +351,23 @@ def test_instance_waits_for_an_exiting_one(monkeypatch):
     assert M._claim_instance(wait=0.2)[1] is False
 
 
+def test_opening_a_file_never_waits_and_only_an_update_waits_long(tmp_path, monkeypatch):
+    from oneview import __main__ as M
+    from oneview.ui.settings import make_settings
+    from oneview.updater import UPDATE_MARK
+
+    monkeypatch.setenv("ONEVIEW_SETTINGS_DIR", str(tmp_path))
+    assert M._instance_wait(["a.mp4"]) == 0.0 and M._instance_wait([]) == 1.0
+    cfg = make_settings()
+    cfg.setValue(UPDATE_MARK, time.time())
+    cfg.sync()
+    assert M._instance_wait(["a.mp4"]) == 0.0
+    assert M._instance_wait([]) == 3.0 and M._instance_wait([]) == 1.0          # 표시는 한 번만
+    monkeypatch.setattr(M, "_create_mutex", lambda: (1, True))
+    monkeypatch.setattr(M.time, "sleep", lambda _s: pytest.fail("파일을 열 때는 기다리지 않는다"))
+    assert M._claim_instance(M._instance_wait(["a.mp4"]))[1] is False
+
+
 def test_quit_saves_even_without_changes(tmp_path, clips):     # noqa: F811
     run(tmp_path, f"""
 win.show_browser(Path({str(clips)!r})); assert wait(settled)

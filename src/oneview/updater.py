@@ -32,6 +32,7 @@ from . import APP_ID, app_version
 UPDATE_REPO = "kjyart-star/cookie-media-viewer"
 TIMEOUT = 15            # 초: 연결·읽기 한 번 기다리는 한도
 SUMS_NAME = "SHA256SUMS.txt"
+UPDATE_MARK = "update_restart"     # 설정 키: 업데이트 설치를 시작한 시각(다음 시작이 옛 프로세스를 더 기다린다)
 
 
 class UpdateError(Exception):

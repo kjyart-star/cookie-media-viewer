@@ -275,6 +275,8 @@ class UpdateController(QObject):
                 updater.launch_swap(p.app, p.new_app, p.path)
             else:
                 updater.launch_windows_installer(p.path)
+                self.win.cfg.setValue(updater.UPDATE_MARK, time.time())
+                self.win.cfg.sync()
         except Exception as e:  # noqa: BLE001
             self._failed("apply", str(e), dlg)
             return

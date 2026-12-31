@@ -98,6 +98,26 @@ def _claim_instance(wait: float):
         time.sleep(0.1)
 
 
+def _instance_wait(paths) -> float:
+    """옛 프로세스를 기다릴 시간. 파일을 넘겨받아 켜진 때는 0(여는 속도가 먼저: 있으면 바로 두 번째),
+    업데이트가 다시 켠 때(updater.UPDATE_MARK 표시)만 3초, 그 밖에는 1초."""
+    if paths:
+        return 0.0
+    from .ui.settings import make_settings
+    from .updater import UPDATE_MARK
+
+    cfg = make_settings()
+    if not cfg.contains(UPDATE_MARK):
+        return 1.0
+    try:
+        fresh = time.time() - float(cfg.value(UPDATE_MARK)) < 600
+    except (TypeError, ValueError):
+        fresh = False
+    cfg.remove(UPDATE_MARK)
+    cfg.sync()
+    return 3.0 if fresh else 1.0
+
+
 def wire_open(app, win, paths, first: bool = True):
     """Finder「다음으로 열기」·Dock(fileOpened)·명령행 인자를 뷰어로 잇는다(모두 open_paths -> 열린 뒤 자동 재생).
     끝냈던 상태(ui/session)를 먼저 되살리고, 없고 인자도 없으면 마지막 폴더의 Finder 화면.
@@ -140,8 +160,8 @@ def main() -> int:
 
         testmode.force_hide()
     paths = [a for a in args if not a.startswith("--")]
-    # 손잡이는 프로세스가 끝날 때까지 유지. 파일을 열며 켠 때는 짧게만 기다린다(이미 켜져 있는 것이 보통)
-    _mutex, first = _claim_instance(wait=0.0 if args[:1] == ["--qa"] else 1.0 if paths else 3.0)  # noqa: F841
+    # 손잡이는 프로세스가 끝날 때까지 유지
+    _mutex, first = _claim_instance(0.0 if args[:1] == ["--qa"] else _instance_wait(paths))  # noqa: F841
     app = make_app()
     if args[:1] == ["--qa"]:  # 숨은 옵션: 설치본 검수 `--qa <미디어 폴더> <출력 폴더>` (src/oneview/qa.py). 사용자 설정·캐시는 건드리지 않는다
         from . import qa
