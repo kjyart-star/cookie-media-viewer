@@ -29,6 +29,16 @@ EXCLUDES = [
 _dll = ROOT / "build" / "libmpv" / "libmpv-2.dll"
 BINARIES = [(str(_dll), ".")] if (not IS_MAC and _dll.exists()) else []
 
+# 자막 번역기(llama-server, scripts/fetch_llama.py 가 받아 둔 것). 맥은 PyInstaller 가 dylib 참조를 고치지 않게
+# build_mac.sh 가 빌드 뒤에 Contents/Resources/llama 로 복사한다. 윈도우는 llama 폴더에 VC 런타임까지 넣는다.
+_llama = ROOT / "build" / "llama"
+if not IS_MAC and _llama.exists():
+    import PySide6  # noqa: E402
+
+    BINARIES += [(str(f), "llama") for f in sorted(_llama.iterdir())]
+    BINARIES += [(str(f), "llama") for f in (Path(PySide6.__file__).parent / n for n in
+                 ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll")) if f.exists()]
+
 a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT / "src")],
@@ -36,7 +46,8 @@ a = Analysis(
     datas=[(certifi.where(), "certifi"), (str(ROOT / "src" / "oneview" / "assets"), "oneview/assets")]
     # Blender 가 파일로 읽어 실행하는 것들(묶음 속 바이트코드로는 안 된다)
     + [(str(ROOT / "src" / "oneview" / "model3d" / n), "oneview/model3d") for n in ("scene.py", "wire.py", "blender_dump.py")]
-    + [(str(ROOT / "docs" / "third-party.md"), "."), (str(ROOT / "docs" / "licenses" / "Apache-2.0.txt"), "licenses")],
+    + [(str(ROOT / "docs" / "third-party.md"), "."), (str(ROOT / "docs" / "licenses" / "Apache-2.0.txt"), "licenses"),
+       (str(ROOT / "docs" / "licenses" / "llama.cpp-MIT.txt"), "licenses")],
     hiddenimports=["PySide6.QtSvg", "PySide6.QtOpenGLWidgets", "OpenGL.platform.darwin", "OpenGL.platform.win32",
                    "oneview.qa", "oneview.updater", "oneview.migrate"],
     runtime_hooks=[str(ROOT / "packaging" / "rthook_libmpv.py")],

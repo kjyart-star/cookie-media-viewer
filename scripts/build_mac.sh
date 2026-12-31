@@ -37,6 +37,11 @@ done
 cp build/mpvlibs/libmpv.2.dylib build/mpvlibs/deps/* "$FW/"
 echo "   묶은 dylib: libmpv + 의존 $(ls build/mpvlibs/deps | wc -l | tr -d ' ')개"
 
+echo "== 자막 번역기(llama-server)"
+uv run python scripts/fetch_llama.py
+mkdir -p "$APP/Contents/Resources/llama"
+cp build/llama/* "$APP/Contents/Resources/llama/"
+
 echo "== 파인더 썸네일 확장"
 APPEX="$APP/Contents/PlugIns/CMVThumbnail.appex"
 APPEX_ENT=packaging/mac/thumbnail/thumbnail.entitlements
@@ -55,6 +60,7 @@ echo "   /opt/homebrew 참조 0개"
 echo "== ad-hoc 서명"
 # --deep 은 확장의 entitlements(샌드박스)를 지운다: 안쪽 라이브러리·바이너리 -> 확장 -> 앱(--deep 없이) 순서로 서명한다
 codesign --force --deep -s - "$APP"
+codesign --force -s - "$APP/Contents/Resources/llama/"*    # Resources 안의 실행 파일은 --deep 이 서명하지 않는다
 codesign --force -s - --entitlements "$APPEX_ENT" "$APPEX"
 codesign --force -s - "$APP"
 codesign --verify --deep --strict "$APP"
