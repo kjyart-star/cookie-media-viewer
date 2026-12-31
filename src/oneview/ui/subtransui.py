@@ -16,6 +16,7 @@ from .. import subtitles, subtrans
 from . import actions as AC
 from . import windows
 from .i18n import tr
+from .statuslayout import StatusLabel
 
 POLL_MS = 200
 RELOAD_EVERY = 1.5          # 화면 자막을 다시 읽는 가장 짧은 간격(초)
@@ -55,7 +56,7 @@ class Run:
 
 def setup(win):
     global _timer
-    lbl = QLabel("")
+    lbl = StatusLabel(steps=((5, None, True),))
     lbl.hide()
     lay = win.statusbar.layout()
     lay.insertWidget(lay.count() - 1, lbl)

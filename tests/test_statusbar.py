@@ -6,6 +6,7 @@ os.environ.setdefault("CMV_TEST_HIDE", "1")
 import pytest
 from PySide6.QtWidgets import QApplication
 
+from fontvariants import VARIANTS, font
 from oneview.ui.i18n import set_language, tr
 from oneview.ui.main_window import MainWindow
 
@@ -77,3 +78,61 @@ def test_wide_font_keeps_columns_in_place(tmp_path, monkeypatch, lang):
         assert len(xs) == 1, xs
     finally:
         set_language("ko")
+
+
+FULL = dict(zoom="100%", res="16384×16384", frame="10000 / 10000", fps="목표 23.976 / 실제 119.9fps",
+            note="화면에는 8192×8192 로 줄여 표시", seq="시퀀스 · [0001-10000] · 10000장 · 23.976fps", cache="캐시 8000/10000",
+            pix="1  (16000, 16000)   RGBA 255 255 255 255",
+            msg="1200개를 '아주 긴 이름의 대상 폴더 이름' 로 옮김 · Ctrl+Z 되돌리기")
+NAMES = ("zoom", "res", "frame", "fps", "note", "seq", "cache", "msg", "pix")
+
+
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_narrow_window_never_overlaps(tmp_path, monkeypatch, variant):
+    """창 최소 폭~1400: 상태줄 글 칸이 서로 겹치지 않고 밖으로 나가지 않으며, 프레임 번호는 다 보이고 안 흔들린다"""
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("ONEVIEW_SETTINGS_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("ONEVIEW_THUMB_DIR", str(tmp_path / "thumbs"))
+    with font(app, variant):
+        w = MainWindow()
+        for t in w.findChildren(type(w.sync._timer)):
+            t.stop()
+        w._size_status()
+        w.show()
+        low = w.minimumWidth()
+        for width in [*range(low, 1400, 20), 1400]:
+            w.resize(width, 700)
+            app.processEvents()
+            front = set()
+            for texts in (FULL, dict(zoom="100%", res="640×480", frame="1 / 9"), dict(FULL, msg="", pix="")):
+                for n in NAMES:
+                    getattr(w, f"st_{n}").setText(texts.get(n, ""))
+                w._trans_label.setText("번역 120/3000" if texts is FULL else "")
+                w._trans_label.setVisible(texts is FULL)
+                w.statusbar.layout().activate()
+                app.processEvents()
+                shown = [x for x in (*(getattr(w, f"st_{n}") for n in NAMES), w._trans_label)
+                         if x.isVisible() and x.text() and x.width() > 0]
+                boxes = sorted((x.x(), x.x() + x.width(), x.text()) for x in shown)
+                assert all(a[1] <= b[0] for a, b in zip(boxes, boxes[1:])), (variant, width, boxes)
+                assert boxes[0][0] >= 0 and boxes[-1][1] <= w.statusbar.width(), (variant, width, boxes)
+                f = w.st_frame
+                assert f.width() >= f.fontMetrics().horizontalAdvance(f.text()), (variant, width, f.width())
+                front.add((w.st_res.x(), f.x()))
+            assert len(front) == 1, (variant, width, front)
+        w.close()
+
+
+def test_long_notice_is_elided_not_cut_off_in_thumbnail_screen(win, tmp_path):
+    """썸네일 화면(앞 칸을 접은 상태)의 긴 알림: 원래 글은 그대로 두고 화면에는 창 안에 줄여 보인다"""
+    app, w = win
+    w.show_browser(tmp_path)
+    w.resize(w.minimumWidth(), 700)
+    app.processEvents()
+    long = FULL["msg"] * 4
+    w.say(long)
+    w.statusbar.layout().activate()
+    app.processEvents()
+    assert w.st_msg.text() == long
+    assert w.st_msg.geometry().right() < w.statusbar.width() and w.st_msg.width() > w.statusbar.width() / 2
+    assert w.st_msg.shown_text().endswith("…")

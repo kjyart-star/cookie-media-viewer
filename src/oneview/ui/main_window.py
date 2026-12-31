@@ -40,6 +40,7 @@ from .movectl import MoveController
 from .overlay import SlotOverlay
 from .panehandle import PaneHandle
 from .seqcachectl import SeqCacheController
+from .statuslayout import StatusLabel, StatusLayout
 from .update_ui import UpdateController
 from .settings import as_bool, as_float, as_int, make_settings
 
@@ -219,22 +220,21 @@ class MainWindow(QMainWindow):
         self.statusbar = QWidget()
         self.statusbar.setObjectName("statusbar")
         self.statusbar.setFixedHeight(22)
-        h = QHBoxLayout(self.statusbar)
+        h = StatusLayout(self.statusbar)
         h.setContentsMargins(10, 0, 10, 0)
         h.setSpacing(16)
-        self.st_msg = QLabel("")
-        self.st_zoom = QLabel("")
-        self.st_res = QLabel("")
-        self.st_fps = QLabel("")
-        self.st_note = QLabel("")     # 축소 렌더·GL 한계 안내(해상도 칸에 붙이면 뒤의 프레임 번호가 밀린다)
-        self.st_seq = QLabel("")
-        self.st_cache = QLabel("")
-        self.st_frame = QLabel("")
-        self.st_pix = QLabel("")
+        # 좁을 때 줄이는 순서(steps): 픽셀 값 → 시퀀스 → 캐시 → 알림(줄임표) → 번역 → 축소 안내 → fps → 알림
+        self.st_msg = StatusLabel(40, ((4, 160, False), (8, 0, False)))
+        self.st_msg.setObjectName(StatusLayout.STRETCH)
+        self.st_zoom = StatusLabel()
+        self.st_res = StatusLabel()
+        self.st_fps = StatusLabel(steps=((7, None, True),))
+        self.st_note = StatusLabel(steps=((6, 90, True),))     # 축소 렌더·GL 한계 안내(해상도 칸에 붙이면 뒤의 프레임 번호가 밀린다)
+        self.st_seq = StatusLabel(230, ((2, 90, True),))
+        self.st_cache = StatusLabel(steps=((3, None, True),))
+        self.st_frame = StatusLabel()
+        self.st_pix = StatusLabel(250, ((1, None, True),))
         self.st_pix.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.st_msg.setMinimumWidth(40)
-        self.st_seq.setMinimumWidth(230)
-        self.st_pix.setMinimumWidth(250)
         h.addWidget(self.st_zoom)
         h.addWidget(self.st_res)
         h.addWidget(self.st_frame)    # 앞 두 칸은 폭이 고정이라 어느 파일에서나 같은 자리
@@ -242,7 +242,7 @@ class MainWindow(QMainWindow):
         h.addWidget(self.st_note)
         h.addWidget(self.st_seq)
         h.addWidget(self.st_cache)
-        h.addWidget(self.st_msg, 1)
+        h.addWidget(self.st_msg)
         h.addWidget(self.st_pix)
 
     def _size_status(self):
@@ -256,7 +256,7 @@ class MainWindow(QMainWindow):
         self._frame_w = width(self.st_frame, 96, "00000 / 00000")
         self._fps_w = width(self.st_fps, 150, tr("st.fps_live", t="23.976", m="119.9"), tr("st.fps_target", t="23.976"))
         self.st_frame.setMinimumWidth(self._frame_w)
-        self.st_fps.setMinimumWidth(self._fps_w)
+        self.st_fps.reserve = self._fps_w
 
     def _build_modebar(self):
         """위쪽 전환 줄: 「뷰어」(탐색·뷰어 화면) / 「보드」 두 버튼. 뷰어↔썸네일 전환은 화면 안에서(클릭 열기·더블클릭/Esc 복귀)"""
@@ -1872,7 +1872,7 @@ class MainWindow(QMainWindow):
         self.st_note.setToolTip(tip if note else "")
         still = bool(p) and p.has_media and p.frame_count <= 1
         self._status_fps(p, still)
-        self.st_fps.setMinimumWidth(self._fps_w if self.st_fps.text() else 0)   # 이미지: 빈 fps 칸이 축소 안내를 멀리 밀지 않게
+        self.st_fps.reserve = self._fps_w if self.st_fps.text() else 0   # 이미지: 빈 fps 칸이 축소 안내를 멀리 밀지 않게
         ftext = getattr(self, "_frame_text", "")
         last = ftext.rsplit(" ", 1)[-1]   # 가장 긴 번호(끝/끝) 폭을 잡아 두어 번호가 커져도 옆 글이 밀리지 않게
         fm = self.st_frame.fontMetrics()
