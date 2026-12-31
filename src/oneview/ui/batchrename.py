@@ -6,7 +6,7 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractTableModel, QItemSelectionModel, QModelIndex, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QCheckBox, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
     QMessageBox, QPushButton, QSpinBox, QTableView, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -15,6 +15,7 @@ from ..canvas import MAX_SLOTS
 from ..media import Sequence, detect_sequence, disp, group_sequences
 from . import actions as AC
 from . import fileops, theme
+from .combo import Combo
 from .entries import FolderPrefs, _as_list, seq_id
 from .i18n import tr
 from .seqfps import SeqFpsMemory
@@ -104,7 +105,7 @@ class RenameDialog(QDialog):
 
         self.tabs = QTabWidget()
         self.base = _tip(QLineEdit(R.nfc(base)), "bn.base")
-        self.sep = _tip(QComboBox(), "bn.sep")
+        self.sep = _tip(Combo(), "bn.sep")
         for text, v in (("_", "_"), (".", "."), ("-", "-"), (tr("bn.sep.space"), " "), (tr("bn.sep.none"), "")):
             self.sep.addItem(text, v)
         self.sep.setCurrentIndex(max(0, self.sep.findData(sep)))
@@ -132,7 +133,7 @@ class RenameDialog(QDialog):
         page([(tr("bn.find"), self.find), (tr("bn.repl"), self.repl), ("", self.case),
               (tr("bn.prefix"), self.prefix), (tr("bn.suffix"), self.suffix)], "bn.tab.replace")
 
-        self.ext = _tip(QComboBox(), "bn.ext")
+        self.ext = _tip(Combo(), "bn.ext")
         for v in ("keep", "lower", "upper"):
             self.ext.addItem(tr(f"bn.ext.{v}"), v)
         extf = QFormLayout()

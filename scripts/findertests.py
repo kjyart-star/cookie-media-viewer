@@ -62,8 +62,8 @@ def run(ctx: dict):
     b.combo_sort.setCurrentIndex(0)
     b.combo_sort.activated.emit(0)
     pump(100)
-    check("목록: 콤보로 이름순 → 열 머리가 따라감", b.sort_key == "name" and "↓" in b.hdr_model.headerData(0, Qt.Horizontal)
-          and "↓" not in b.hdr_model.headerData(3, Qt.Horizontal))
+    check("목록: 콤보로 이름 고르면 이름 오름차순 → 열 머리가 따라감", b.sort_key == "name" and not b.sort_desc
+          and "↑" in b.hdr_model.headerData(0, Qt.Horizontal) and "↓" not in b.hdr_model.headerData(3, Qt.Horizontal))
     b.set_sort("name", False)
     pump(100)
 
