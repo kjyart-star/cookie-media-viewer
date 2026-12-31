@@ -1735,7 +1735,8 @@ class MainWindow(QMainWindow):
 
     def say(self, msg: str):
         self.st_msg.setText(msg)
-        QTimer.singleShot(4000, lambda m=msg: self.st_msg.setText("") if self.st_msg.text() == m else None)
+        # self 를 걸어 두면 창이 먼저 없어져도 부르지 않는다(닫힌 「새 창」)
+        QTimer.singleShot(4000, self, lambda m=msg: self.st_msg.setText("") if self.st_msg.text() == m else None)
 
     def _layout_changed(self, name):
         self.controls.set_layout_checked(name)
