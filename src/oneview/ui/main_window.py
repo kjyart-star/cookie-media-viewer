@@ -38,7 +38,6 @@ from .filepanel import MIME, FilePanel
 from .framegrab import FrameGrab
 from .movectl import MoveController
 from .overlay import SlotOverlay
-from .panehandle import PaneHandle
 from .seqcachectl import SeqCacheController
 from .statuslayout import StatusLabel, StatusLayout
 from .update_ui import UpdateController
@@ -50,6 +49,7 @@ ASPECT_IDS = {"source": "aspect_src", "16:9": "aspect_169", "4:3": "aspect_43", 
 CROP_IDS = {"none": "crop_none", "16:9": "crop_169", "4:3": "crop_43", "1:1": "crop_11",
             "2.35:1": "crop_235", "9:16": "crop_916"}
 RECENT_MAX = 10
+LEFT_MEMORY = "left_memory"   # 왼쪽 창을 모두 접기 직전에 켜져 있던 창("sidebar panel")
 POLICIES = ("always", "ask", "never")
 SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub *.smi *.idx"
 ALT_ARROW_NAV = sys.platform == "win32"   # Alt+←/→ = 뒤로·앞으로(맥의 ⌥←/→ 는 프레임 이동 등이라 그대로)
@@ -181,7 +181,6 @@ class MainWindow(QMainWindow):
         box.setLayout(root)
         self.setCentralWidget(box)
         self._size_status()      # 창에 넣은 뒤에 재야 상태줄 글꼴(창 QSS)로 잰다
-        self.pane_handle = PaneHandle(self, box)        # 왼쪽 창 모두 접기/펴기 손잡이
         self.canvas.installEventFilter(self)
         self.canvas.wheel_volume = self._wheel_volume
         self._key_repeat = False   # 지금 처리 중인 키가 꾹 누름 반복인가
@@ -540,7 +539,8 @@ class MainWindow(QMainWindow):
         ct.fullscreenRequested.connect(self.toggle_fullscreen)
         ct.compactRequested.connect(self.compact.toggle)
         ct.b_cache.clicked.connect(lambda _c=False: self.toggle_seq_cache())
-        ct.panelToggled.connect(self.set_panel)
+        ct.leftPanesRequested.connect(self.toggle_left_panes)
+        ct.b_panel.customContextMenuRequested.connect(lambda _p: self._left_menu())
         ct.browserRequested.connect(self.toggle_browser)
         ct.swapRequested.connect(lambda: self.swap_slots(0, 1))
         ct.linkToggled.connect(self.set_link_play)
@@ -651,7 +651,45 @@ class MainWindow(QMainWindow):
         pw = self._panel_w if not self.panel.isHidden() else 0
         total = max(self.splitter.width(), 600)
         self.splitter.setSizes([sw, pw, max(100, total - sw - pw - self.splitter.handleWidth() * (bool(sw) + bool(pw)))])
-        self.pane_handle.sync(fs)
+        self._sync_left_button()
+
+    # ---- 왼쪽 창 모두 접기/펴기(조작 막대의 b_panel) ----
+    def left_collapsed(self) -> bool:
+        """지금 화면에서 보일 왼쪽 창이 하나도 없는가(썸네일 화면에는 사이드바만 있다)"""
+        return not (self.sidebar_want or (self.mode == "viewer" and self.panel_want))
+
+    def toggle_left_panes(self):
+        """보드·전체 화면·간략히 보기에서는 아무 일도 하지 않는다"""
+        if self.mode != "board" and not self._floating and not self.isFullScreen():
+            if not self.left_collapsed():
+                was = [n for n, on in (("sidebar", self.sidebar_want), ("panel", self.panel_want)) if on]
+                self.cfg.setValue(LEFT_MEMORY, " ".join(was))
+                if self.sidebar_want:
+                    self.set_sidebar(False)
+                if self.panel_want:
+                    self.set_panel(False)
+            else:
+                was = str(self.cfg.value(LEFT_MEMORY, "") or "").split() or ["sidebar", "panel"]
+                self.cfg.remove(LEFT_MEMORY)
+                if "panel" in was:
+                    self.set_panel(True)
+                if "sidebar" in was or self.mode != "viewer":   # 썸네일 화면에서 눌렀는데 아무것도 안 나오면 안 된다
+                    self.set_sidebar(True)
+        self._sync_left_button()    # 눌러서 뒤집힌 단추의 켜짐 표시를 되돌린다
+
+    def _sync_left_button(self):
+        """켜짐 = 왼쪽 창이 하나라도 있음"""
+        self.controls.b_panel.setChecked(not self.left_collapsed())
+
+    def _left_menu(self):
+        """b_panel 오른쪽 클릭: 하나씩 접고 편다(보기 메뉴와 같은 동작)"""
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        m.addAction(self.act_sidebar)
+        m.addAction(self.act_panel)
+        m.setAttribute(Qt.WA_DeleteOnClose)
+        self._left_popup = m
+        m.popup(self.controls.b_panel.mapToGlobal(QPoint(0, -m.sizeHint().height())))     # 조작 막대가 화면 아래라서 위로
 
     def _split_moved(self, _pos, _idx):
         """손잡이를 끌어 폭을 바꾼다. 사이드바를 끝까지 끌면 접힌 것으로 본다(단추·Tab·F7 로 다시 편다)."""
@@ -2437,9 +2475,6 @@ class MainWindow(QMainWindow):
         self.panel.setVisible(bool(on) and self.mode == "viewer" and not self.compact.on)
         self._layout_split()
         self.act_panel.setChecked(bool(on))
-        self.controls.b_panel.blockSignals(True)
-        self.controls.b_panel.setChecked(bool(on))
-        self.controls.b_panel.blockSignals(False)
 
     @property
     def sidebar_want(self) -> bool:
@@ -2492,7 +2527,6 @@ class MainWindow(QMainWindow):
             self._fs_window(True)
         self._fs_hide_cursor()                      # 처음에는 커서도 숨김(마우스를 움직이면 나타남)
         self._fs_place()
-        self.pane_handle.place()
 
     def _fs_leave(self):
         self._fs_on = False

@@ -164,7 +164,6 @@ class CompactView(QObject):
         w._root.removeWidget(w.controls)      # 레이아웃에서 빼 영상 위에 겹친다
         w.controls.hide()
         w.overlay.fullscreen = True           # 파일 이름표·칸 테두리 숨김
-        w.pane_handle.hide()
         c.set_letterbox_black(True)
         for x in (w.centralWidget(), w.splitter, w.stack):
             x.setMinimumSize(1, 1)            # 숨은 화면(썸네일)의 최소 크기가 창을 붙잡지 않게
@@ -225,7 +224,6 @@ class CompactView(QObject):
         def settle():     # 창 크기가 자리 잡은 뒤에 왼쪽 창 폭을 다시
             if not self.on and [not x.isHidden() for x in (w.browser.sidebar, w.panel)] == sv["shown"]:
                 w.splitter.setSizes(sv["split"])
-                w.pane_handle.place()
         settle()
         QTimer.singleShot(0, settle)
         if self._sources() == sv["sources"]:

@@ -1284,6 +1284,7 @@ STR: dict[str, tuple[str, str]] = {
     "act.sidebar_toggle.d": ("썸네일·뷰어 화면 왼쪽의 폴더 사이드바(최근·즐겨찾기·위치·폴더 트리)를 접거나 폅니다. 누르면 썸네일 화면으로 돌아가 그 폴더를 보여 줍니다.", "Show or hide the folder sidebar (recent, favorites, locations, folder tree) on the left of the thumbnails and viewer. Picking a folder returns to the thumbnails."),
     "act.left_panes_toggle": ("왼쪽 창 모두 숨기기/보이기", "Hide/Show Left Panes"),
     "act.left_panes_toggle.d": ("폴더 사이드바와 파일 목록을 한 번에 접거나 폅니다.", "Hide or show the folder sidebar and file list together."),
+    "ctl.panes.menu": ("오른쪽 클릭: 하나씩 고르기", "Right-click: choose one by one"),
     "act.sidebar_list": ("폴더 바로가기", "Folder Shortcuts"),
     "act.sidebar_list.d": ("최근 폴더·즐겨찾기·위치를 누르면 그 폴더로 갑니다. 폴더를 끌어다 놓으면 즐겨찾기에 더하고, 우클릭으로 뺍니다. 구역 이름을 누르면 접힙니다.", "Click a recent folder, favorite or location to go there. Drop a folder here to add it to favorites; right-click to remove. Click a section title to fold it."),
     "act.sidebar_tree": ("폴더 트리", "Folder Tree"),

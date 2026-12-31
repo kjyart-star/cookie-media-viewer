@@ -219,7 +219,7 @@ class ControlBar(QWidget):
     frameInputRequested = Signal()   # 현재 위치 글의 프레임 숫자를 눌렀다
     fullscreenRequested = Signal()
     compactRequested = Signal()      # 「간략히 보기」 켜기/끝내기 단추
-    panelToggled = Signal(bool)
+    leftPanesRequested = Signal()    # 왼쪽 창 모두 접기/펴기 단추
     speedChanged = Signal(float)
     volumeChanged = Signal(int)
     muteToggled = Signal(bool)
@@ -257,7 +257,8 @@ class ControlBar(QWidget):
         top.addWidget(self.lbl_tot)
 
         # ---- 2줄: 버튼 ----
-        self.b_panel = tool("panel", checkable=True)
+        self.b_panel = tool("panel", checkable=True)   # 왼쪽 창 모두 접기/펴기, 오른쪽 클릭은 하나씩(연결은 main_window)
+        self.b_panel.setContextMenuPolicy(Qt.CustomContextMenu)
         self.b_browser = tool("browser")
         self.b_first = tool("first")
         self.b_back = tool("step_back")
@@ -395,7 +396,7 @@ class ControlBar(QWidget):
         self.spin_fps.presetChosen.connect(self._fps_chosen)
         self.b_full.clicked.connect(self.fullscreenRequested)
         self.b_compact.clicked.connect(lambda _c=False: self.compactRequested.emit())
-        self.b_panel.toggled.connect(self.panelToggled)
+        self.b_panel.clicked.connect(lambda _c=False: self.leftPanesRequested.emit())
         self.b_browser.clicked.connect(self.browserRequested)
         self.b_color.clicked.connect(self.show_color)
         self._size_labels()
@@ -404,7 +405,8 @@ class ControlBar(QWidget):
     def retranslate(self):
         """풍선·글을 현재 언어와 단축키로 다시 쓴다(동작 표 기준)."""
         T = AC.tip
-        self.b_panel.setToolTip(T("panel_toggle"))
+        left = AC.BY_ID["left_panes_toggle"]
+        self.b_panel.setToolTip(AC.plain_tip(left.name, f"{left.desc} {tr('ctl.panes.menu')}", AC.KM.first_key(left.id)))
         self.b_browser.setToolTip(T("browser_toggle"))
         self.b_first.setToolTip(T("seek_start"))
         self.b_back.setToolTip(T("step_back"))

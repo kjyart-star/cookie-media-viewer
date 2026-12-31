@@ -1136,6 +1136,7 @@ STR: dict[str, str] = {
     "fav.applications": "应用程序",
     "act.left_panes_toggle": "显示/隐藏左侧全部面板",
     "act.left_panes_toggle.d": "同时折叠或展开文件夹侧边栏和文件列表。",
+    "ctl.panes.menu": "右键单击：逐个选择",
     "act.sidebar_toggle": "文件夹侧边栏",
     "act.sidebar_toggle.d": "折叠或展开缩略图、查看器画面左侧的文件夹侧边栏（最近、收藏夹、位置、文件夹树）。选择文件夹后会返回缩略图画面并显示该文件夹。",
     "act.sidebar_list": "文件夹快捷方式",

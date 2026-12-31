@@ -91,12 +91,12 @@ def near(a: QRect, b: QRect, tol=3):
 
 def layout_state():
     return {"geo": w.geometry().getRect(), "split": w.splitter.sizes(), "canvas": c.geometry().getRect(),
-            "vis": [x.isVisible() for x in (w.menuBar(), w.modebar, w.browser.sidebar, w.panel, w.statusbar, w.controls, w.pane_handle)],
+            "vis": [x.isVisible() for x in (w.menuBar(), w.modebar, w.browser.sidebar, w.panel, w.statusbar, w.controls)],
             "zoom": round(c.zoom_percent, 1), "min": w.minimumSize().toTuple(), "frameless": bool(w.windowHandle().flags() & Qt.FramelessWindowHint)}
 
 
 def hidden_all():
-    return not any(x.isVisible() for x in (w.menuBar(), w.modebar, w.browser.sidebar, w.panel, w.statusbar, w.pane_handle))
+    return not any(x.isVisible() for x in (w.menuBar(), w.modebar, w.browser.sidebar, w.panel, w.statusbar))
 
 
 def move_over(widget, pos: QPoint):

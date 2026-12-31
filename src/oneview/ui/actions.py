@@ -259,7 +259,7 @@ ACTIONS: list = [
     A("labels", "view", lambda w: w.toggle_labels(), check="toggle"),
     A("panel_toggle", "view", lambda w: w.set_panel(not w.panel_want), check="toggle"),
     A("sidebar_toggle", "view", lambda w: w.set_sidebar(not w.sidebar_want), check="toggle"),
-    A("left_panes_toggle", "view", lambda w: w.pane_handle.toggle()),
+    A("left_panes_toggle", "view", lambda w: w.toggle_left_panes()),
     A("panel_thumbs", "view", lambda w: w.set_panel_thumbs(not w.panel.thumbs_on), check="toggle"),
     A("panel_view_list", "view/panelview", lambda w: w.panel.br.set_view_mode("list"), check="panelview"),
     A("panel_view_small", "view/panelview", lambda w: w.panel.br.set_view_mode("small"), check="panelview"),
