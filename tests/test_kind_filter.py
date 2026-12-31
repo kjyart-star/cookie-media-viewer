@@ -6,6 +6,7 @@ os.environ.setdefault("CMV_TEST_HIDE", "1")
 import time
 
 import pytest
+from fontvariants import VARIANTS, font
 from PySide6.QtWidgets import QApplication
 
 from oneview.ui import browser as B
@@ -126,16 +127,37 @@ def test_empty_message_names_the_reason(env):
     assert b.empty.text() == tr("br.empty")
 
 
-def test_seq_mode_hides_buttons_and_restores(env):
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_seq_mode_hides_buttons_and_restores(env, variant):
     b, settle, _ = env
-    _pick(b, "video")
-    b.set_seq_only(True)
-    settle()
-    assert b.kindw.isHidden() and _kinds(b) == ["folder", "seq"]
-    b.set_seq_only(False)
-    settle()
-    assert not b.kindw.isHidden() and _on(b) == ["video"]
-    assert _kinds(b) == ["folder", "seq", "video"]
+    app = QApplication.instance()
+    with font(app, variant):
+        b.retranslate()
+        b.show()
+        _pick(b, "video")
+        for width in (494, 320):       # 좁아서 종류 단추가 따로 줄로 빠진 상태에서 켜는 경우도
+            b.resize(width, 600)
+            app.processEvents()
+        b.set_seq_only(True)
+        settle()
+        assert b.kindw.isHidden() and _kinds(b) == ["folder", "seq"]
+        for width in (1400, 700, 560, 494, 420, 360, 320, 500, 900):     # 어느 폭·줄 배치에서도 숨은 채로
+            b.resize(width, 600)
+            app.processEvents()
+            assert b.kindw.isHidden() and b.chk_seq.isHidden(), width
+        for kind in ("table", "grid"):
+            b.set_view_kind(kind)
+            app.processEvents()
+            assert b.kindw.isHidden() and b.chk_seq.isHidden(), kind
+        b.set_view_kind("table")
+        for width in (320, 494, 1400):      # 목록 보기에서는 크기 조절·파일명 표시도 숨은 채로
+            b.resize(width, 600)
+            app.processEvents()
+            assert b.slider.isHidden() and b.lbl_size.isHidden() and b.chk_names.isHidden(), width
+        b.set_seq_only(False)
+        settle()
+        assert not b.kindw.isHidden() and not b.chk_seq.isHidden() and _on(b) == ["video"]
+        assert _kinds(b) == ["folder", "seq", "video"]
 
 
 def test_four_languages(env):
