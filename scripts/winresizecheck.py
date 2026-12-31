@@ -73,7 +73,15 @@ def child(state: str):
                 QSurfaceFormat.setDefaultFormat(f)
         entry.QSurfaceFormat = Fmt
     app = entry.make_app(sys.argv[:1])
+    from oneview.sync import SyncController
+    from oneview.ui import timefmt
     from oneview.ui.main_window import MainWindow
+
+    if state == "play":
+        # 끄는 중의 화면과 기준 화면은 찍는 때가 달라, 재생 따라 바뀌는 표시는 배치가 같아도 다르게 보인다.
+        # 재생은 그대로 두고 타임바·시간·프레임 번호·실측 fps 가 읽는 값만 고정한다(그 자리는 계속 비교한다).
+        SyncController.frame = property(lambda _s: 45)
+        timefmt.fps_text = lambda target, *_a, **_k: ("live", f"{target:g}", "24.0")
 
     media = tmp / "media"           # 재생은 같은 그림 90장: 프레임이 바뀌어도 기준 화면과 비교할 수 있다
     media.mkdir()
@@ -106,7 +114,11 @@ def child(state: str):
     win.show()
     win.activateWindow()
 
+    seen: set[int] = set()          # 교체된 화면들의 실제 재생 프레임(표시를 고정해도 재생은 도는지 로그로 본다)
+
     def swapped():
+        if state == "play" and (p := win.canvas.player(0)) is not None:
+            seen.add(p.frame)
         if sized:
             delay.append((now() - sized[0]) * 1000)
             sized.clear()
@@ -126,6 +138,9 @@ def child(state: str):
 
     def commands():
         for _ in sys.stdin:
+            if state == "play":
+                print(f"지난 재생 프레임 {len(seen)}종", flush=True)
+                seen.clear()
             print("DELAY", json.dumps(delay), flush=True)
             delay.clear()
         os._exit(0)
@@ -151,6 +166,7 @@ gdi32.BitBlt.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 4 + [ctypes.c_void_
 SW, SH = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 EDGES = {"R": (1, 0), "B": (0, 1), "L": (-1, 0), "T": (0, -1), "BR": (1, 1), "TL": (-1, -1)}
 AMP, STEP = 64, 8
+OUT = Path(__file__).resolve().parents[1] / "build" / "qa_out" / "winresize"      # 워크플로가 qa-windows-exe 로 올리는 곳
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -234,8 +250,18 @@ def drag(cam, hwnd, edge):
     return shots, sizes
 
 
-def flickers(cam, hwnd, shots, sizes) -> tuple[int, float]:
-    """(기준과 다른 화면 수, 가장 나쁜 화면에서 다른 점의 비율)"""
+def save_worst(name: str, img, ref):
+    """실패 원인 보기: 가장 나쁜 화면·가장 가까운 기준 화면·다른 점을 빨갛게 칠한 그림"""
+    from PIL import Image
+    OUT.mkdir(parents=True, exist_ok=True)
+    mark = ref.copy()
+    mark[np.abs(img - ref).max(2) > 28] = (0, 0, 255)          # 화면은 BGR
+    for kind, a in (("worst", img), ("ref", ref), ("diff", mark)):
+        Image.fromarray(a[:, :, ::-1].astype(np.uint8)).save(OUT / f"{name}-{kind}.png")
+
+
+def flickers(cam, hwnd, shots, sizes) -> tuple[int, float, tuple | None]:
+    """(기준과 다른 화면 수, 가장 나쁜 화면에서 다른 점의 비율, (그 화면, 가장 가까운 기준) 또는 None)"""
     mouse(1, 2, SH - 2)
     still = {}
     for r in {s[1] for s in sizes}:
@@ -245,14 +271,15 @@ def flickers(cam, hwnd, shots, sizes) -> tuple[int, float]:
     home = sizes[0][1]
     user32.SetWindowPos(hwnd, None, home[0], home[1], home[2] - home[0], home[3] - home[1], 0x0014)
     time.sleep(0.2)
-    bad, worst = 0, 0.0
+    bad, worst, pair = 0, 0.0, None
     for t, img in shots:
         k = max((i for i, s in enumerate(sizes) if s[0] <= t + 0.004), default=0)
         near = {sizes[i][1] for i in range(max(0, k - 4), min(len(sizes), k + 2))}
-        share = min(float((np.abs(img - still[r]).max(2) > 28).mean()) for r in near)
+        share, ref = min(((float((np.abs(img - still[r]).max(2) > 28).mean()), still[r]) for r in near), key=lambda x: x[0])
         bad += share > 0.004
-        worst = max(worst, share)
-    return bad, worst
+        if share > worst:
+            worst, pair = share, (img, ref)
+    return bad, worst, pair
 
 
 def spawn(*extra):
@@ -289,13 +316,15 @@ def main() -> int:
                     p.stdin.write("delay\n")
                     p.stdin.flush()
                     d = sorted(json.loads(read_until(p, "DELAY")))
-                    bad, worst = flickers(cam, hwnd, shots, sizes)
+                    bad, worst, pair = flickers(cam, hwnd, shots, sizes)
                     moved = len({s[1] for s in sizes})
                     ok = moved >= 5 and (bad > 0) == flash
                     print(f"{'PASS' if ok else 'FAIL'} {state} {'대조(흰 번쩍임)' if flash else '앱 그대로'} {edge}: 화면 {len(shots)}장 중 깜박임 {bad}장"
-                          f"(최대 {worst:.0%}), 거친 크기 {moved}개" + (f", 크기 변경 -> 화면 교체 중앙값 {d[len(d) // 2]:.0f}ms·최대 {d[-1]:.0f}ms" if d else ""), flush=True)
+                          f"(최대 {worst:.2%}), 거친 크기 {moved}개" + (f", 크기 변경 -> 화면 교체 중앙값 {d[len(d) // 2]:.0f}ms·최대 {d[-1]:.0f}ms" if d else ""), flush=True)
                     if not ok:
                         fails.append(f"{state} {edge} {'대조' if flash else ''}")
+                        if pair:
+                            save_worst(f"{state}-{edge}{'-flash' if flash else ''}", *pair)
                 p.stdin.close()
                 p.wait(20)
     finally:
