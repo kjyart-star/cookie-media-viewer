@@ -144,6 +144,7 @@ WIN = {
     "board_draw_thicker": "]",
     "browser_rename": "F2",
     "browser_trash": "Delete",
+    "file_undo": "Ctrl+Z",               # 썸네일 화면: 옮기기 되돌리기(그 밖의 화면의 Ctrl+Z 는 좌우 뒤집기)
     "browser_refresh": "F5",
     "browser_hidden": "Ctrl+H",
     "browser_path_edit": "Ctrl+L",
@@ -306,6 +307,7 @@ MAC = {
     "board_draw_thinner": "[",
     "board_draw_thicker": "]",
     "browser_trash": "Ctrl+Backspace",   # ⌘⌫ (이름 바꾸기는 Return 이 뷰어 전체화면 키와 겹쳐 키 없음: 우클릭 메뉴로)
+    "file_undo": "Ctrl+Z",               # ⌘Z
     "browser_hidden": "Ctrl+Shift+.",
     "browser_path_edit": "Ctrl+L",
     "browser_new_tab": "Ctrl+T",

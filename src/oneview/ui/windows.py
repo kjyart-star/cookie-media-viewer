@@ -53,7 +53,8 @@ def no_ask():
 
 def confirm_all() -> bool:
     """모든 창의 저장 안 된 보드를 차례로 묻는다. 하나라도 취소면 False"""
-    return all(w.boards.confirm_all() for w in all_windows())
+    return (all(w.mover.may_close("quit") for w in all_windows())      # 파일을 옮기는 중이면 먼저 묻는다
+            and all(w.boards.confirm_all() for w in all_windows()))
 
 
 def close_all():

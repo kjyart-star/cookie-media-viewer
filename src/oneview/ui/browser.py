@@ -1120,6 +1120,7 @@ def tab_close_button(tip: str, fn) -> QToolButton:
 # ================= 브라우저 =================
 class Browser(QWidget):
     batchRenameRequested = Signal()
+    moveRequested = Signal()             # 우클릭 「다른 폴더로 옮기기…」(고른 항목)
     openRequested = Signal(object)       # Entry
     compareRequested = Signal(list)      # [Entry]
     viewerRequested = Signal()
@@ -2275,6 +2276,8 @@ class Browser(QWidget):
         a.setToolTip(T("browser_rename"))
         if not self.compact and (len(sel) > 1 or its_seq):
             m.addAction(tr("br.menu.batch_rename"), self.batchRenameRequested.emit).setToolTip(T("batch_rename"))
+        if not self.compact:
+            m.addAction(tr("br.menu.move"), self.moveRequested.emit).setToolTip(T("browser_move"))
         a = m.addAction(tr("br.menu.trash"), self.trash_selected)
         a.setToolTip(T("browser_trash"))
         self._menu_obj = m
