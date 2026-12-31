@@ -10,6 +10,12 @@ from .media import Sequence
 
 TICK_MS = 100
 REV_MS = 16  # 역재생 시 시퀀스를 직접 탐색하는 주기
+# 긴 영상을 빠르게 훑을 때만 키프레임 탐색(정확 탐색은 키프레임부터 디코드해 와야 해서 그림 수가 적다). 그림이 끄는 방향의 반대로
+# 튀지 않게: 키프레임은 목표보다 앞이므로, 앞으로 갈 때는 마지막 정확 위치에서 키프레임 간격보다 넉넉히 벗어난 뒤에만 쓴다.
+SCRUB_LONG = 60.0       # 이보다 긴 영상만
+SCRUB_FAR = 1.0         # 마우스 이동 한 번에 이만큼(초) 넘게 뛰면 빠른 훑기
+SCRUB_SAFE = 12.0       # 앞으로: 마지막 정확 위치에서 이만큼(초) 벗어난 뒤
+SCRUB_SETTLE_MS = 100   # 마우스가 이만큼 멈추면 정확 탐색
 
 
 def pingpong_turn(t: float, direction: int, lo: float, hi: float, eps: float = 0.0) -> int:
@@ -38,6 +44,12 @@ class SyncController(QObject):
         self._speed = 1.0
         self._scrub_t: float | None = None   # 타임라인을 끄는 중이면 마우스가 가리키는 시각
         self._landing: tuple[float, float] | None = None   # 놓은 직후: (놓은 시각, 포기 시각). 화면이 닿을 때까지 그 번호를 보인다
+        self._coarse = False                 # 끄는 중 키프레임으로 훑는 중
+        self._anchor = 0.0                   # 끄는 중 마지막으로 정확 탐색한 시각
+        self._settle = QTimer(self)
+        self._settle.setSingleShot(True)
+        self._settle.setInterval(SCRUB_SETTLE_MS)
+        self._settle.timeout.connect(self._scrub_settle)
         self._audio_slot = 0
         self._volume = 100
         self._muted = False
@@ -384,15 +396,39 @@ class SyncController(QObject):
         """스크럽 시작. 재생 중이었으면 멈추고, scrub_end 에서 되돌린다."""
         self._scrub_was_playing = self._playing
         self._scrub_t = None
+        self._coarse = False
         if self._playing:
             self.pause()
 
     def scrub_to(self, t: float):
-        """끄는 중 위치(초). 슬롯마다 그 프레임으로 이동(시퀀스는 모든 프레임이 키프레임이라 빠른 탐색으로 충분)."""
+        """끄는 중 위치(초). 보통은 그 프레임으로, 긴 영상을 빠르게 훑는 동안은 앞선 키프레임으로 이동."""
         t = max(0.0, t)
-        if t == self._scrub_t:      # 같은 프레임 칸 안에서 움직임 — 다시 탐색하지 않는다
+        prev = self._scrub_t
+        if t == prev:      # 같은 프레임 칸 안에서 움직임 — 다시 탐색하지 않는다
             return
         self._scrub_t = t
+        far = prev is not None and self.duration > SCRUB_LONG and abs(t - prev) > SCRUB_FAR
+        # 키프레임 그림에서 뒤로는 계속 키프레임(정확 탐색은 그림이 앞으로 튄다)
+        self._coarse = self._coarse and (t < prev or far) or far and (t < prev or t - self._anchor >= SCRUB_SAFE)
+        if far or self._coarse:
+            self._settle.start()
+        else:
+            self._settle.stop()
+            self._anchor = t
+        # 앞으로 빠르게 가기 시작한 처음 몇 번은 보내지 않는다(그림은 _anchor 에 머문다). 그래야 첫 키프레임이 그 뒤에 온다
+        if self._coarse or not far:
+            self._scrub_seek(t, self._coarse)
+        self.changed.emit()
+
+    def _scrub_settle(self):
+        """빠르게 훑다가 마우스가 멈췄다: 가리킨 프레임을 정확히"""
+        if self._scrub_t is None:
+            return
+        self._coarse, self._anchor = False, self._scrub_t
+        self._scrub_seek(self._scrub_t, False)
+
+    def _scrub_seek(self, t: float, coarse: bool):
+        """시퀀스는 모든 프레임이 키프레임이라 늘 빠른 탐색으로 충분."""
         for i, p in self._ctl():
             tgt = self._target(i, p, t)
             if isinstance(p.source, Sequence):
@@ -400,12 +436,12 @@ class SyncController(QObject):
                 # 프레임이 보이고 놓는 순간 튄다(깜박임) -> 같은 프레임의 안쪽 시각으로 겨냥
                 p.seek_fast((math.ceil(tgt * p.fps - 1e-6) + 0.25) / p.fps)
             else:
-                p.seek(tgt)
-        self.changed.emit()
+                (p.seek_fast if coarse else p.seek)(tgt)
 
     def scrub_end(self, t: float | None = None):
         """놓았을 때 정확 탐색 한 번. t 없으면 마지막 scrub_to 위치. 끌기 전에 재생 중이었으면 다시 재생."""
         t = self._scrub_t if t is None else t
+        self._settle.stop()
         if t is not None:
             self.seek_time(t)
             self._landing = (t, time.monotonic() + 1.0)
