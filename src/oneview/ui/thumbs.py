@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import queue
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -599,6 +600,8 @@ class ThumbManager(QObject):
             r = m.command("screenshot-raw", "video")
             w, h, stride = int(r["w"]), int(r["h"]), int(r["stride"])
             img = QImage(bytes(r["data"]), w, h, stride, QImage.Format_RGB32).copy()
+            if sys.platform == "win32":
+                m.command("stop")        # 파일을 쥐고 있으면 그 영상을 옮기거나 이름을 바꿀 수 없다
             img = _fit(img, SIZE)
             _cache_write(req, img, dur)
             self.stats["made"] += 1

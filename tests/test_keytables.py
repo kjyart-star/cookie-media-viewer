@@ -92,7 +92,8 @@ def test_channel_and_seq_keys(os_name):
 
 
 # 썸네일 화면 키가 다른 문맥의 키와 겹치는 곳: 그 화면에서는 썸네일 키가 먼저라 의도된 것만 허용한다.
-BROWSER_OVERRIDES = {("win", "F2"): {"open_folder", "browser_rename"}}   # 썸네일 화면의 F2 = 이름 바꾸기(폴더 열기는 이 화면에서 메뉴·버튼으로)
+BROWSER_OVERRIDES = {("win", "F2"): {"open_folder", "browser_rename"},   # 썸네일 화면의 F2 = 이름 바꾸기(폴더 열기는 이 화면에서 메뉴·버튼으로)
+                     ("win", "Ctrl+Z"): {"flip_h", "file_undo"}}        # 썸네일 화면의 Ctrl+Z = 옮기기 되돌리기(뒤집기는 뷰어에서만)
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])

@@ -36,6 +36,7 @@ from . import seqfps, shellmenu, submenu, thumbs
 from .. import player as player_mod, subtitles
 from .filepanel import MIME, FilePanel
 from .framegrab import FrameGrab
+from .movectl import MoveController
 from .overlay import SlotOverlay
 from .panehandle import PaneHandle
 from .seqcachectl import SeqCacheController
@@ -195,6 +196,7 @@ class MainWindow(QMainWindow):
         submenu.setup(self)
         self._build_menus()
         self._wire()
+        self.mover = MoveController(self)      # 썸네일 화면의 파일 옮기기(끌어 놓기·되돌리기)
         self._load_settings()
         self._sync_menu_state()
         self._layout_changed(self.canvas.layout)
@@ -751,6 +753,9 @@ class MainWindow(QMainWindow):
         if self._closed:
             super().closeEvent(e)
             return
+        if not self.mover.may_close("close"):      # 파일을 옮기는 중: 끝날 때까지 기다릴지 묻는다
+            e.ignore()
+            return
         if not windows.confirmed and not self.boards.confirm_all():
             e.ignore()
             return
@@ -839,6 +844,9 @@ class MainWindow(QMainWindow):
 
     def undo_batch_rename(self):
         batchrename.undo(self)
+
+    def undo_file_move(self):
+        self.mover.undo()
 
     # ---- 썸네일 화면의 파일 작업(이름 바꾸기·휴지통) ----
     def browser_rename(self):
@@ -960,6 +968,8 @@ class MainWindow(QMainWindow):
     def _mode_changed(self):
         """화면 전환 뒤 공통 정리: 전환 줄 표시·메뉴 확인 표시·제목"""
         self._nav_fwd = None
+        for lbl in (self.st_zoom, self.st_res, self.st_frame, self.st_fps, self.st_note, self.st_seq, self.st_cache, self.st_pix):
+            lbl.setVisible(self.mode != "browser")   # 썸네일 화면에서는 늘 빈 칸: 접어서 알림 글(옮김·되돌리기 안내)이 잘리지 않게
         self._sync_modebar()
         self._layout_split()
         self._update_title()
