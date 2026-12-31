@@ -100,7 +100,7 @@ def test_files_sequence_folder_move(box, kind):
     assert not rep.failed and not rep.kept and len(rep.done) == 3
     assert hashes(src, dst) == before and not hashes(src)
     assert tree(dst / "폴더") == inner and (dst / "폴더" / "빈").is_dir()
-    assert os.stat(dst / "a.mp4").st_mtime_ns == 1_000_000_000_456
+    assert os.stat(dst / "a.mp4").st_mtime_ns // 100 == 1_000_000_000_456 // 100      # NTFS 의 시각 단위는 100ns
     assert not temps(src, dst)
 
 

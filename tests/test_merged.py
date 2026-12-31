@@ -53,7 +53,7 @@ win.mover.job.thread.join(20); win.mover._finish()      # 되감기(seek)가 끝
 @pytest.mark.parametrize("fullscreen", [False, True])
 def test_quit_in_compact_view_comes_back_normal(tmp_path, clips, fullscreen):
     before = run(tmp_path, f"""
-win.resize(1100, 720); pump(0.2)
+win.resize(900, 600); pump(0.2)
 win.open_paths([str(Path({str(clips)!r}) / "a.mp4")])
 assert wait(lambda: win.canvas.player(0) is not None and win.canvas.player(0).has_media)
 win.sync.pause(); pump(0.5)

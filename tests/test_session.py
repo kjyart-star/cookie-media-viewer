@@ -21,6 +21,8 @@ def env_for(tmp: Path) -> dict:
                ONEVIEW_SETTINGS_DIR=str(tmp / "cfg"), ONEVIEW_THUMB_DIR=str(tmp / "thumbs"),
                ONEVIEW_CACHE_DIR=str(tmp / "cache"), PYTHONIOENCODING="utf-8")
     env.pop("QT_QPA_PLATFORM", None)          # 다른 시험이 남긴 offscreen 대신 숨김 모드의 실제 창
+    if sys.platform == "win32":
+        env.setdefault("QT_OPENGL", "software")    # GPU 없는 CI: 뷰어를 되살리는 시험이 GL 문맥을 얻게
     return env
 
 
@@ -86,7 +88,7 @@ b.view.setCurrentIndex(b.model.index(41))
 sm.select(b.model.index(41), SM.ClearAndSelect)
 sm.select(b.model.index(42), SM.Select)
 b.view.verticalScrollBar().setValue(b.view.verticalScrollBar().maximum() // 2)
-win.resize(1000, 700)
+win.resize(900, 600)      # CI 화면(1024x768) 안에 드는 크기: 더 크면 되살릴 때 Qt 가 화면에 맞춰 줄인다
 b.sidebar_w = 260; win._layout_split()
 pump(0.3)
 emit(state(win))

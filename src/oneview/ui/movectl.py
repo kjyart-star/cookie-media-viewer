@@ -94,7 +94,7 @@ def payload(md) -> Payload | None:
                 dirs = [str(x) for x in json.loads(bytes(md.data(places.FOLDERS_MIME)).decode())]
             return Payload(files, dirs, False) if files or dirs else None
         if md.hasUrls():
-            got = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+            got = [str(Path(u.toLocalFile())) for u in md.urls() if u.isLocalFile()]     # 윈도우: 「\」 표기로
             dirs = [p for p in got if os.path.isdir(p)]
             files = [(p, False) for p in got if p not in dirs]
             return Payload(files, dirs, True) if got else None

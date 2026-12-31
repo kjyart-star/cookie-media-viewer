@@ -886,7 +886,8 @@ class Sidebar(QWidget):
             except ValueError:
                 pass
         if md.hasUrls():
-            out += [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+            # str(Path): 윈도우의 toLocalFile 은 「/」 표기라 그대로 두면 같은 폴더를 다르게 본다(즐겨찾기 중복 등)
+            out += [str(Path(u.toLocalFile())) for u in md.urls() if u.isLocalFile()]
         seen, res = set(), []
         for x in out:
             if x not in seen and places.is_dir(x):

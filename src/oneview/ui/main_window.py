@@ -1695,7 +1695,7 @@ class MainWindow(QMainWindow):
                 self._add_recent(es[0].path)
             e.acceptProposedAction()
             return
-        paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+        paths = [str(Path(u.toLocalFile())) for u in md.urls() if u.isLocalFile()]     # 윈도우: 「\」 표기로
         if not paths:
             return
         subs = [p for p in paths if subtitles.is_subtitle(p)]
