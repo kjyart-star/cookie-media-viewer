@@ -4,11 +4,12 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMessageBox,
+    QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QMessageBox,
     QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from . import actions as AC
+from .combo import Combo
 from . import theme
 from .actions import KM, MAX_KEYS
 from .i18n import tr
@@ -24,7 +25,7 @@ class KeySettingsDialog(QDialog):
         self.rows = [a for a in AC.BY_ID.values() if a.cb is not None and not a.fixed]
         self.rows.sort(key=lambda a: (AC.GROUPS.index(a.group) if a.group in AC.GROUPS else 9))
 
-        self.combo = QComboBox()
+        self.combo = Combo()
         for p in AC.PRESETS:
             self.combo.addItem(AC.preset_label(p), p)
         self.combo.setCurrentIndex(AC.PRESETS.index(KM.preset))

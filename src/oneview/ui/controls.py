@@ -4,12 +4,13 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase, QPainter
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QSlider, QToolButton,
+    QButtonGroup, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QMenu, QSlider, QToolButton,
     QVBoxLayout, QWidget,
 )
 
 from ..canvas import CHANNEL_NAMES, LAYOUTS
 from . import actions as AC
+from .combo import Combo
 from . import seqfps, theme, timefmt
 from .i18n import tr
 from .icons import icon
@@ -262,11 +263,11 @@ class ControlBar(QWidget):
         self.b_play = tool("play", size=32)
         self.b_fwd = tool("step_fwd")
         self.b_last = tool("last")
-        self.combo_speed = QComboBox()
+        self.combo_speed = Combo()
         for v in SPEEDS:
             self.combo_speed.addItem(f"{v:g}x", v)
         self.combo_speed.setCurrentIndex(SPEEDS.index(1))
-        self.combo_speed.setFixedWidth(62)
+        self.combo_speed.fit_to_text()   # 가장 긴 「0.25x」가 잘리지 않게(펼침 표시 자리 포함)
         self.combo_speed.setFocusPolicy(Qt.NoFocus)
         self.b_loop = tool("loop_none", size=40)   # 누르면 메뉴(main_window 가 붙인다). checkable 로 두면 메뉴를 여는 것만으로 체크가 뒤집힌다
         self.b_loop.setPopupMode(QToolButton.InstantPopup)

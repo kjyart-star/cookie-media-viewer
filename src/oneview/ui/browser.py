@@ -27,7 +27,7 @@ from PySide6.QtGui import (
     QShortcut, QStandardItem, QStandardItemModel,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QSlider,
+    QAbstractItemView, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QSlider,
     QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QTabBar, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
@@ -35,6 +35,7 @@ from ..hidden import check, skip_name
 from ..media import Sequence, classify, disp, natural_key
 from . import actions as AC
 from . import fileops, places, shellmenu, theme, thumbs, waveform
+from .combo import Combo
 from .daemonpool import DaemonPool
 from .icons import hidden_icon, icon
 from .entries import Entry, FolderPrefs, folder_prefs, seq_id, seq_label, split_sequences
@@ -44,6 +45,7 @@ from .sidebar import Sidebar
 ITEMS_MIME = "application/x-oneview-items"
 FOLDERS_MIME = places.FOLDERS_MIME
 SORTS = ("name", "mtime", "size", "kind")
+SORT_DESC_FIRST = {"name": False, "mtime": True, "size": True, "kind": False}   # 고르면 처음 방향: 날짜·용량은 최신·큰 것부터
 # 종류 거르기(도구 줄 단추·보기 메뉴):고른 값 -> 보이는 항목 종류. 시퀀스는 동영상처럼 재생되므로 양쪽 모두
 KIND_FILTERS = {"all": None, "image": ("folder", "image", "seq"), "video": ("folder", "video", "seq"), "model": ("folder", "model")}
 KIND_ORDER = {"folder": 0, "video": 1, "seq": 2, "image": 3, "model": 4, "audio": 5}
@@ -1256,8 +1258,10 @@ class Browser(QWidget):
         self.slider.setValue(THUMB_DEFAULT)
         self.slider.setFixedWidth(120)
         self.slider.setFocusPolicy(Qt.NoFocus)
-        self.combo_sort = QComboBox()
+        self.combo_sort = Combo()
         self.combo_sort.setFocusPolicy(Qt.NoFocus)
+        self.lbl_sort = QLabel()   # 정렬 아이콘(↕): 칸 앞에 붙여 정렬 칸임을 알린다(좁으면 글 대신 이것만 남는다)
+        self.lbl_sort.setPixmap(icon("sort", 18).pixmap(18, 18))
         self.b_order = _tb(obj="textbtn")
         self.chk_names = QCheckBox()
         self.chk_names.setChecked(True)
@@ -1288,7 +1292,7 @@ class Browser(QWidget):
         self.lbl_count = QLabel()
         self.lbl_count.setObjectName("brcount")
         self.slider.valueChanged.connect(self.set_thumb_size)
-        self.combo_sort.activated.connect(lambda _i: self.set_sort(self.combo_sort.currentData(), self.sort_desc))
+        self.combo_sort.activated.connect(self._pick_sort)
         self.b_order.clicked.connect(lambda: self.set_sort(self.sort_key, not self.sort_desc))
         self.chk_names.toggled.connect(self.set_show_names)
         self.search.textChanged.connect(self.set_filter)
@@ -1302,6 +1306,7 @@ class Browser(QWidget):
         bar.addWidget(self.lbl_size)
         bar.addWidget(self.slider)
         bar.addSpacing(6)
+        bar.addWidget(self.lbl_sort)
         bar.addWidget(self.combo_sort)
         bar.addWidget(self.b_order)
         bar.addWidget(self.chk_names)
@@ -1528,6 +1533,7 @@ class Browser(QWidget):
         r3.setContentsMargins(6, 0, 6, 4)
         r3.setSpacing(4)
         r3.addWidget(self.search, 1)
+        r3.addWidget(self.lbl_sort)
         r3.addWidget(self.combo_sort)
         r3.addWidget(self.b_order)
         self.lbl_count.setContentsMargins(10, 2, 10, 3)
@@ -1738,10 +1744,12 @@ class Browser(QWidget):
         self.combo_sort.blockSignals(True)
         self.combo_sort.clear()
         for k in SORTS:
-            self.combo_sort.addItem(tr(f"br.sort.{k}"), k)
+            self.combo_sort.addItem(tr(f"br.pick.{k}"), k)
         self.combo_sort.setCurrentIndex(SORTS.index(cur))
         self.combo_sort.blockSignals(False)
+        self.combo_sort.fit_to_text()
         self.combo_sort.setToolTip(T("browser_sort"))
+        self.lbl_sort.setToolTip(T("browser_sort"))
         self.b_order.setToolTip(T("browser_order"))
         self._order_text()
         if not self.compact:
@@ -1987,6 +1995,12 @@ class Browser(QWidget):
             self.search.setText(text)
 
     # ---------- 정렬·필터 ----------
+    def _pick_sort(self, _i: int):
+        """칸에서 새 항목을 고르면 그 항목의 처음 방향으로(같은 항목을 다시 고르면 방향은 그대로)"""
+        key = self.combo_sort.currentData()
+        desc = self.sort_desc if key == self.sort_key else SORT_DESC_FIRST.get(key, False)
+        self.set_sort(key, desc)
+
     def set_sort(self, key: str, desc: bool):
         self.sort_key, self.sort_desc = (key if key in SORTS else "name"), bool(desc)
         self.combo_sort.blockSignals(True)

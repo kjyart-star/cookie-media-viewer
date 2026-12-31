@@ -302,9 +302,23 @@ def _info(p):
     p.drawLine(QPointF(11, 3), QPointF(11, 15))
 
 
+def _chevron_down(p):  # 목록 칸의 펼침 표시(∨)
+    p.setBrush(Qt.NoBrush)
+    p.drawPolyline(_poly((5, 7.5), (9, 11.5), (13, 7.5)))
+
+
+def _sort(p):  # 정렬 아이콘(↕): 위·아래 화살표 두 개
+    p.setBrush(Qt.NoBrush)
+    p.drawLine(QPointF(6, 3), QPointF(6, 15))
+    p.drawPolyline(_poly((3.5, 5.5), (6, 3), (8.5, 5.5)))
+    p.drawLine(QPointF(12, 3), QPointF(12, 15))
+    p.drawPolyline(_poly((9.5, 12.5), (12, 15), (14.5, 12.5)))
+
+
 _DRAW = {
     "model": _cube, "m3d_plus": _plus, "m3d_minus": _minus, "m3d_fit": _fit_box, "m3d_grid": _floor, "m3d_spin": _spin,
     "m3d_help": lambda p: _letter(p, "?"), "m3d_info": _info,
+    "chevron_down": _chevron_down, "sort": _sort,
     "trash": _trash,
     "refresh": _refresh, "home": _home, "computer": _computer, "eye": _eye, "eye_off": _eye_off,
     "play": _play, "pause": _pause, "step_fwd": _step_fwd, "step_back": _step_back, "first": _first,

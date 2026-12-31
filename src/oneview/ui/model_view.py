@@ -27,6 +27,7 @@ from ..model3d.scene import Model, ModelError
 from ..model3d.worker import Loader
 from . import actions as AC
 from . import icons, theme
+from .combo import Combo as _Combo
 from .daemonpool import DaemonPool
 from .i18n import tr
 from .update_ui import log
@@ -542,18 +543,6 @@ class _ModeRow(QAbstractButton):
 
     def leaveEvent(self, e):
         self.update()
-
-
-class _Combo(QComboBox):
-    """펼침 표시가 있는 목록(앱 QSS 는 화살표 그림을 지운다)"""
-
-    def paintEvent(self, e):
-        super().paintEvent(e)
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(theme.FG_DIM), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        x, y = self.width() - 12, self.height() / 2
-        p.drawPolyline([QPointF(x - 3, y - 1.5), QPointF(x, y + 1.5), QPointF(x + 3, y - 1.5)])
 
 
 QSS = f"""

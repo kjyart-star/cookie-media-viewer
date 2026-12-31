@@ -5,10 +5,11 @@ import sys
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
 )
 
 from . import actions as AC
+from .combo import Combo
 from . import seqfps
 from .. import seqcache
 from . import i18n
@@ -26,21 +27,21 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(460)
         T = AC.plain_tip
 
-        self.lang = QComboBox()
+        self.lang = Combo()
         langs = ("auto", "ko", "en", "ja", "zh")
         for code in langs:
             self.lang.addItem(i18n.lang_name(code), code)
         self.lang.setCurrentIndex(langs.index(i18n.setting()))
         self.lang.setToolTip(T(tr("set.language"), tr("set.language.d")))
 
-        self.policy = QComboBox()
+        self.policy = Combo()
         for k in POLICIES:
             self.policy.addItem(AC.BY_ID[f"policy_{k}"].name, k)
             self.policy.setItemData(self.policy.count() - 1, AC.tip(f"policy_{k}"), 3)
         self.policy.setCurrentIndex(POLICIES.index(win._seq_policy))
         self.policy.setToolTip(T(tr("set.policy"), tr("set.policy.d")))
 
-        self.folder_open = QComboBox()
+        self.folder_open = Combo()
         for k in ("thumbs", "first"):
             self.folder_open.addItem(tr(f"set.folder_open.{k}"), k)
         self.folder_open.setCurrentIndex(("thumbs", "first").index(win.folder_open))
@@ -58,7 +59,7 @@ class SettingsDialog(QDialog):
         self.fps.setKeyboardTracking(False)
         self.fps.setToolTip(T(tr("set.fps"), tr("set.fps.d")))
 
-        self.cache_mode = QComboBox()
+        self.cache_mode = Combo()
         for k in seqcache.MODES:
             self.cache_mode.addItem(tr(f"set.seq_cache.{k}"), k)
         self.cache_mode.setCurrentIndex(seqcache.MODES.index(win.seqcache.mode))
