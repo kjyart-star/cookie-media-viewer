@@ -252,3 +252,47 @@ def test_broken_subtitle_keeps_playing(media, player):
     assert _wait(lambda: player.duration > 0 and not player.subs.busy)
     assert not player.failed
     assert _text(player, 1.0) == ""
+
+
+def _chosen(p):
+    """(주 자막 파일 내용 첫 글, 보조 자막이 있는지)"""
+    tl = p._mpv.track_list
+    sid = [t for t in tl if t["type"] == "sub" and t.get("selected") and not p.sub_second]
+    return Path(sid[0]["external-filename"]).read_text(encoding="utf-8") if sid else ""
+
+
+def test_dropped_subtitle_beats_auto(media, player):
+    """영상을 연 직후(함께) 놓은 자막은 자동 찾기가 늦게 끝나도 골라진 채로 남는다"""
+    p = player
+    extra = media / "other name.smi"
+    extra.write_bytes(SMI.encode("cp949"))
+    for i in range(20):
+        drop, word = (extra, "첫 줄") if i % 2 == 0 else (media / "clip.en.srt", "one")   # 자동이 찾는 파일을 놓아도 같다
+        p.load(media / "bare.mp4")
+        p.load(media / "clip.mp4")
+        p.add_subtitle(drop)
+        assert _wait(lambda: not p.subs.busy and len(p.tracks("sub")) == (4 if drop == extra else 2))     # SMI 는 언어 두 개
+        time.sleep(0.15)
+        assert word in _chosen(p), i
+    p.load(media / "bare.mp4")                       # 다른 파일에서는 다시 자동으로 고른다
+    p.load(media / "clip.mp4")
+    assert _wait(lambda: not p.subs.busy and len(p.tracks("sub")) == 2)
+    time.sleep(0.15)
+    assert "하나" in _chosen(p)
+    p.add_subtitle(extra)                            # 자동이 고른 뒤에 놓아도 놓은 것이 이긴다
+    assert _wait(lambda: not p.subs.busy and len(p.tracks("sub")) == 4)
+    time.sleep(0.15)
+    assert "첫 줄" in _chosen(p)
+
+
+def test_pair_right_after_open_beats_auto(media, player):
+    """연 직후 정한 주·보조 자막을 자동 찾기가 바꾸지 않는다"""
+    p = player
+    for i in range(10):
+        p.load(media / "bare.mp4")
+        p.load(media / "clip.mp4")
+        p.set_sub_tracks(media / "clip.en.srt", media / "clip.ko.srt")
+        assert _wait(lambda: not p.subs.busy and len(p.tracks("sub")) == 2)
+        time.sleep(0.15)
+        by = {t["id"]: Path(t["external-filename"]).read_text(encoding="utf-8") for t in p._mpv.track_list if t["type"] == "sub"}
+        assert "one" in by.get(p._mpv.sid, "") and "하나" in by.get(p._mpv.secondary_sid, ""), (i, by)
