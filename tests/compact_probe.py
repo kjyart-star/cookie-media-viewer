@@ -2,6 +2,7 @@
 사용: compact_probe.py <작업 폴더> [캡처 폴더]"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -318,6 +319,41 @@ w.step_entry(-1)     # 정사각
 pump(1.0)
 w.step_entry(1)
 pump(1.0)
+
+# ---- 회전 정보가 있는 영상(휴대폰 세로 영상): 보이는 방향의 비율 ----
+rot = TMP / "rot" / "phone.mp4"
+rot.parent.mkdir(exist_ok=True)
+subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-display_rotation", "90", "-i", str(wide), "-c", "copy", str(rot)], check=True)
+open_(rot)
+pump(1.0)
+g = w.geometry()
+check("files", "회전 영상: 세로 창", abs(g.width() / g.height() - 9 / 16) < 0.01, g)
+check("files", "회전 영상: 영상이 가득", abs(video_rect().width() - g.width()) <= 2 and abs(video_rect().height() - g.height()) <= 2,
+      (video_rect(), g))
+
+# ---- 자막 설정 패널: 작은 창 안에, 자막 위까지만 ----
+sub = TMP / "sub" / "talk.mp4"
+sub.parent.mkdir(exist_ok=True)
+shutil.copy(wide, sub)
+sub.with_suffix(".srt").write_text("1\n00:00:00,000 --> 00:00:19,000\nSUBTITLE\n", encoding="utf-8")
+open_(sub)
+wait(lambda: c.player(0).sub_shown)
+pump(0.5)
+w.resize(480, 270)
+pump(0.5)
+w.qact["sub_settings"].trigger()
+pump(0.5)
+panel = w._sub_panel
+zones = w.overlay._subtitle_zones()
+pg = panel.geometry()
+check("bar", "자막 설정: 창 안·스크롤", panel.isVisible() and c.rect().contains(pg) and panel.scroll.verticalScrollBar().maximum() > 0,
+      (pg, c.rect()))
+check("bar", "자막 설정: 좁은 창에서 자막 위까지만", zones and pg.bottom() <= max(140, zones[0][0]), (pg, zones))
+QTest.keyClick(w, Qt.Key_Escape)
+pump(0.3)
+check("bar", "Esc: 패널부터 닫고 간략히 보기는 유지", not panel.isVisible() and cv.on, (panel.isVisible(), cv.on))
+w.resize(900, 506)
+pump(0.3)
 
 # ---- 비교 화면: 나뉜 전체 ----
 w.open_paths([str(wide)], 1)

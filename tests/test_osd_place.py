@@ -101,6 +101,9 @@ def test_above_subtitles(win, monkeypatch):
 
     class _P:
         sub_shown = True
+
+        def tracks(self, _kind):
+            return []
     monkeypatch.setattr(w.canvas, "source_rects", lambda: {0: (0, 0, w.canvas.width() * d, h * d)})
     monkeypatch.setattr(w.canvas, "player", lambda i: _P())
     w.overlay.setGeometry(w.canvas.rect())
