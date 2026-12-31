@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -226,7 +227,7 @@ class MoveController(QObject):
         self.win = win
         self.job: _Job | None = None
         self.history: list[_Record] = []
-        self._pending = None            # 끝난 뒤 할 일: "close" | "quit"
+        self._pending = None            # 끝난 뒤 할 일: "close" | "quit" | 함수
         self._frame: _Frame | None = None
         self.badge = QLabel(win)
         self.badge.setObjectName("movebadge")
@@ -244,21 +245,24 @@ class MoveController(QObject):
         b.moveRequested.connect(self.move_selected_to)
 
     # ================= 끄기 =================
-    def may_close(self, why: str) -> bool:
-        """창 닫기·종료(why = close | quit) 전에. 옮기는 중이면 묻는다."""
+    def may_close(self, why) -> bool:
+        """창 닫기·종료 전에. 옮기는 중이면 묻는다. why = close | quit | 끝난 뒤 이어서 부를 함수(업데이트)."""
         job = self.job
         if job is None:
             return True
         choice = ask_quit(self.win)
+        if choice not in ("wait", "stop"):
+            self._pending = None            # 먼저 「끝난 뒤 닫기」를 골랐어도 취소가 이긴다
+            return False
+        if self.job is not job:             # 묻는 동안 다 옮겼다: 기다릴 것이 없다
+            return True
         if choice == "wait":
             self._pending = why
             return False
-        if choice == "stop":
-            job.prog.cancel.set()
-            job.thread.join(30)          # 하던 묶음을 원래대로 돌리고 멈춘다
-            self._finish()
-            return self.job is None
-        return False
+        job.prog.cancel.set()
+        job.thread.join(30)              # 하던 묶음을 원래대로 돌리고 멈춘다
+        self._finish()
+        return self.job is None
 
     # ================= 놓을 곳 =================
     def target(self, w, pos: QPoint, pl: Payload) -> tuple[Path, QRect] | None:
@@ -538,7 +542,9 @@ class MoveController(QObject):
         n = len(rep.done) + job.trashed
         key = "mv.undone" if job.undo else "mv.copied" if all(d.copy for d in rep.done) else "mv.moved"
         pending, self._pending = self._pending, None
-        if pending == "quit":
+        if callable(pending):
+            QTimer.singleShot(0, pending)
+        elif pending == "quit":
             QTimer.singleShot(0, windows.quit_all)
         elif pending == "close":
             QTimer.singleShot(0, self.win.close)
@@ -574,12 +580,14 @@ class MoveController(QObject):
                     continue
                 files = [src.path_for(n) for n in src.numbers] if isinstance(src, Sequence) else [Path(src)]
                 if any(under(f) for f in files):
-                    out.append((w, i, src, p.time_pos, p.fps, w.sync.offsets[i], playing))
+                    out.append((w, i, src, p.frame, p.time_pos, p.fps, w.sync.offsets[i], playing))
                     w.clear_slot(i)
         return out
 
     def _reopen(self, rows: list, remap):
-        for w, i, src, t, fps, offset, playing in rows:
+        for w, i, src, frame, t, fps, offset, playing in rows:
+            if w._closed:            # 옮기는 동안 닫은 창
+                continue
             if isinstance(src, Sequence):
                 first = src.path_for(src.first)
                 new = detect_sequence(remap(first) or first)
@@ -591,7 +599,14 @@ class MoveController(QObject):
                 continue
             w.canvas.load(i, new, fps)
             w.sync.offsets[i] = offset
-            w._later(i, lambda w=w, i=i, t=t: w.canvas.player(i).seek(t))
+            saved = {"f": frame, "t": t}
+            w.session_pos[i] = [new, saved, None]     # 그 위치로 가기 전에 꺼도 위치가 남게(ui/session)
+
+            def seek(w=w, i=i, t=t, new=new, saved=saved):
+                w.canvas.player(i).seek(t)
+                w.session_pos[i] = [new, saved, time.monotonic()]
+
+            w._later(i, seek)
             if playing:
                 w.sync.start()
             w._slots_changed()
@@ -646,6 +661,8 @@ class MoveController(QObject):
                     t.folder = (t.folder and remap(t.folder)) or t.folder
                     t.back[:] = [remap(p) or p for p in t.back]
                     t.fwd[:] = [remap(p) or p for p in t.fwd]
+                    t.sel = [remap(p) or p for p in t.sel]     # 안 보는 탭의 선택도 새 경로로
+                    t.cur = (t.cur and remap(t.cur)) or t.cur
                 if br.tabbar is not None:
                     for i, t in enumerate(br.tabs):
                         if t.folder is not None:

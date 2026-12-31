@@ -51,9 +51,10 @@ def no_ask():
         confirmed = old
 
 
-def confirm_all() -> bool:
-    """모든 창의 저장 안 된 보드를 차례로 묻는다. 하나라도 취소면 False"""
-    return (all(w.mover.may_close("quit") for w in all_windows())      # 파일을 옮기는 중이면 먼저 묻는다
+def confirm_all(then="quit") -> bool:
+    """모든 창의 저장 안 된 보드를 차례로 묻는다. 하나라도 취소면 False.
+    then: 파일 옮기기가 「끝난 뒤」를 고르면 이어서 할 일(MoveController.may_close)"""
+    return (all(w.mover.may_close(then) for w in all_windows())      # 파일을 옮기는 중이면 먼저 묻는다
             and all(w.boards.confirm_all() for w in all_windows()))
 
 

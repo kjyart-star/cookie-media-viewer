@@ -264,8 +264,9 @@ class UpdateController(QObject):
                 dlg.accept()
             self._info(tr("upd.open_dmg") if p.kind == "mac_open" else tr("upd.open_file"))
             return
-        if not windows.confirm_all():       # 교체 전에 모든 창의 보드 저장 확인. 취소면 업데이트하지 않는다
-            log("apply cancelled: unsaved board")
+        # 교체 전에 모든 창의 보드 저장 확인. 취소면 업데이트하지 않는다. 파일을 옮기는 중이면 끝난 뒤 여기서 다시
+        if not windows.confirm_all(then=lambda: self._ready(p, None)):
+            log("apply cancelled: unsaved board or files moving")
             if dlg:
                 dlg.accept()
             return

@@ -429,7 +429,7 @@ def test_board_items_follow(env):
 
 class _FakePlayer:
     def __init__(self, source):
-        self.source, self.time_pos, self.fps = source, 1.5, 24.0
+        self.source, self.time_pos, self.fps, self.frame = source, 1.5, 24.0, 36
 
 
 def test_open_viewer_slot_is_closed_moved_and_reopened(env, monkeypatch):
