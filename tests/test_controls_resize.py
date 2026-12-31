@@ -1,12 +1,14 @@
 """창 폭을 끌어 바꾸는 동안 아래 조작 막대: 다음 이벤트를 기다리지 않고 바로, 폭만으로 정해진 모습이어야 한다
 (늦게 자리 잡으면 윈도우에서 끄는 동안 단추가 어긋나 깜박인다 — scripts/winresizecheck.py)."""
 import os
+import shutil
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("CMV_TEST_HIDE", "1")
 os.environ.setdefault("ONEVIEW_NOAUDIO", "1")
 import pytest
+from fontvariants import VARIANTS, font
 from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -52,7 +54,13 @@ def app(tmp_path, monkeypatch):
     return QApplication.instance() or QApplication([])
 
 
-def test_control_bar_depends_on_width_only_and_at_once(app):
+@pytest.mark.parametrize("variant", ["default", "fusion-14pt", "windows-wide14"])
+def test_control_bar_depends_on_width_only_and_at_once(app, variant):
+    with font(app, variant):
+        _control_bar(app)
+
+
+def _control_bar(app):
     w = _open(app, 700)
     ref, late, differ = {}, [], []
     for width in _widths():
@@ -83,7 +91,15 @@ def _deep(box):
     return sorted(out)
 
 
-def test_thumb_toolbar_depends_on_width_only_and_at_once(app, tmp_path):
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_thumb_toolbar_depends_on_width_only_and_at_once(app, tmp_path, monkeypatch, variant):
+    # 상태줄의 여유 공간 글은 여는 때마다 달라져 창의 최소 폭(1px)을 바꾼다: 도구 줄과 무관한 그 값은 고정
+    monkeypatch.setattr(shutil, "disk_usage", lambda _p: shutil._ntuple_diskusage(10**12, 5 * 10**11, 5 * 10**11))
+    with font(app, variant):
+        _thumb_toolbar(app, tmp_path)
+
+
+def _thumb_toolbar(app, tmp_path):
     (tmp_path / "a.png").write_bytes(b"x")
 
     def open_(width):
@@ -94,7 +110,10 @@ def test_thumb_toolbar_depends_on_width_only_and_at_once(app, tmp_path):
         end = time.time() + 5
         while time.time() < end and (b._loading or b._rt.isActive()):
             app.processEvents()
-        app.processEvents()
+        end = time.time() + 0.15     # 상태줄 글까지 자리 잡을 시간(덜 잡히면 창 최소 폭이 아직 작다)
+        while time.time() < end:
+            app.processEvents()
+            time.sleep(0.005)
         return b
 
     b = open_(1400)

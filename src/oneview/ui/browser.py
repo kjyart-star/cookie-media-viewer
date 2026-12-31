@@ -1325,7 +1325,13 @@ class Browser(QWidget):
             bar.addStretch(1)
         if not compact:
             self.barw = QWidget()    # 폭이 모자라면 위 줄에서 아래 줄로 옮겨 가는 도구 묶음(_relayout_bar)
-            self.barw.setLayout(bar)
+            # 더 좁으면 종류 단추만 묶음 안의 윗줄로: 부모가 안 바뀌어 보임·숨김(시퀀스 화면)이 그대로다
+            self.bar_row, self.row_kind = bar, QHBoxLayout()
+            col = QVBoxLayout(self.barw)
+            col.setContentsMargins(0, 0, 0, 0)
+            col.setSpacing(4)
+            col.addLayout(self.row_kind)
+            col.addLayout(bar)
             top.insertWidget(top.indexOf(self.b_compare), self.barw)
             top.insertSpacing(top.indexOf(self.b_compare), 8)
             top.setContentsMargins(10, 8, 10, 6)
@@ -1387,9 +1393,8 @@ class Browser(QWidget):
             self.top_outer.setSpacing(0)
             self.top_outer.addLayout(top)
             self.act_rows = [QHBoxLayout() for _ in self._action_groups()]   # 좁을 때 단추가 내려오는 줄
-            self.row_kind = QHBoxLayout()                # 더 좁으면 종류 단추만의 줄
             self.row2 = QHBoxLayout()                    # 도구 묶음이 내려오면 여백을 준다(_relayout_bar)
-            for lay in (*self.act_rows, self.row_kind, self.row2):
+            for lay in (*self.act_rows, self.row2):
                 lay.setContentsMargins(0, 0, 0, 0)
                 lay.setSpacing(2)
                 self.top_outer.addLayout(lay)
@@ -2533,10 +2538,9 @@ class Browser(QWidget):
             top.removeWidget(self.barw)
             self.row2.addWidget(self.barw)
             self._fit_sort_bar(True)
-            if self.barw.sizeHint().width() + 20 > self.topw.width():   # 그래도 넘치면 종류 단추를 윗줄로 따로 뺀다
-                self.barw.layout().removeWidget(self.kindw)
+            if not self.kindw.isHidden() and self.barw.sizeHint().width() + 20 > self.topw.width():   # 그래도 넘치면 종류 단추를 윗줄로
+                self.bar_row.removeWidget(self.kindw)
                 self.row_kind.addWidget(self.kindw)
-                self.kindw.show()        # 부모가 바뀌면 잠깐 숨어 폭·높이 계산에서 빠진다
                 self.row_kind.addStretch(1)
                 self._fit_sort_bar(True)
         width = self.barw.sizeHint().width()
@@ -2547,15 +2551,14 @@ class Browser(QWidget):
         top.setContentsMargins(10, 8, 10, 4 if two else 6)
         # 빈 아래 줄은 여백도 없앤다(남으면 그만큼 위 줄이 눌려 종류 단추 아래가 잘린다)
         self.row2.setContentsMargins(*((10, 0, 10, 6) if two else (0, 0, 0, 0)))
-        self.row_kind.setContentsMargins(*((10, 0, 10, 4) if self.row_kind.count() else (0, 0, 0, 0)))
         self._wrap_actions()
-        rows = (top, *self.act_rows, self.row_kind, self.row2)
-        for lay in (*rows, self.top_outer):
+        rows = (top, *self.act_rows, self.row2)
+        for lay in (self.row_kind, self.bar_row, self.barw.layout(), *rows, self.top_outer):
             lay.invalidate()          # 방금 옮긴 위젯까지 넣어 높이를 다시 잰다(안 하면 줄이 눌려 겹친다)
         h = sum(lay.sizeHint().height() for lay in rows)
         self.topw.setFixedHeight(h if two else max(self._row_h, h))
         # 지금 바로 자리를 잡는다: 다음 이벤트로 미루면 창 가장자리를 끄는 동안 옛 자리가 그려져 깜박인다
-        for lay in (self.topw.parentWidget().layout(), self.top_outer, self.barw.layout()):
+        for lay in (self.topw.parentWidget().layout(), self.top_outer, self.barw.layout(), self.row_kind, self.bar_row):
             lay.invalidate()
             lay.activate()
         self.crumbs._build()
@@ -2580,8 +2583,7 @@ class Browser(QWidget):
         if self.row_kind.count():
             while self.row_kind.count():
                 self.row_kind.takeAt(0)
-            self.barw.layout().insertWidget(0, self.kindw)
-            self.kindw.show()
+            self.bar_row.insertWidget(0, self.kindw)
         if self.row2.indexOf(self.barw) >= 0:
             self.row2.removeWidget(self.barw)
             top.insertWidget(top.indexOf(self.b_compare) - 1, self.barw)
@@ -2619,7 +2621,8 @@ class Browser(QWidget):
         self._set_order_arrow(False)
 
         def over() -> int:             # 묶음이 줄 폭을 넘는 px(방금 바꾼 것까지 다시 잰다)
-            self.barw.layout().invalidate()
+            for lay in (self.row_kind, self.bar_row, self.barw.layout()):
+                lay.invalidate()
             return self.barw.sizeHint().width() + 20 - self.topw.width()
 
         o = over()
