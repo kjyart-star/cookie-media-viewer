@@ -212,7 +212,8 @@ def install_fails(env: Env):
     k32.CreateFileW.restype = wintypes.HANDLE
     h = k32.CreateFileW(str(env.exe), 0x80000000, 1, None, 3, 0, None)     # 읽기 공유만: 실행은 되고 덮어쓰기는 안 됨
     try:
-        code = env.setup(env.new, [*OLD_ARGS, "/SUPPRESSMSGBOXES", "/NORESTART"])
+        # /NOCLOSEAPPLICATIONS: 없으면 Restart Manager 가 파일을 잡은 이 점검 프로세스를 닫는다
+        code = env.setup(env.new, [*OLD_ARGS, "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS"])
         result("설치 실패(파일 잠김)", set(), 0, f"설치 종료 코드 {code}, exe 남음 {env.exe.exists()}")
         env.log_tail()
     finally:

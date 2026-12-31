@@ -20,7 +20,7 @@ jobs:
       - name: 고치기 전
         continue-on-error: true
         shell: pwsh
-        run: uv run --no-project python scripts/winrelaunchcheck.py build/pub/CookieMediaViewer-Setup-0.2.21.exe build/pub/CookieMediaViewer-Setup-0.2.21.exe
+        run: echo "run 53010266605 에서 실측함"
       - name: 공개본 내용물로 새 .iss 만 다시 묶기
         shell: pwsh
         run: |
@@ -32,6 +32,7 @@ jobs:
           Start-Sleep 5
           Remove-Item dist/CookieMediaViewer -Recurse -Force -ErrorAction SilentlyContinue
           Remove-Item build/payload/unins* -Force
+          New-Item -ItemType Directory -Force dist | Out-Null
           Move-Item build/payload dist/CookieMediaViewer
           uv run python packaging/make_icons.py win build/icons
           uv run python packaging/gen_exts.py build/exts.iss
