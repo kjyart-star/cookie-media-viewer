@@ -3,39 +3,46 @@ name: update-mac
 on:
   push:
     branches: ["ci/mac-update"]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
+  GH_TOKEN: ${{ github.token }}
+  OLD: 0.2.24
+  NEW: 0.2.25
   CMV_TEST_HIDE: "1"
   ONEVIEW_NOAUDIO: "1"
   PYTHONUTF8: "1"
-  PYTHONUNBUFFERED: "1"
 
 jobs:
-  compact:     # 간략히 보기 시험이 느려졌는지: 0.2.24 와 지금 main 을 같은 서버에서 번갈아
+  update:     # 공개된 옛 버전 → 릴리스에 올린 새 파일. 릴리스 정보는 토큰으로 받아 로컬로 준다(접속 한도 60회를 피함)
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-        with: {ref: v0.2.24, path: old}
-      - uses: actions/checkout@v4
-        with: {ref: main, path: new}
-      - uses: astral-sh/setup-uv@v6
       - run: |
-          brew install mpv ffmpeg
-          (cd old && uv sync -q); (cd new && uv sync -q)
-      - run: |
-          for i in 1 2; do for k in old new; do
-            T="$RUNNER_TEMP/$k$i"; mkdir -p "$T"
-            export ONEVIEW_SETTINGS_DIR="$T/s" ONEVIEW_THUMB_DIR="$T/t" ONEVIEW_CACHE_DIR="$T/c"
-            t0=$SECONDS
-            (cd $k && perl -e 'alarm 420; exec {$ARGV[0]} @ARGV' uv run pytest -q tests/test_compact.py > "$T/log" 2>&1) || true
-            echo "RES $k $i $((SECONDS - t0))초 $(grep -E '[0-9]+ (passed|failed|error)' "$T/log" | tail -1)"
-            grep -E "^(FAILED|ERROR)" "$T/log" | cut -c1-150 | sed "s/^/RES $k $i /" || true
-          done; done
+          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt,web}
+          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$NEW" > "$U/web/new.json"
+          (cd "$U/web" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1) &
+          web=$!
+          gh release download "v$OLD" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U"
+          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/*.dmg >/dev/null
+          A="$U/app/쿠키미디어 뷰어.app"
+          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
+          ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"; }
+          echo "전: $(ver)"; [ "$(ver)" = "$OLD" ]
+          CMV_UPDATE_URL="http://127.0.0.1:8765/new.json" CMV_OPEN=/usr/bin/true \
+            perl -e 'alarm 180; exec {$ARGV[0]} @ARGV' "$A/Contents/MacOS/CookieMediaViewer" --update-now 2>&1 | tail -8 || true
+          for i in $(seq 1 30); do [ "$(ver 2>/dev/null)" = "$NEW" ] && break; sleep 2; done
+          sleep 5; echo "후: $(ver)"; [ "$(ver)" = "$NEW" ]
+          codesign --verify --deep --strict "$A" && echo "서명 정상"
+          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 && c=0 || c=$?
+          echo "검수 종료코드 $c"
+          grep -E "^FAIL|^합계" "$U/qa.log"
+          kill $web || true
