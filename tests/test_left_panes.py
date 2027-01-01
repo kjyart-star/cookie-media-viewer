@@ -244,6 +244,13 @@ def test_panel_follows_thumbnails(env):
     w.show_browser(media)
     assert _wait(lambda: "a.png" in _names(w))
     w.browser.navigate(sub)
+    assert w.panel.folder == media      # 격자를 다 읽기 전에는 목록이 함께 읽지 않는다(격자가 늦어지지 않게)
+    assert _wait(lambda: _names(w) == ["b.png"])
+    assert QImage(str(media / "a.png")).save(str(sub / "c.png"))
+    w.browser.reload()                  # 새로 고침하면 목록도 다시 읽는다
+    assert _wait(lambda: _names(w) == ["b.png", "c.png"])
+    (sub / "c.png").unlink()
+    w.browser.reload()
     assert _wait(lambda: _names(w) == ["b.png"])
     w.browser.go_back()
     assert _wait(lambda: "a.png" in _names(w))

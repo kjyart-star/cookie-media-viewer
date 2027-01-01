@@ -576,6 +576,7 @@ class MainWindow(QMainWindow):
         b.folderChanged.connect(lambda _f: self._update_title())
         b.folderChanged.connect(self._nav_folder_changed)
         b.folderChanged.connect(self._browser_rescanned)            # 썸네일 화면의 파일 목록은 격자를 따른다
+        b.loaded.connect(self._browser_loaded)                      # 격자를 다 보여 준 뒤에(함께 읽으면 격자가 늦다)
         b.sortChanged.connect(self._sync_panel_folder)
         b.search.textChanged.connect(lambda _t: self._sync_panel_folder())
         b.leftPanesRequested.connect(self.toggle_left_panes)
@@ -1484,8 +1485,8 @@ class MainWindow(QMainWindow):
     def _sync_panel_folder(self):
         """썸네일 화면: 파일 목록을 격자의 폴더·정렬·검색에 맞춘다. 목록이 안 보이면 폴더를 읽지 않는다"""
         b, p = self.browser, self.panel.br
-        if self.mode != "browser" or self.panel.isHidden() or b.folder is None:
-            return
+        if self.mode != "browser" or self.panel.isHidden() or b.folder is None or b._loading:
+            return      # 읽는 중이면 다 읽은 뒤에(_browser_loaded)
         if p.folder != b.folder:
             self._panel_follow_browser()
             return
@@ -1495,10 +1496,17 @@ class MainWindow(QMainWindow):
 
     def _browser_rescanned(self, folder):
         """격자가 같은 폴더를 다시 읽으면(새로 고침 등) 목록도 다시 읽는다"""
-        if (self.mode == "browser" and not self.panel.isHidden() and self.panel.folder == folder
-                and self.browser._loading and self.panel.ready):
+        again = self.browser._loading and self.panel.folder == folder and self.panel.ready
+        self._panel_reload = folder if again else None
+        self._sync_panel_folder()
+
+    def _browser_loaded(self):
+        again, self._panel_reload = self._panel_reload, None
+        if again == self.browser.folder and self.mode == "browser" and not self.panel.isHidden():
             self.panel.br.reload()
         self._sync_panel_folder()
+
+    _panel_reload = None
 
     def _panel_moved(self, folder):
         """썸네일 화면에서 파일 목록의 폴더를 옮기면 격자도 간다(같은 폴더면 아무것도 안 해 되먹임이 끊긴다)"""

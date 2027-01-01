@@ -1366,7 +1366,9 @@ key(Qt.Key_B); pump(200)
 check("B 로 뷰어 ↔ 브라우저", win.mode == "viewer")
 key(Qt.Key_B); pump(200)
 check("B 로 다시 브라우저", win.mode == "browser")
-check("브라우저 화면에도 왼쪽 파일 목록, 격자의 폴더를 따름", win.panel.isVisible() and win.panel_want and win.panel.folder == b.folder and b.view.hasFocus())
+_pv = (win.panel.isVisible(), win.panel.folder == b.folder, win.focusWidget() is b.view)    # 포커스는 창 기준(점검 창이 앞에 없어도 같은 값)
+check("브라우저 화면에도 왼쪽 파일 목록, 격자의 폴더를 따름", win.panel_want and all(_pv),
+      f"보임={_pv[0]} 같은 폴더={_pv[1]}({win.panel.folder} / {b.folder}) 격자 포커스={_pv[2]}({type(win.focusWidget()).__name__}, hasFocus={b.view.hasFocus()})")
 key(Qt.Key_B); pump(150)
 check("뷰어로 돌아오면 파일 목록 복원", win.panel.isVisible())
 key(Qt.Key_B); pump(150)
@@ -2942,7 +2944,8 @@ check("재생 중 교체: 교체됨", _swapped)
 check("재생 중 교체: 재생 상태·fps 유지", not p.paused and sync.playing and p.fps == _fps0, f"{p.paused} {sync.playing}")
 check("재생 중 교체: 프레임이 처음으로 되돌아가지 않음(되감김 없음)",
       all(b - a > -3 or a - b > 30 for a, b in zip(_fr_samples, _fr_samples[1:])) , str(_fr_samples[-12:]))
-check("재생 중 교체: 화면이 검게 깜박이지 않음(밝기 하한)", _min_bright > 0.2, f"{_min_bright:.3f}")
+check("재생 중 교체: 화면이 검게 깜박이지 않음(밝기 하한)", _min_bright > 0.2,
+      f"{_min_bright:.3f} 칸={cv._slots[0].w}x{cv._slots[0].h} 목록={win.panel.isVisible()} 사이드바={win.browser.sidebar.isVisible()}")
 sync.pause()
 sync.set_speed(1.0)
 # 탐색(점프) 뒤에도 정상

@@ -1194,6 +1194,7 @@ class Browser(QWidget):
     sidebarToggled = Signal(bool)        # 사이드바를 접거나 폈다(메뉴 체크·단추 동기)
     leftPanesRequested = Signal()        # external_sidebar: 사이드바 단추 = 창의 왼쪽 두 칸 접기/펴기
     sortChanged = Signal()
+    loaded = Signal()                    # 지금 폴더를 다 읽어 보여 줬다
     folderPicked = Signal(object)        # 바깥에 놓인 사이드바에서 폴더를 골랐다(external_sidebar=True 일 때)
     pathsGone = Signal(list)             # [경로 문자열] — 이름이 바뀌었거나 휴지통으로 간 파일·폴더(열려 있던 것은 창이 닫는다)
     notice = Signal(str)                 # 상태 줄에 띄울 알림(예: 5개 이상 골라 앞의 4개만 비교로 보냄)
@@ -2055,6 +2056,7 @@ class Browser(QWidget):
             self._apply_tab_restore()
         if any(i.kind == "model" for i in self._all):
             self.modelsFound.emit()      # 곧 3D 를 열 수 있다: 본 앱이 읽기 프로세스를 미리 띄운다
+        self.loaded.emit()
 
     def _empty_text(self) -> str:
         if not self._scan_ok:

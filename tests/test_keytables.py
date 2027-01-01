@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from oneview.media import classify
 from oneview.ui import actions as AC
-from oneview.ui import keytables
+from oneview.ui import i18n, keytables
 from oneview.ui.actions import KM
 from oneview.ui.entries import Entry
 from oneview.ui.main_window import MainWindow
@@ -229,6 +229,14 @@ def test_up_down_user_override_wins(os_name, monkeypatch, tmp_path):
     km4 = AC.KeyMap()
     km4.load(cfg)
     assert km4.keys("vol_up") == ["Up", "F9", "="]
+
+
+@pytest.fixture(autouse=True)
+def _keep_language():
+    """창을 만들면 화면 언어가 시스템 언어로 바뀐다: 다음 시험(글자 폭을 재는 것)에 남지 않게 되돌린다"""
+    was = i18n.setting()
+    yield
+    i18n.set_language(was)
 
 
 @pytest.fixture
