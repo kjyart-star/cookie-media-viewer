@@ -204,6 +204,7 @@ class _Job:
     def __init__(self, units, undo: bool, bad):
         self.units, self.undo, self.bad = units, undo, bad
         self.trashed = 0                 # 되돌리면서 이미 휴지통으로 보낸 사본 수
+        self.restore = False             # 휴지통에서 되돌리는 중: 목록은 비우지 않고 제자리 갱신
         self.prog = FM.Progress()
         self.report = FM.Report()
         self.reopen: list = []
@@ -224,6 +225,7 @@ class _Job:
 class _Record:
     done: list          # [FM.Done]
     rename: object      # 그때의 win._rename_undo: 그 뒤에 일괄 이름 바꾸기를 했는지 안다
+    trash: bool = False # 휴지통 이동(done 의 새 경로 = 휴지통 안). done 이 비면 앱에서 되돌릴 수 없다
 
 
 class MoveController(QObject):
@@ -468,6 +470,9 @@ class MoveController(QObject):
             self.win.say(tr("mv.nothing_undo"))
             return False
         self.history.pop()
+        if top.trash and not top.done:      # 윈도우 등: 더 옛 옮기기를 대신 되돌리지 않고 알린다
+            self.win.say(tr("fo.trash.restore_os"))
+            return False
         units, bad = FM.undo_units(top.done)
         trashed, gone = 0, []
         for d in [d for d in top.done if d.copy]:       # 복사였으면 만든 사본을 휴지통으로(영구 삭제 없음)
@@ -492,9 +497,26 @@ class MoveController(QObject):
             self._gone(gone)
         if units:
             self._run(units, undo=True, bad=bad, trashed=trashed)
+            self.job.restore = top.trash
         else:
             self._tell(trashed, bad, [], False, "mv.undone")
         return True
+
+    def note_trash(self, groups):
+        """휴지통으로 간 항목들을 되돌리기 기록에. groups = 항목별 [(원래 경로, 휴지통 안 경로 | True)]"""
+        done = []
+        for g in groups if fileops.CAN_RESTORE else []:
+            if all(isinstance(at, str) for _p, at in g):
+                pairs = [(p, Path(at)) for p, at in g]
+                done.append(FM.Done(False, pairs, FM._ids(pairs)))
+        self.history = (self.history + [_Record(done, getattr(self.win, "_rename_undo", None), True)])[-HISTORY:]
+
+    def _restored(self, back: list[Path]):
+        for w in dict.fromkeys([self.win, *windows.all_windows()]):
+            for br in (w.browser, w.panel.br):
+                br.restored(back)
+            for f in {p.parent for p in back}:
+                w.browser.sidebar.rescan(f)
 
     def _gone(self, paths: list[Path]):
         """휴지통으로 보낸 사본: 열어 둔 칸을 닫고 목록을 다시 읽는다"""
@@ -549,9 +571,12 @@ class MoveController(QObject):
         rep = job.report
         moved = [pair for d in rep.done if not d.copy for pair in d.pairs]
         remap = remapper(moved)
-        self._follow(moved, remap)
-        folders = {p for u in job.units for p in (u.files[0].parent, u.dest)}
-        self._refresh(folders, remap)
+        if job.restore:
+            self._restored([new for _old, new in moved])
+        else:
+            self._follow(moved, remap)
+            folders = {p for u in job.units for p in (u.files[0].parent, u.dest)}
+            self._refresh(folders, remap)
         self._reopen(job.reopen, remap)
         if rep.done and not job.undo:
             self.history = (self.history + [_Record(rep.done, getattr(self.win, "_rename_undo", None))])[-HISTORY:]

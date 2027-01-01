@@ -970,8 +970,9 @@ class MainWindow(QMainWindow):
         self._close_open(*self._open_under(gone))
         if self.panel.folder is not None and any(self.panel.folder == g or g in self.panel.folder.parents for g in gone):
             self.panel.clear_list()
-        elif self.panel.folder is not None:
-            self.panel.br.reload()
+        for w in dict.fromkeys([self, *windows.all_windows()]):
+            for br in (w.browser, w.panel.br):
+                br.drop_paths(gone)      # 다시 읽지 않고 빼서 각 목록의 스크롤을 지킨다(새 이름은 뒤에서 맞춘다)
 
     def _list_kwargs(self, folder) -> dict:
         """list_entries 인자: 「시퀀스」 화면은 항상 묶고, 「뷰어」 화면은 폴더 설정(기본 낱장)을 따른다"""
@@ -2858,6 +2859,8 @@ class MainWindow(QMainWindow):
         if e.type() == QEvent.ActivationChange and self.isActiveWindow():
             windows.touch(self)
             places.recheck()     # 다른 앱에서 폴더·드라이브를 바꿨을 수 있다(확인은 작업 스레드)
+            self.browser.on_activated()
+            self.panel.br.on_activated()
         # 시스템이 직접 전체 화면을 끝낸 경우(맥 ⌃⌘F·초록 단추 등)에도 UI 를 되돌린다
         if e.type() != QEvent.WindowStateChange:
             return

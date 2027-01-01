@@ -33,6 +33,9 @@ class Info:
     artist: str = ""
     album: str = ""
     duration: float = 0.0
+    codec: str = ""             # 아래 셋은 정보 글용 — 그림이 있으면 파형(Wave)을 만들지 않는다
+    rate: int = 0
+    channels: int = 0
 
 
 def fix_text(s) -> str:
@@ -85,7 +88,9 @@ def read(path: Path, cancelled=lambda: False) -> Info | None:
             image = None
         if cancelled():
             return None
-        return Info(image, fix_text(tags.get("title")), fix_text(tags.get("artist")), fix_text(tags.get("album")), duration)
+        au = next((t for t in (m.track_list or []) if t.get("type") == "audio"), {})
+        return Info(image, fix_text(tags.get("title")), fix_text(tags.get("artist")), fix_text(tags.get("album")), duration,
+                    str(au.get("codec") or ""), int(au.get("demux-samplerate") or 0), int(au.get("demux-channel-count") or 0))
     except Exception:  # noqa: BLE001
         return None
     finally:
@@ -135,11 +140,12 @@ def thumb(path: Path, size: int, cancelled=lambda: False) -> tuple[QImage, float
 # ---------------- 뷰어용 저장소 ----------------
 class _Covers(waveform.WaveStore):
     MAX = 8                      # 그림은 크다
-    loader = staticmethod(read)
+    # 열지 못해도 「그림 없음」으로 남긴다 — None 은 「아직 확인 중」만 뜻한다
+    loader = staticmethod(lambda path, cancelled: read(path, cancelled) or Info())
 
 
 class AudioStore(waveform.WaveStore):
-    """파형(get)과 앨범 그림·곡 정보(cover). 둘 다 바로 돌아오고 만들어지면 ready."""
+    """파형(get)과 앨범 그림·곡 정보(cover). 둘 다 바로 돌아오고(아직이면 None) 만들어지면 ready."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -161,47 +167,31 @@ def _fit(src: QSizeF, w: float, h: float) -> QSizeF:
 
 
 def layout(cell: QRectF, info: Info | None) -> dict:
-    """그림이 없으면 waveform.layout 그대로. 있으면 art 와(칸이 넉넉하면) wave·name·sub·info.
-    규칙: 가로가 세로의 1.6배 이상(그리고 420 이상)이면 그림 왼쪽·파형 오른쪽, 아니면 그림 위·파형 아래."""
+    """그림이 없으면 waveform.layout 그대로. 있으면 파형 없이 art 와(칸이 넉넉하면) 그 아래 name·sub·info 를 가운데에."""
     if info is None or info.image is None:
         return waveform.layout(cell)
     src = QSizeF(info.image.size())
     W, H = cell.width(), cell.height()
-    side = W >= 420 and H >= 200 and W >= H * 1.6
     # 위는 슬롯 라벨, 아래는 화면 표시(OSD: 재생·음량) 자리를 비운다
     area = cell.adjusted(16, 36, -16, -min(90.0, max(12.0, H - 250)))
     name_h, sub_h, info_h, gap = 22.0, 18.0 if (info.artist or info.album) else 0.0, 18.0, 14.0
     text_h = name_h + sub_h + info_h
-
-    def rows(x: float, y: float, w: float, wave_h: float) -> dict:
-        wave = QRectF(x, y, w, wave_h)
-        name = QRectF(x, wave.bottom() + gap, w, name_h)
-        sub = QRectF(x, name.bottom(), w, sub_h)
-        return {"wave": wave, "name": name, "sub": sub, "info": QRectF(x, sub.bottom(), w, info_h)}
-
-    if side:
-        art = _fit(src, area.width() * 0.45, area.height())
-        cw = min(720.0, area.width() - art.width() - 32)
-        wave_h = max(36.0, min(area.height() - gap - text_h, area.height() * 0.4, 220.0))
-        left = area.center().x() - (art.width() + 32 + cw) / 2
-        out = rows(left + art.width() + 32, area.center().y() - (wave_h + gap + text_h) / 2, cw, wave_h)
-        out["art"] = QRectF(left, area.center().y() - art.height() / 2, art.width(), art.height())
-        return out
-    wave_h = max(44.0, min(area.height() * 0.2, 160.0))
-    art_room = area.height() - wave_h - gap * 2 - text_h
+    art_room = area.height() - gap - text_h
     if W < waveform.MIN_FULL[0] or art_room < 56:       # 작은 칸: 그림만
         art = _fit(src, W * 0.8, H * 0.7)
         return {"art": QRectF(cell.center().x() - art.width() / 2, cell.center().y() - art.height() / 2,
                               art.width(), art.height())}
     art = _fit(src, area.width(), art_room)
-    top = area.center().y() - (art.height() + gap + wave_h + gap + text_h) / 2
+    top = area.center().y() - (art.height() + gap + text_h) / 2
     w = min(area.width(), W * 0.86)
-    out = rows(cell.center().x() - w / 2, top + art.height() + gap, w, wave_h)
-    out["art"] = QRectF(cell.center().x() - art.width() / 2, top, art.width(), art.height())
-    return out
+    x = cell.center().x() - w / 2
+    name = QRectF(x, top + art.height() + gap, w, name_h)
+    sub = QRectF(x, name.bottom(), w, sub_h)
+    return {"art": QRectF(cell.center().x() - art.width() / 2, top, art.width(), art.height()),
+            "name": name, "sub": sub, "info": QRectF(x, sub.bottom(), w, info_h)}
 
 
-_scaled: OrderedDict[tuple, QImage] = OrderedDict()     # 재생 머리가 움직일 때마다 큰 그림을 다시 줄이지 않게
+_scaled: OrderedDict[tuple, QImage] = OrderedDict()     # 다시 그릴 때마다 큰 그림을 줄이지 않게
 
 
 def _draw_art(p: QPainter, r: QRectF, img: QImage):
@@ -215,17 +205,12 @@ def _draw_art(p: QPainter, r: QRectF, img: QImage):
     p.drawImage(r, pic)
 
 
-def paint(p: QPainter, at: dict, info: Info, wave, played_frac_of, base_font: QFont, title: str, detail: str):
-    """at = layout(). played_frac_of(rect) -> 재생 머리 x. title 은 태그가 없을 때 쓸 파일 이름."""
+def paint(p: QPainter, at: dict, info: Info, base_font: QFont, title: str, detail: str):
+    """at = layout(). title 은 태그가 없을 때 쓸 파일 이름."""
     p.save()
     p.setRenderHint(QPainter.SmoothPixmapTransform)
     _draw_art(p, at["art"], info.image)
-    r = at.get("wave")
-    if r is not None:
-        if wave is not None:
-            x = played_frac_of(r)
-            waveform.draw_wave(p, r, wave.peaks, x)
-            p.fillRect(QRectF(x - 1, r.top() - 6, 2, r.height() + 12), QColor("#f2f2f4"))
+    if "name" in at:
         lines = (("name", info.title or title, 15, True, theme.FG),
                  ("sub", "  ·  ".join(t for t in (info.artist, info.album) if t), 13, False, theme.FG),
                  ("info", detail, 12, False, theme.FG_DIM))

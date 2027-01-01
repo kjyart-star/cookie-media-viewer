@@ -336,8 +336,9 @@ class SlotOverlay(QWidget):
         return [(i, r) for i, r in out if cv.player(i) is not None and cv.player(i).audio_only]
 
     def audio_layout(self, i: int, cell: QRectF) -> dict:
-        """앨범 그림이 있으면 그림과 함께, 없으면 파형만의 배치"""
-        return coverart.layout(cell, self.waves.cover(self.canvas.player(i).source))
+        """앨범 그림이 있으면 그림과 글, 없으면 파형 배치. 그림을 확인하는 중이면 빈 배치(파형이 잠깐 보이지 않게)"""
+        info = self.waves.cover(self.canvas.player(i).source)
+        return {} if info is None else coverart.layout(cell, info)
 
     def wave_hit(self, pos):
         """위젯 좌표가 그려진 파형 위면 (슬롯, 파형 사각형)"""
@@ -371,13 +372,14 @@ class SlotOverlay(QWidget):
     def _paint_audio(self, p: QPainter):
         for i, cell in self.audio_cells():
             pl = self.canvas.player(i)
-            wave = self.waves.get(pl.source)
             info = self.waves.cover(pl.source)
-            at = coverart.layout(cell, info)
-            if "art" in at:
-                coverart.paint(p, at, info, wave, lambda r: waveform.pos_to_x(pl.time_pos, pl.duration or wave.duration, r),
-                               self.font(), pl.title, self.audio_info(pl.duration, wave))
+            if info is None:        # 그림 확인 중
                 continue
+            at = coverart.layout(cell, info)
+            if "art" in at:         # 그림이 있으면 파형은 만들지도 그리지도 않는다
+                coverart.paint(p, at, info, self.font(), pl.title, self.audio_info(pl.duration or info.duration, info))
+                continue
+            wave = self.waves.get(pl.source)
             icon = at["icon"]
             p.save()
             r = at.get("wave")

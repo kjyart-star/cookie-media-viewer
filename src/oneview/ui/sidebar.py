@@ -838,6 +838,7 @@ class Sidebar(QWidget):
         old = Path(path)
         ok, bad = fileops.trash_paths(self, [old], fileops.trash_text([(disp(old.name or str(old)), 0, True)]))
         if ok:
+            fileops.note_undo(self, [[old]])
             fileops.places_follow(self.cfg, old, None)
             self.rescan(old.parent)
             self.fsChanged.emit("trash", old, None)

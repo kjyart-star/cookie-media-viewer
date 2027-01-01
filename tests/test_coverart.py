@@ -5,6 +5,7 @@ import os
 import shutil
 import struct
 import subprocess
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,8 +14,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("CMV_TEST_HIDE", "1")
 os.environ.setdefault("ONEVIEW_NOAUDIO", "1")
 import pytest
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication
 
 from oneview.canvas import Canvas, _Slot
@@ -173,18 +174,19 @@ def test_layout(app):
             at = C.layout(cell, info(aw, ah))
             art = at["art"]
             assert art.width() > 0 and cell.contains(art), (cw, ch, aw, ah)
+            assert "wave" not in at and abs(art.center().x() - cell.center().x()) < 1e-6
             assert art.width() <= aw * 2 + 1e-6 and art.height() <= ah * 2 + 1e-6
             assert abs(art.width() / art.height() - aw / ah) < 1e-6
-            parts = [at[k] for k in ("art", "wave", "name", "sub", "info") if k in at and at[k].height() > 0]
+            parts = [at[k] for k in ("art", "name", "sub", "info") if k in at and at[k].height() > 0]
             for i, a in enumerate(parts):
                 assert cell.contains(a), (cw, ch, aw, ah, a)
                 assert not any(a.intersects(b) for b in parts[i + 1:]), (cw, ch, aw, ah)
     wide = C.layout(QRectF(0, 0, 1600, 600), info(600, 600))
-    assert wide["art"].right() < wide["wave"].left()
+    assert wide["art"].bottom() < wide["name"].top() and wide["art"].height() > 380     # 파형 자리까지 그림이 쓴다
     tall = C.layout(QRectF(0, 0, 500, 900), info(600, 600))
-    assert tall["art"].bottom() < tall["wave"].top()
+    assert tall["art"].bottom() < tall["name"].top()
     assert tall["info"].bottom() <= 900 - 88       # 아래 가운데 재생·음량 표시 자리
-    assert "wave" not in C.layout(QRectF(0, 0, 200, 150), info(600, 600))
+    assert set(C.layout(QRectF(0, 0, 200, 150), info(600, 600))) == {"art"}
 
 
 def test_thumbnail_cache_and_refresh(app, tmp_path, monkeypatch):
@@ -299,36 +301,94 @@ def rig(app):
         pl.free()
 
 
-def test_viewer_draws_art_wave_hit_and_compare(app, tmp_path, rig):
+def _pixel(ov, pt):
+    shot = ov.grab().toImage()
+    k = shot.devicePixelRatio()
+    return _rgb(shot, int(pt.x() * k), int(pt.y() * k))
+
+
+def _press(c, pos):
+    """캔버스를 눌렀을 때 잡히는 끌기 종류"""
+    c.mousePressEvent(QMouseEvent(QEvent.MouseButtonPress, pos, c.mapToGlobal(pos), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+    kind = c._drag and c._drag[0]
+    c._drag = None
+    return kind
+
+
+def test_viewer_art_has_no_wave_and_compare(app, tmp_path, rig, monkeypatch):
     c, ov, put = rig
     art = _mp3(tmp_path / "art.mp3", [_apic(_img(GREEN, w=400, h=400))], 4.0)
     plain = _mp3(tmp_path / "plain.mp3", sec=4.0)
-
-    def ready(path):
-        return ov.waves.cover(path) is not None and ov.waves.get(path) is not None
-
-    def pixel(at):
-        shot = ov.grab().toImage()
-        k, pt = shot.devicePixelRatio(), at["art"].center()
-        return _rgb(shot, int(pt.x() * k), int(pt.y() * k))
+    asked, real = [], ov.waves.get
+    monkeypatch.setattr(ov.waves, "get", lambda p: asked.append(p) or real(p))
+    c.wave_hit, sought = ov.wave_hit, []
+    c.wave_seek = lambda *a: sought.append(a)
 
     a = put(0, art)
-    assert _wait(lambda: ready(art) and a.duration > 0 and a.tracks("audio"), app)
+    assert _wait(lambda: ov.waves.cover(art) is not None and a.duration > 0 and a.tracks("audio"), app)
+    info = ov.waves.cover(art)
+    assert (info.codec, info.rate, info.channels) == ("mp3", 44100, 1)
     cells = dict(ov.audio_cells())
-    at = C.layout(cells[0], ov.waves.cover(art))
-    assert _near(pixel(at), GREEN)
-    r = at["wave"]
-    hit = ov.wave_hit(QPointF(r.left() + r.width() * 0.5, r.center().y()))
-    assert hit == (0, r) and ov.wave_hit(at["art"].center()) is None
+    at = ov.audio_layout(0, cells[0])
+    assert "wave" not in at and _near(_pixel(ov, at["art"].center()), GREEN)
+    old = W.layout(cells[0])["wave"]                          # 파형이 있던 자리
+    for x in (0.05, 0.5, 0.95):
+        p = QPointF(old.left() + old.width() * x, old.center().y())
+        assert ov.wave_hit(p) is None and _press(c, p) == _press(c, QPointF(4, 4))
+    assert not sought and ov.wave_positions()[0][1] == 0
+    assert asked == [] and ov.waves._thread is None           # 파형 계산을 시작하지 않음
 
     b = put(1, plain)
-    assert _wait(lambda: ready(plain) and b.duration > 0 and b.tracks("audio"), app)
-    for mode in ("side", "stack", "wipe", "diff"):
+    assert _wait(lambda: ov.waves.cover(plain) is not None and real(plain) is not None and b.duration > 0
+                 and b.tracks("audio"), app)
+    for mode in ("side", "stack", "wipe", "diff", "quad"):
         c.set_layout(mode)
         cells = dict(ov.audio_cells())
-        assert 0 in cells, mode
-        assert set(cells) == ({0} if mode == "diff" else {0, 1})
-        at = C.layout(cells[0], ov.waves.cover(art))
-        assert cells[0].contains(at["art"]) and _near(pixel(at), GREEN), mode
-        if 1 in cells:                                      # 그림 없는 칸은 지금과 같은 배치
+        assert set(cells) == ({0} if mode == "diff" else {0, 1}), mode
+        at = ov.audio_layout(0, cells[0])
+        assert cells[0].contains(at["art"]) and _near(_pixel(ov, at["art"].center()), GREEN), mode
+        if 1 in cells:                                      # 그림 없는 칸은 파형 그대로
             assert ov.audio_layout(1, cells[1]) == W.layout(cells[1])
+            r = W.layout(cells[1])["wave"]
+            assert ov.wave_hit(r.center()) == (1, r)
+    assert art not in asked and plain in asked
+    c.set_layout("single")
+    for size in ((1200, 700), (300, 200), (160, 110)):
+        c.resize(*size)
+        ov.setGeometry(0, 0, *size)
+        cells = dict(ov.audio_cells())
+        at = ov.audio_layout(0, cells[0])
+        assert all(cells[0].contains(r) for r in at.values() if r.height() > 0), size
+        assert _near(_pixel(ov, at["art"].center()), GREEN), size
+
+
+@pytest.mark.parametrize("has_art", [True, False])
+def test_late_art_no_wave_flash(app, tmp_path, rig, monkeypatch, has_art):
+    """그림 확인이 늦으면 그 사이에 파형을 계산하지도 그리지도 않는다."""
+    c, ov, put = rig
+    path = _mp3(tmp_path / "a.mp3", [_apic(_img(GREEN))] if has_art else [], 4.0)
+    gate, real = threading.Event(), C.read
+    monkeypatch.setattr(C, "read", lambda *a: gate.wait(10) and real(*a))
+    asked, get = [], ov.waves.get
+    monkeypatch.setattr(ov.waves, "get", lambda p: asked.append(p) or get(p))
+    a = put(0, path)
+    assert _wait(lambda: a.duration > 0 and a.tracks("audio"), app)
+    cell = dict(ov.audio_cells())[0]
+    blank = ov.grab().toImage()
+    assert ov.audio_layout(0, cell) == {} and ov.wave_hit(W.layout(cell)["wave"].center()) is None
+    ov.wave_positions()
+    assert asked == [] and blank == ov.grab().toImage()
+    empty = QImage(blank.size(), blank.format())
+    empty.fill(blank.pixelColor(0, 0))
+    assert blank == empty
+    gate.set()
+    assert _wait(lambda: ov.waves.cover(path) is not None, app)
+    assert ov.grab().toImage() != blank
+    assert bool(asked) is not has_art
+
+
+def test_unreadable_is_no_art_not_pending(app, tmp_path, rig):
+    _c, ov, _put = rig
+    bad = tmp_path / "empty.mp3"
+    bad.write_bytes(b"")
+    assert _wait(lambda: ov.waves.cover(bad) is not None, app) and ov.waves.cover(bad).image is None

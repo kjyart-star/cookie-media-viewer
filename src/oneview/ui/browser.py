@@ -27,12 +27,12 @@ from PySide6.QtGui import (
     QShortcut, QStandardItem, QStandardItemModel,
 )
 from PySide6.QtWidgets import (
-    QAbstractItemView, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QSlider,
+    QAbstractItemView, QApplication, QButtonGroup,QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView, QMenu, QSlider,
     QLayout, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QTabBar, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 from ..hidden import check, skip_name
-from ..media import Sequence, classify, disp, natural_key
+from ..media import Sequence, classify, disp, group_sequences, natural_key
 from . import actions as AC
 from . import fileops, places, shellmenu, theme, thumbs, waveform
 from .combo import Combo
@@ -183,6 +183,26 @@ class _ScanSignals(QObject):
     space = Signal(int, object)    # 세대, 이 폴더가 있는 볼륨의 여유 바이트(모르면 -1)
 
 
+def _dir_stamp(folder) -> int:
+    try:
+        return os.stat(folder).st_mtime_ns
+    except OSError:
+        return -1
+
+
+class _StatSignals(QObject):
+    done = Signal(object, object)    # 폴더, 수정 시각 ns(없으면 -1)
+
+
+class _Stat(QRunnable):
+    def __init__(self, folder: Path, sig: _StatSignals):
+        super().__init__()
+        self.folder, self.sig = folder, sig
+
+    def run(self):
+        self.sig.done.emit(self.folder, _dir_stamp(self.folder))
+
+
 class _Scan(QRunnable):
     def __init__(self, gen: int, folder: Path, holder, group: bool = True, expand=(), hidden: bool = False):
         super().__init__()
@@ -190,12 +210,14 @@ class _Scan(QRunnable):
         self.group, self.expand, self.hidden = group, frozenset(expand), hidden
         self.sig = _ScanSignals()
         self.setAutoDelete(False)
+        self.stamp = -1               # 읽기 직전의 폴더 수정 시각(그 뒤에 바뀌면 다시 읽는다)
 
     def alive(self) -> bool:
         return self.holder._gen == self.gen
 
     def run(self):
         sig, gen = self.sig, self.gen
+        self.stamp = _dir_stamp(self.folder)
         folders: list[Item] = []
         files: list[tuple[str, str, int, float, int, bool]] = []   # (이름, 종류, 크기, 수정시각, mtime_ns, 숨김)
         try:
@@ -1141,6 +1163,7 @@ class _Tab:
     select_mode: bool = False
     items: list | None = None
     at: float = 0.0
+    stamp: int | None = None    # items 를 읽을 때의 폴더 수정 시각
     free: int = -1
     lazy: bool = False       # 되살린 탭을 아직 다 읽은 적 없다: 화면 스레드에서 있는지 확인하지 않는다(응답 없는 드라이브)
 
@@ -1244,6 +1267,25 @@ class Browser(QWidget):
         self.query = ""
         self.kind_filter = "all"         # 종류 거르기: 폴더·탭을 옮겨도 유지, 저장하지 않아 다시 켜면 「모든 파일」
         self.pool = DaemonPool(3)
+        # 제자리 갱신: 보이는 폴더의 수정 시각을 뒤에서 보고, 바뀌면 300ms 모아 다시 읽어 달라진 것만 반영
+        self._stamp: int | None = None   # 지금 목록을 읽을 때의 폴더 수정 시각
+        self._fresh: tuple | None = None # 진행 중인 다시 읽기 (_Scan, 항목)
+        self._fresh_again = False
+        self._fresh_t0 = self._next_ok = 0.0
+        self._reveal: set = set()        # 다시 읽은 뒤 골라 보일 경로(되돌리기)
+        self._dragging = False
+        self._statting: Path | None = None
+        self._stat_pool = DaemonPool(2)  # 응답 없는 드라이브가 나열 스레드를 붙잡지 않게 따로
+        self._stat_sig = _StatSignals()
+        self._stat_sig.done.connect(self._on_stat)
+        self._dt = QTimer(self)
+        self._dt.setSingleShot(True)
+        self._dt.setInterval(300)
+        self._dt.timeout.connect(self._refresh_later)
+        self._poll_t = QTimer(self)
+        self._poll_t.setInterval(500)
+        self._poll_t.timeout.connect(self._poll_folder)
+        self._poll_t.start()
 
         # ---- 위 줄: 이동 + 경로 ----
         self.b_back, self.b_fwd, self.b_up = _tb("←", obj="navbtn"), _tb("→", obj="navbtn"), _tb("↑", obj="navbtn")
@@ -1415,6 +1457,7 @@ class Browser(QWidget):
         self.view.forwardRequested.connect(self.go_forward)
         self.view.customContextMenuRequested.connect(self._menu)
         self.view.selectionModel().selectionChanged.connect(self._sel_changed)
+        self.view.dragState.connect(self._set_dragging)
         self.view.verticalScrollBar().valueChanged.connect(lambda _v: self._want_soon())
         self.empty = QLabel()
         self.empty.setObjectName("brempty")
@@ -1788,6 +1831,7 @@ class Browser(QWidget):
         """폴더·목록을 비운다(재생 중단 후 목록 비우기)"""
         self._gen += 1
         self.folder = None
+        self._fresh, self._stamp, self._reveal = None, None, set()
         self._all = []
         self._loading = False
         self.model.set_items([])
@@ -1968,6 +2012,7 @@ class Browser(QWidget):
             self._tab_restore = None
         self._gen += 1
         self.folder = folder
+        self._fresh, self._stamp, self._reveal, self._fresh_again, self._next_ok = None, None, set(), False, 0.0
         self._note_dir(folder)
         self._all = []
         self._select_src = select
@@ -2017,7 +2062,9 @@ class Browser(QWidget):
     def show_folder(self, folder, select=None):
         """이미 같은 폴더를 보여 주는 중이면 다시 나열하지 않고 선택만 옮긴다(5초 넘었으면 새로 나열)"""
         folder = Path(folder)
-        if self.folder == folder and not self._loading and time.time() - self._scanned_at < 5.0:
+        if self.folder == folder and not self._loading and self._scan_ok:
+            if time.time() - self._scanned_at >= 5.0:
+                self.refresh()          # 목록을 비우지 않고 뒤에서 맞춘다(스크롤 유지)
             self.select_source(select)
             return
         if self.folder == folder:
@@ -2048,12 +2095,18 @@ class Browser(QWidget):
         self._loading = False
         self._scanned_at = time.time()
         self._scan_ok = ok
+        self._stamp = self._scan.stamp
         self.empty.setText(self._empty_text())
         self._rt.stop()
         self._rebuild()
         if ok:                  # 못 읽었으면 되살릴 선택·스크롤을 남겨 둔다
             self.tabs[self.tab_i].lazy = False
             self._apply_tab_restore()
+        if self._fresh_again:
+            self._fresh_again = False
+            self._dt.start()
+        else:
+            self._apply_reveal()
         if any(i.kind == "model" for i in self._all):
             self.modelsFound.emit()      # 곧 3D 를 열 수 있다: 본 앱이 읽기 프로세스를 미리 띄운다
         self.loaded.emit()
@@ -2238,7 +2291,7 @@ class Browser(QWidget):
                 self.view.scrollTo(ix, QAbstractItemView.PositionAtCenter)
                 self._select_src = None
                 return
-        if not self._loading:
+        if not self._loading and self._fresh is None:
             self._select_src = None
 
     def entries_in_order(self) -> list[Entry]:
@@ -2312,11 +2365,11 @@ class Browser(QWidget):
         m.setToolTipsVisible(True)
         a = m.addAction(tr("br.menu.open"), lambda: self._activate(self.view.currentIndex()))
         a.setToolTip(T("browser_open"))
-        seqs = [i for i in sel if i.entry is not None and i.entry.seq is not None]
-        a = m.addAction(tr("menu.open_single"), lambda: self.openRequested.emit(Entry(seqs[0].entry.seq.path_for(seqs[0].entry.seq.first), "image")))
-        a.setEnabled(len(sel) == 1 and len(seqs) == 1)
-        a.setToolTip(tr("menu.open_single.d"))
         its_seq = [i for i in sel if i.kind == "seq"]
+        if len(sel) == 1 and its_seq:
+            s = its_seq[0].seq
+            a = m.addAction(tr("menu.open_single"), lambda: self.openRequested.emit(Entry(s.path_for(s.first), "image")))
+            a.setToolTip(tr("menu.open_single.d"))
         its_open = [i for i in sel if i.grp is not None]
         if its_seq and not self.seq_only:
             a = m.addAction(tr("br.menu.seq_expand"), lambda: self.expand_seqs(its_seq))
@@ -2324,9 +2377,12 @@ class Browser(QWidget):
         if its_open and not self.seq_only:
             a = m.addAction(tr("br.menu.seq_regroup"), lambda: self.regroup_seqs(its_open))
             a.setToolTip(tr("br.menu.seq_regroup.d"))
-        targets = [i.path for i in sel if i.kind == "folder"] or ([self.folder] if self.folder is not None else [])
+        # 묶기 켜기/끄기: 폴더를 골랐으면 그 폴더에, 시퀀스·번호 이어진 낱장을 골랐으면 보고 있는 폴더에. 그 밖의 파일에서는 뺀다
+        targets, stem = [i.path for i in sel if i.kind == "folder"], "br.menu.seq_"
+        if not targets and self.folder is not None and (its_seq or its_open or self._numbered(sel)):
+            targets, stem = [self.folder], "br.menu.seqf_"
         if targets and not self.seq_only:
-            key = "br.menu.seq_off" if self.prefs.group(targets[0]) else "br.menu.seq_on"
+            key = stem + ("off" if self.prefs.group(targets[0]) else "on")
             a = m.addAction(tr(key), lambda: self.toggle_folder_group(targets))
             a.setToolTip(tr(key + ".d"))
         a = m.addAction(tr("br.menu.compare"), self.send_compare)
@@ -2366,6 +2422,14 @@ class Browser(QWidget):
         self._menu_obj = m
         m.exec(self.view.viewport().mapToGlobal(pos))
 
+    def _numbered(self, sel) -> bool:
+        """고른 낱장 중에 번호가 이어지는 이미지(묶을 수 있는 것)가 있는가. 나열해 둔 이름만 본다(디스크를 읽지 않는다)"""
+        picked = {i.path.name for i in sel if i.kind == "image"}
+        if not picked:
+            return False
+        seqs, _rest = group_sequences(self.folder, [i.path.name for i in self._all if i.kind == "image"])
+        return any(picked.intersection(members) for _seq, members in seqs)
+
     # ---------- 파일 작업(우클릭·키): 이름 바꾸기·휴지통·경로 복사 ----------
     def copy_selected_paths(self, sel=None):
         sel = self.selected_items() if sel is None else sel
@@ -2395,15 +2459,19 @@ class Browser(QWidget):
         if not sel or self.folder is None:
             return False
         paths: list[Path] = []
+        groups: list[list[Path]] = []          # 고른 항목 하나 = 묶음 하나(되돌리기 단위)
         info: list[tuple[str, int, bool]] = []
         for it in sel:
             if it.kind == "seq" and it.seq is not None:
                 fr = [it.seq.path_for(n) for n in it.seq.numbers]
-                paths += fr
                 info.append((it.name, len(fr), False))
             else:
-                paths.append(it.path)
+                fr = [it.path]
                 info.append((it.name, 0, it.kind == "folder"))
+            groups.append(fr)
+            paths += fr
+        before = list(self.model.items)
+        first = min(before.index(it) for it in sel)
         ok, bad = fileops.trash_paths(self, paths, fileops.trash_text(info))
         if bad:
             self.notice.emit(fileops.fail_text(bad[0]))
@@ -2412,13 +2480,184 @@ class Browser(QWidget):
         for it in sel:
             if it.kind == "folder" and it.path in ok:
                 fileops.places_follow(self.cfg, it.path, None)
+        fileops.note_undo(self, groups)
+        self.drop_paths(ok)                    # 다시 읽지 않고 그 항목만 뺀다(스크롤 유지)
+        if not self.selected_items():
+            self._select_neighbor(before, first)
         self.pathsGone.emit([str(p) for p in ok])
         if not bad:
-            self.notice.emit(tr("fo.trash.done", n=len(sel)))
-        self._start(self.folder, None)
+            self.notice.emit(fileops.trash_done_text(self, len(sel)))
         if not self.compact:
             self.sidebar.rescan(self.folder)
         return True
+
+    def _select_neighbor(self, before: list, first: int):
+        """지운 자리에 온 다음 항목(없으면 앞 항목)을 고른다. 열지 않고, 화면도 움직이지 않는다"""
+        rows = {it: n for n, it in enumerate(self.model.items)}
+        it = next((x for x in before[first:] if x in rows), None) or next((x for x in reversed(before[:first]) if x in rows), None)
+        if it is None:
+            return
+        bar = self.view.verticalScrollBar()
+        scroll = bar.value()
+        self.view.selectionModel().setCurrentIndex(self.model.index(rows[it]), SM.ClearAndSelect)
+        self.view._anchor = rows[it]
+        bar.setValue(scroll)
+
+    # ---------- 제자리 갱신(삭제·복원·밖에서 바뀐 것) ----------
+    def drop_paths(self, gone):
+        """없어진 경로들을 지금 목록과 탭에 맡겨 둔 목록에서 뺀다. 디스크를 읽지 않는다(확인은 곧이어 뒤에서)"""
+        gone = {Path(p) for p in gone}
+
+        def dead(it) -> bool:
+            if it.path not in gone:
+                return False
+            return it.seq is None or all(it.seq.path_for(n) in gone for n in it.seq.numbers)
+
+        def under(folder) -> bool:
+            return folder is not None and (folder in gone or any(p in gone for p in folder.parents))
+
+        for t in self.tabs:
+            if t.items is not None:
+                t.items = None if under(t.folder) else [i for i in t.items if not dead(i)]
+        if self.folder is None:
+            return
+        left = [] if under(self.folder) else [i for i in self._all if not dead(i)]
+        if len(left) != len(self._all):
+            self._all = left
+            self._rebuild_in_place()
+        if under(self.folder) or any(self.folder in p.parents for p in gone):
+            if self._fresh is not None:
+                self._fresh_again = True       # 읽는 중인 결과에는 지운 것이 남아 있을 수 있다
+            self._dt.start()
+
+    def restored(self, paths):
+        """휴지통에서 되돌아온 것: 그 폴더를 보던 목록만 뒤에서 다시 읽는다. paths 중 보이는 것은 고른다"""
+        folders = {p.parent for p in paths}
+        for t in self.tabs:
+            if t.folder in folders:
+                t.items = None
+        if self.folder in folders:
+            self._reveal = {p for p in paths if p.parent == self.folder}
+            self.refresh()
+
+    def _rebuild_in_place(self):
+        """목록을 다시 채우되 스크롤을 그 자리에 둔다"""
+        bar = self.view.verticalScrollBar()
+        y, pending = bar.value(), self._select_src is not None
+        self._rebuild()
+        if not pending:                   # 골라 보이기로 한 것이 있으면 그쪽 위치를 둔다
+            self.view.doItemsLayout()     # 배치 전에는 스크롤 범위가 0 이라 맨 위로 간다
+            bar.setValue(y)
+
+    def _apply_reveal(self):
+        want = self._reveal
+        if not want or self._loading or self._fresh is not None:
+            return
+        self._reveal = set()
+        hit = [n for n, it in enumerate(self.model.items)
+               if it.path in want or (it.seq is not None and any(it.seq.path_for(x) in want for x in it.seq.numbers))]
+        if not hit:
+            return
+        sm = self.view.selectionModel()
+        sm.clearSelection()
+        for n in hit:
+            sm.select(self.model.index(n), SM.Select)
+        sm.setCurrentIndex(self.model.index(hit[0]), SM.NoUpdate)
+        self.view.select_mode = False
+        self.view.scrollTo(self.model.index(hit[0]))     # 이미 보이면 움직이지 않는다
+
+    def refresh(self):
+        """지금 폴더를 뒤에서 다시 읽어 달라진 것만 반영한다(목록을 비우지 않고 스크롤·선택 유지)"""
+        if self.folder is None:
+            return
+        if self._loading or self._fresh is not None:
+            self._fresh_again = True
+            return
+        group, expand = (True, ()) if self.seq_only else (self.prefs.group(self.folder), self.prefs.expand(self.folder))
+        sc = _Scan(self._gen, self.folder, self, group, expand, self.show_hidden)
+        sc.sig.batch.connect(self._on_fresh_batch)
+        sc.sig.space.connect(self._on_space)
+        sc.sig.done.connect(self._on_fresh_done)
+        self._fresh, self._fresh_t0 = (sc, []), time.monotonic()
+        self.pool.start(sc)
+
+    def _on_fresh_batch(self, gen, items):
+        if gen == self._gen and self._fresh is not None:
+            self._fresh[1].extend(items)
+
+    def _on_fresh_done(self, gen, ok):
+        if gen != self._gen or self._fresh is None:
+            return
+        sc, items = self._fresh
+        self._fresh = None
+        now = time.monotonic()
+        self._next_ok = now + max(1.0, 5 * (now - self._fresh_t0))     # 계속 바뀌는 폴더를 너무 자주 읽지 않게
+        if self._fresh_again or self._ui_busy():
+            self._fresh_again = False
+            self._dt.start()
+            return
+        self._stamp, self._scanned_at, self._scan_ok = sc.stamp, time.time(), ok
+        self._apply_fresh(items)
+        self._apply_pending_select()
+        self._apply_reveal()
+
+    def _apply_fresh(self, new: list):
+        def key(i):
+            return (i.kind, i.path, i.name, i.mtime, i.size, i.tm, i.ts, i.hidden, i.res, i.grp,
+                    tuple(i.seq.numbers) if i.seq else None)
+
+        old = {key(i): i for i in self._all}
+        merged = [old.get(key(i), i) for i in new]
+        empty = self._empty_text()
+        if len(merged) == len(self._all) and set(merged) == set(self._all) and self.empty.text() == empty:
+            return                              # 같으면 다시 그리지 않는다
+        dirs = {i.path for i in self._all if i.kind == "folder"}
+        models = any(i.kind == "model" for i in self._all)
+        seqs = [i.seq for i in self.selected_items() if i.seq is not None]
+        self._all = merged
+        self._rebuild_in_place()
+        for n, it in enumerate(self.model.items):   # 첫 장이 바뀐 시퀀스도 계속 선택
+            if it.seq is not None and any(self._match(it, s) for s in seqs):
+                self.view.selectionModel().select(self.model.index(n), SM.Select)
+        if not self.compact and dirs != {i.path for i in merged if i.kind == "folder"}:
+            self.sidebar.rescan(self.folder)
+        if not models and any(i.kind == "model" for i in merged):
+            self.modelsFound.emit()
+
+    def _ui_busy(self) -> bool:
+        """이름 입력·대화상자·끌기·옮기기 중에는 목록을 바꾸지 않는다"""
+        mover = getattr(self.window(), "mover", None)
+        return (self._dragging or QApplication.activeModalWidget() is not None or QGuiApplication.mouseButtons() != Qt.NoButton
+                or (mover is not None and (mover.job is not None or bool(mover._drag))))
+
+    def _set_dragging(self, on: bool):
+        self._dragging = on
+
+    def _refresh_later(self):
+        if self._ui_busy():
+            self._dt.start()
+        else:
+            self.refresh()
+
+    def on_activated(self):
+        """창이 다시 앞에 왔다: 폴더 수정 시각이 안 바뀌는 곳(FAT·일부 네트워크)도 있어 뒤에서 한 번 맞춰 본다"""
+        if self.isVisible() and self.folder is not None:
+            self._dt.start()
+
+    def _poll_folder(self):
+        """보이는 목록의 폴더 수정 시각을 뒤 스레드에서 본다. 감시 핸들을 걸지 않아 윈도우에서도 폴더를 붙잡지 않는다"""
+        f = self.folder
+        if (f is None or self._stamp is None or self._loading or self._fresh is not None or self._statting == f
+                or self._dt.isActive() or time.monotonic() < self._next_ok or not self.isVisible()):
+            return
+        self._statting = f
+        self._stat_pool.start(_Stat(f, self._stat_sig))
+
+    def _on_stat(self, folder, stamp):
+        if self._statting == folder:
+            self._statting = None
+        if folder == self.folder and self._stamp is not None and stamp != self._stamp:
+            self._dt.start()                    # 잠깐 모았다가 다시 읽는다
 
     def _sidebar_fs(self, kind: str, path, new):
         """사이드바 우클릭으로 폴더를 만들거나 이름을 바꾸거나 휴지통으로 보냈다: 보고 있던 폴더가 영향받으면 따라간다."""
@@ -2438,11 +2677,9 @@ class Browser(QWidget):
             elif here == path.parent:
                 self.reload()
         else:
-            self.notice.emit(tr("fo.trash.done", n=1))
+            self.notice.emit(fileops.trash_done_text(self, 1))
             if inside:
                 self.navigate(path.parent, push=False)
-            elif here == path.parent:
-                self.reload()
 
     # ---------- 크기·이름 ----------
     def set_thumb_size(self, v: int):
@@ -2959,6 +3196,7 @@ class Browser(QWidget):
             t.select_mode = self.view.select_mode
         t.items =None if self._loading else self._all
         t.at = self._scanned_at
+        t.stamp = self._stamp
         t.free = self._free
 
     def _refresh_tab_buttons(self):
@@ -2985,7 +3223,7 @@ class Browser(QWidget):
         f = Path(folder) if folder is not None else self.folder
         t = _Tab(folder=f)
         if f is not None and f == src.folder and src.items is not None:
-            t.items, t.at, t.free = src.items, src.at, src.free
+            t.items, t.at, t.free, t.stamp = src.items, src.at, src.free, src.stamp
         self.tabs.append(t)
         self.tabbar.blockSignals(True)
         self.tabbar.addTab(self._tab_title(f))
@@ -3055,6 +3293,7 @@ class Browser(QWidget):
         self._select_src = None
         self._loading = False
         self._scanned_at = t.at
+        self._fresh, self._stamp, self._reveal, self._fresh_again, self._next_ok = None, t.stamp, set(), False, 0.0
         self._free = t.free
         self._kept = []
         self.model.set_items([])
@@ -3147,6 +3386,9 @@ class Browser(QWidget):
 
     def shutdown(self):
         self._gen += 1
+        self._poll_t.stop()
+        self._dt.stop()
+        self._stat_pool.clear()
         self.mgr.want(self, [], priority=1)      # 다른 창이 함께 쓰는 썸네일 일감에서 빠진다
         self.pool.clear()
         self.pool.waitForDone(1500)
