@@ -1192,6 +1192,8 @@ class Browser(QWidget):
     slotDropped = Signal(int, list)      # (슬롯 0~3, [Entry])
     folderChanged = Signal(object)
     sidebarToggled = Signal(bool)        # 사이드바를 접거나 폈다(메뉴 체크·단추 동기)
+    leftPanesRequested = Signal()        # external_sidebar: 사이드바 단추 = 창의 왼쪽 두 칸 접기/펴기
+    sortChanged = Signal()
     folderPicked = Signal(object)        # 바깥에 놓인 사이드바에서 폴더를 골랐다(external_sidebar=True 일 때)
     pathsGone = Signal(list)             # [경로 문자열] — 이름이 바뀌었거나 휴지통으로 간 파일·폴더(열려 있던 것은 창이 닫는다)
     notice = Signal(str)                 # 상태 줄에 띄울 알림(예: 5개 이상 골라 앞의 4개만 비교로 보냄)
@@ -1477,7 +1479,11 @@ class Browser(QWidget):
             self.sidebar.navigateRequested.connect(self._sidebar_go)
             self.sidebar.fsChanged.connect(self._sidebar_fs)
             self.b_sidebar.setChecked(True)
-            self.b_sidebar.clicked.connect(lambda _c=False: self.set_sidebar(self.b_sidebar.isChecked()))
+            if self.external_sidebar:
+                self.b_sidebar.clicked.connect(lambda _c=False: self.leftPanesRequested.emit())
+                self.b_sidebar.setContextMenuPolicy(Qt.CustomContextMenu)
+            else:
+                self.b_sidebar.clicked.connect(lambda _c=False: self.set_sidebar(self.b_sidebar.isChecked()))
             if self.external_sidebar:
                 v.addWidget(right, 1)    # 사이드바는 메인 창의 가로 스플리터 맨 왼쪽에 놓인다(폭·보이기는 창이 맡음)
             else:
@@ -1799,7 +1805,11 @@ class Browser(QWidget):
                 b.setToolTip(T(f"panel_view_{m}"))
             self.crumbs.setToolTip(T("panel_head") + (f"<div>{disp(self.folder)}</div>" if self.folder else ""))
         if not self.compact:
-            self.b_sidebar.setToolTip(T("sidebar_toggle"))
+            if self.external_sidebar:
+                from .controls import left_panes_tip
+                self.b_sidebar.setToolTip(left_panes_tip())
+            else:
+                self.b_sidebar.setToolTip(T("sidebar_toggle"))
             self.sidebar.retranslate()
         self._hidden_tip()
         self.b_back.setToolTip(T("browser_back"))
@@ -2087,6 +2097,7 @@ class Browser(QWidget):
         if not self.compact:
             self._sync_hdr()
         self._rebuild()
+        self.sortChanged.emit()
 
     def set_filter(self, text: str):
         self.query = unicodedata.normalize("NFC", text).strip().lower()

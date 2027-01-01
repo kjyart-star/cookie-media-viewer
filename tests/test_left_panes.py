@@ -151,33 +151,187 @@ def test_thumbnail_screen_and_mode_changes(env):
     assert not w.sidebar_want and not w.panel_want and not _lit(w)
     w.show_browser(media)
     _toggle(w)
-    assert not w.browser.sidebar.isHidden() and w.panel.isHidden() and _lit(w)
+    assert _shown(w) == (True, True) and _lit(w)
     w.show_viewer()
     _pump()
     assert _shown(w) == (True, True) and _lit(w)
 
 
-def test_lit_follows_screen(env):
-    """썸네일 화면에는 파일 목록이 없다: 사이드바를 끄고 뷰어로 돌아오면 목록이 있어 켜짐"""
+def _thumb_click(w):
+    b = w.browser.b_sidebar
+    assert w.mode == "browser" and b.isVisible()
+    QTest.mouseClick(b, Qt.LeftButton)
+    _pump()
+
+
+def _names(w):
+    return [i.name for i in w.panel.br.model.items]
+
+
+def _wait(cond, sec=10):
+    end = time.time() + sec
+    while time.time() < end and not cond():
+        _pump()
+    return cond()
+
+
+def _folders(media):
+    """media/a.png, media/sub/b.png"""
+    sub = media / "sub"
+    sub.mkdir()
+    assert QImage(str(media / "a.png")).save(str(sub / "b.png"))
+    return sub
+
+
+def test_thumbnail_button_toggles_both(env):
     w, media, _ = env
     w.show_browser(media)
     _pump()
-    QTest.mouseClick(w.browser.b_sidebar, Qt.LeftButton)
+    b = w.browser.b_sidebar
+    assert _shown(w) == (True, True) and b.isChecked()
+    before = _widths(w)
+    for want in (False, True, False, True):
+        _thumb_click(w)
+        assert _shown(w) == (want, want) and b.isChecked() == want == _lit(w)
+    assert _widths(w) == before
+    assert _wait(lambda: "a.png" in _names(w))
+    assert w.browser.view.hasFocus() or not w.panel.br.view.hasFocus()
+
+
+def test_collapse_in_viewer_expand_in_thumbnails_then_open(env):
+    w, media, _ = env
+    w.open_paths([media / "a.png"])
+    _click(w)
+    w.show_browser(media)
     _pump()
-    assert not _lit(w)
+    assert _shown(w) == (False, False) and not w.browser.b_sidebar.isChecked()
+    _thumb_click(w)
+    assert _shown(w) == (True, True)
+    w.open_paths([media / "a.png"])
+    _pump()
+    assert _shown(w) == (True, True) and _wait(lambda: "a.png" in _names(w))
+
+
+def test_sidebar_alone_off_keeps_panel(env):
+    w, media, _ = env
+    w.show_browser(media)
+    AC.BY_ID["sidebar_toggle"].cb(w)
+    _pump()
+    assert _shown(w) == (False, True) and w.browser.b_sidebar.isChecked()
     w.show_viewer()
     _pump()
     assert _shown(w) == (False, True) and _lit(w)
 
 
-def test_thumbnail_expand_when_only_panel_was_on(env):
+def test_thumbnail_button_menu_and_tooltip(env):
     w, media, _ = env
-    w.set_sidebar(False)
-    _click(w)                      # 뷰어: 파일 목록만 있던 것을 접음
     w.show_browser(media)
     _pump()
-    _toggle(w)
-    assert not w.browser.sidebar.isHidden() and _lit(w)
+    b = w.browser.b_sidebar
+    assert b.toolTip() == w.controls.b_panel.toolTip()
+    m = _right_click(w, b)
+    assert m.isVisible() and m.actions() == [w.qact["sidebar_toggle"], w.qact["panel_toggle"]]
+    assert m.y() >= b.mapToGlobal(QPoint(0, b.height())).y() - 1
+    w.qact["panel_toggle"].trigger()
+    m.close()
+    _pump()
+    assert _shown(w) == (True, False) and b.isChecked()
+
+
+def test_panel_follows_thumbnails(env):
+    w, media, _ = env
+    sub = _folders(media)
+    w.show_browser(media)
+    assert _wait(lambda: "a.png" in _names(w))
+    w.browser.navigate(sub)
+    assert _wait(lambda: _names(w) == ["b.png"])
+    w.browser.go_back()
+    assert _wait(lambda: "a.png" in _names(w))
+    w.browser.new_tab(sub)
+    assert _wait(lambda: _names(w) == ["b.png"])
+    w.browser.prev_tab()
+    assert _wait(lambda: "a.png" in _names(w))
+    w.browser.set_sort("name", True)
+    assert (w.panel.br.sort_key, w.panel.br.sort_desc) == ("name", True)
+    w.browser.search.setText("sub")
+    assert w.panel.br.query == "sub"
+    w.browser.search.setText("")
+    assert w.panel.br.query == ""
+
+
+def test_thumbnails_follow_panel(env):
+    w, media, _ = env
+    sub = _folders(media)
+    w.show_browser(media)
+    assert _wait(lambda: "sub" in _names(w))
+    seen = []
+    w.browser.folderChanged.connect(seen.append)
+    w.panel.br.navigate(sub)
+    _pump(200)
+    assert w.browser.folder == sub == w.panel.folder and w.mode == "browser" and seen == [sub]
+    assert w.browser.view.hasFocus() or not w.panel.br.view.hasFocus()
+    w.panel.br.go_back()
+    _pump(200)
+    assert w.browser.folder == media == w.panel.folder and seen == [sub, media]
+
+
+def test_panel_file_click_opens_viewer(env, monkeypatch):
+    w, media, _ = env
+    opened = []      # offscreen 에는 GL 이 없어 칸에 파일이 안 올라간다: 열라고 넘긴 항목을 본다
+    monkeypatch.setattr(w, "_load_entries", lambda es, _slot: opened.extend(e.path for e in es))
+    w.show_browser(media)
+    assert _wait(lambda: "a.png" in _names(w))
+    v = w.panel.br.view
+    QTest.mouseClick(v.viewport(), Qt.LeftButton, Qt.NoModifier,
+                     v.visualRect(w.panel.br.model.index(_names(w).index("a.png"))).center())
+    assert w.mode == "viewer" and opened == [media / "a.png"] and _shown(w) == (True, True)
+
+
+def test_hidden_panel_is_not_read(env):
+    w, media, _ = env
+    sub = _folders(media)
+    w.set_panel(False)
+    w.show_browser(media)
+    w.browser.navigate(sub)
+    _pump(200)
+    assert w.panel.folder is None
+    w.set_panel(True)
+    assert _wait(lambda: _names(w) == ["b.png"])
+
+
+def test_restart_into_thumbnails(env):
+    w, media, make = env
+    w.show_browser(media)
+    _thumb_click(w)
+    _thumb_click(w)
+    w.close()
+    n = make()
+    n.show_browser(media)
+    _pump()
+    assert _shown(n) == (True, True) and n.browser.b_sidebar.isChecked() and _wait(lambda: "a.png" in _names(n))
+
+
+def test_thumbnail_minimum_window(env):
+    w, media, _ = env
+    w.show_browser(media)
+    w.resize(w.minimumWidth(), w.minimumHeight())
+    _pump(200)
+    assert _shown(w) == (True, True) and w.stack.width() >= 300, (w.width(), w.splitter.sizes())
+
+
+def test_fullscreen_from_thumbnails(env):
+    w, media, _ = env
+    w.show_browser(media)
+    w.toggle_fullscreen()
+    _pump()
+    assert _shown(w) == (False, False)
+    w.toggle_fullscreen()
+    _pump()
+    assert _shown(w) == (True, True)
+    w.show_board()
+    assert w.panel.isHidden()
+    w.show_browser(media)
+    assert _shown(w) == (True, True)
 
 
 def test_model_screen_keeps_state(env):

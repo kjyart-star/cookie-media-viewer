@@ -741,10 +741,15 @@ key(Qt.Key_K); check("프레임 검토: K 정지", not sync.playing)
 sync.seek_time(1.5); pump(300)
 key(Qt.Key_J); check("프레임 검토: J 역재생", sync.playing and sync.direction == -1)
 key(Qt.Key_K)
+v0 = sync.volume
 key(Qt.Key_Down)
-check("프레임 검토: ↓ 다음 파일", wait(lambda: cv.player(0).title == "b_640x480.mp4"), cv.player(0).title)
+check("프레임 검토 영상: ↓ 음량 내림(파일 그대로)", sync.volume == v0 - 5 and cv.player(0).title == "a_1280x720.mp4", f"{sync.volume} {cv.player(0).title}")
 key(Qt.Key_Up)
-check("프레임 검토: ↑ 이전 파일", wait(lambda: cv.player(0).title == "a_1280x720.mp4"), cv.player(0).title)
+check("프레임 검토 영상: ↑ 음량 올림", sync.volume == v0, str(sync.volume))
+key(Qt.Key_PageDown)
+check("프레임 검토: PageDown 다음 파일", wait(lambda: cv.player(0).title == "b_640x480.mp4"), cv.player(0).title)
+key(Qt.Key_PageUp)
+check("프레임 검토: PageUp 이전 파일", wait(lambda: cv.player(0).title == "a_1280x720.mp4"), cv.player(0).title)
 check("메뉴에 현재 프리셋 키 표시", "Up" in win.qact["file_prev"].text() or "↑" in win.qact["file_prev"].text(), win.qact["file_prev"].text())
 KM.set_preset("potplayer")
 check("프리셋 복귀 시 메뉴 키 갱신", "PageUp" in win.qact["file_prev"].text() and "=" in win.qact["vol_up"].text() and ("⇧" in win.qact["vol_up"].text() or "Shift" in win.qact["vol_up"].text()), win.qact["vol_up"].text())
@@ -1361,7 +1366,7 @@ key(Qt.Key_B); pump(200)
 check("B 로 뷰어 ↔ 브라우저", win.mode == "viewer")
 key(Qt.Key_B); pump(200)
 check("B 로 다시 브라우저", win.mode == "browser")
-check("브라우저 화면에서는 왼쪽 파일 목록이 숨음", not win.panel.isVisible() and win.panel_want)
+check("브라우저 화면에도 왼쪽 파일 목록, 격자의 폴더를 따름", win.panel.isVisible() and win.panel_want and win.panel.folder == b.folder and b.view.hasFocus())
 key(Qt.Key_B); pump(150)
 check("뷰어로 돌아오면 파일 목록 복원", win.panel.isVisible())
 key(Qt.Key_B); pump(150)
@@ -2238,14 +2243,14 @@ for _n, _start, _count, _kname in [(12, 0, 20, "Down"), (12, 5, 30, "Up"), (5, 1
     for _i in range(4):
         win.clear_slot(_i)
 
-# 영상에서 ↓/↑ 꾹 누르기: 반복 중에는 건너뛰고, 멈춘 파일을 열어 자동 재생(소리는 ONEVIEW_NOAUDIO 로 없음)
+# 영상에서 PageDown/PageUp 꾹 누르기: 반복 중에는 건너뛰고, 멈춘 파일을 열어 자동 재생(소리는 ONEVIEW_NOAUDIO 로 없음)
 import shutil  # noqa: E402
 _vd = Path(tempfile.mkdtemp(prefix="holdv-"))
 for _i in range(8):
     shutil.copy(MEDIA / "b_640x480.mp4", _vd / f"clip_{chr(97 + _i)}.mp4")
 _vs = sorted(_vd.iterdir())
 win.set_open_autoplay(True)
-for _kname, _k, _start, _count in (("Down", Qt.Key_Down, 1, 5), ("Up", Qt.Key_Up, 6, 4)):
+for _kname, _k, _start, _count in (("Down", Qt.Key_PageDown, 1, 5), ("Up", Qt.Key_PageUp, 6, 4)):
     win.open_paths([str(_vs[_start])])
     wait(lambda: _hold_src() == _vs[_start].name, 5); pump(300)
     for _c in range(_count):
@@ -2277,7 +2282,7 @@ def mkey(k, mod=Qt.NoModifier):
 
 
 def vol_nav_check(tag):
-    """↑/↓ = 이전/다음 파일(모든 종류). - = + = 영상은 음량, 이미지·시퀀스는 축소·확대. ⌘/Ctrl 은 영상도 축소·확대 — 현재 키표 기준"""
+    """↑/↓ = 영상은 음량, 이미지·시퀀스는 이전/다음 파일. - = + = 영상은 음량, 이미지·시퀀스는 축소·확대. ⌘/Ctrl 은 영상도 축소·확대 — 현재 키표 기준"""
     win.show_viewer(); cv.set_layout("single")
     title = lambda: cv.player(0).title
     win.open_paths([str(MEDIA / "a_1280x720.mp4")], 0); ready([0]); pump(400)
@@ -2294,11 +2299,15 @@ def vol_nav_check(tag):
     mkey(Qt.Key_Minus, Qt.ControlModifier)
     check(f"{tag} 영상: ⌘/Ctrl+= 확대, ⌘/Ctrl+- 축소(음량 그대로)", z1 > z0 * 1.2 and abs(cv.zoom_percent - z0) < z0 * 0.01 and sync.volume == 55,
           f"{z0} {z1} {cv.zoom_percent} {sync.volume}")
-    mkey(Qt.Key_Down)
-    check(f"{tag} 영상: ↓ 다음 파일(음량 그대로)", wait(lambda: title() != "a_1280x720.mp4", 6) and sync.volume == 55, f"{title()} {sync.volume}")
-    ready([0]); pump(300)
     mkey(Qt.Key_Up)
-    check(f"{tag} 영상: ↑ 이전 파일", wait(lambda: title() == "a_1280x720.mp4", 6) and sync.volume == 55, f"{title()} {sync.volume}")
+    check(f"{tag} 영상: ↑ 음량 올림(파일 그대로)", sync.volume == 60 and title() == "a_1280x720.mp4", f"{title()} {sync.volume}")
+    mkey(Qt.Key_Down)
+    check(f"{tag} 영상: ↓ 음량 내림(파일 그대로)", sync.volume == 55 and title() == "a_1280x720.mp4", f"{title()} {sync.volume}")
+    mkey(Qt.Key_PageDown)
+    check(f"{tag} 영상: PageDown 다음 파일(음량 그대로)", wait(lambda: title() != "a_1280x720.mp4", 6) and sync.volume == 55, f"{title()} {sync.volume}")
+    ready([0]); pump(300)
+    mkey(Qt.Key_PageUp)
+    check(f"{tag} 영상: PageUp 이전 파일", wait(lambda: title() == "a_1280x720.mp4", 6) and sync.volume == 55, f"{title()} {sync.volume}")
     win.open_paths([str(MEDIA / "big_6000x4000.jpg")], 0); ready([0]); pump(400)
     v0, t0 = sync.volume, title()
     cv.fit(); pump(100); z0 = cv.zoom_percent
@@ -3346,10 +3355,10 @@ b.clear_selection(); b.set_kind_filter("all"); pump(150)
 # 넘기기: 영상 → 3D → 이미지 → 3D
 win.open_from_browser(by["a_video.mp4"].entry); ready([0]); wait(lambda: sync.playing, 4)
 check("3D: 영상은 재생 중", sync.playing)
-mkey(Qt.Key_Down)
+mkey(Qt.Key_PageDown)
 mv = win.model_view
 g = mv.gl
-check("3D: ↓ 영상 → 3D, 영상은 닫히고 멈춤", win.mode == "viewer" and win.model_path == F3 / "b_box.glb" and win.stack.currentWidget() is mv
+check("3D: PageDown 영상 → 3D, 영상은 닫히고 멈춤", win.mode == "viewer" and win.model_path == F3 / "b_box.glb" and win.stack.currentWidget() is mv
       and not sync.playing and all(p is None for p in cv.players()) and ct.isHidden() and "b_box.glb" in win.windowTitle(),
       f"{win.model_path} {sync.playing} {win.windowTitle()}")
 check("3D: 형태·동작이 올라옴", wait(lambda: mv.model is not None and mv.model.meta["anims"] and g.playing, 10))
@@ -3438,7 +3447,7 @@ mkey(Qt.Key_Up)
 check("3D: ↑ 이미지 → 3D", wait(lambda: win.model_path == F3 / "b_box.glb" and mv.model is not None, 10))
 mk(Qt.Key_Up)
 check("3D: ↑ 3D → 영상(다시 재생)", ready([0]) and win.model_path is None and wait(lambda: sync.playing, 4) and ct.isVisible())
-mkey(Qt.Key_Down); wait(lambda: mv.model is not None, 10); pump(400)
+mkey(Qt.Key_PageDown); wait(lambda: mv.model is not None, 10); pump(400)
 
 # 전체 화면
 _over0 = mv.pointer_over_chrome

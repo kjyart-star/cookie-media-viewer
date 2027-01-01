@@ -6,7 +6,7 @@
   2. ui/i18n.py 에 `"act.id"` (이름) 과 `"act.id.d"` (한 문장 설명) 의 ko/en
   3. 끝. 메뉴 항목·단축키·도움말·단축키 설정 창·풍선이 자동으로 따라온다.
 메뉴 경로: "file" "play" "view" "compare" "help" 또는 "play/loop" 처럼 하위 메뉴. None 이면 메뉴에 안 나옴(풍선·도움말 전용).
-키는 공백으로 구분(최대 2개, OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / video(소리 나는 영상·오디오일 때, 같은 키의 다른 동작보다 먼저) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저) / browser(썸네일 화면일 때만, 같은 키의 다른 동작보다 먼저) / model(3D 를 보는 화면에서만, 같은 키의 다른 동작보다 먼저).
+키는 공백으로 구분(최대 3개,OS·프리셋마다 따로). ctx: any(항상) / still(정지 이미지일 때) / motion(영상·시퀀스일 때) / video(소리 나는 영상·오디오일 때, 같은 키의 다른 동작보다 먼저) / board(보드 화면일 때만, 같은 키의 다른 동작보다 먼저) / browser(썸네일 화면일 때만, 같은 키의 다른 동작보다 먼저) / model(3D 를 보는 화면에서만, 같은 키의 다른 동작보다 먼저).
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from .i18n import has, tr
 ANY, STILL, MOTION, BOARD, BROWSER, VIDEO, MODEL = "any", "still", "motion", "board", "browser", "video", "model"
 PRESETS = ("potplayer", "frame")
 DEFAULT_PRESET = "potplayer"
-MAX_KEYS = 2
+MAX_KEYS = 3    # 음량: ↑ · ⇧↑ · =
 
 
 @dataclass
@@ -92,6 +92,25 @@ def _layout(k):
 
 def _slot(i):
     return lambda w: w.canvas.set_active_slot(i)
+
+
+def _file(d):
+    def run(w):
+        if not getattr(w, "_key_repeat", False):
+            w._hold_step = True
+        w.step_entry(d)
+    return run
+
+
+def _volume(d):
+    """↑/↓ 로 파일을 넘기며 꾹 누르는 중에 영상이 열려도 음량으로 바뀌지 않고 계속 넘긴다"""
+    def run(w):
+        if getattr(w, "_key_repeat", False) and getattr(w, "_hold_step", False):
+            w.step_entry(-1 if d > 0 else 1)
+        else:
+            w._hold_step = False
+            w.vol_step(d)
+    return run
 
 
 ACTIONS: list = [
@@ -168,8 +187,8 @@ ACTIONS: list = [
     A("ab_clear", "play", lambda w: w.sync.clear_ab(), ctx=MOTION),
     Sep("play"),
     A("mute", "play", lambda w: w.toggle_mute(), check="toggle"),
-    A("vol_up", "play", lambda w: w.vol_step(5), ctx=VIDEO),
-    A("vol_down", "play", lambda w: w.vol_step(-5), ctx=VIDEO),
+    A("vol_up", "play", _volume(5), ctx=VIDEO),
+    A("vol_down", "play", _volume(-5), ctx=VIDEO),
     Sub("play/audio", "_fill_audio"),
     Sub("play/sub", "_fill_sub"),
     A("load_sub", "play", lambda w: w.load_subtitle()),
@@ -185,8 +204,8 @@ ACTIONS: list = [
     A("sub_delay_plus", "play/subview", lambda w: submenu.delay(w, 1), ctx=MOTION),
     A("sub_reset", "play/subview", lambda w: submenu.reset(w), ctx=MOTION),
     Sep("play"),
-    A("file_prev", "play/playlist", lambda w: w.step_entry(-1)),
-    A("file_next", "play/playlist", lambda w: w.step_entry(1)),
+    A("file_prev", "play/playlist", _file(-1)),
+    A("file_next", "play/playlist", _file(1)),
     A("playlist_repeat", None, lambda w: w.set_playlist_repeat(not w.controls.loop_mode == 2), grp="play"),   # 메뉴에는 loop_all 하나, 지정한 단축키용
     Sep("play/playlist"),
     A("stop_clear", "play/playlist", lambda w: w.stop_and_clear()),
@@ -650,7 +669,7 @@ class KeyMap(QObject):
         me = BY_ID[aid]
         mine = key in self.default_keys(aid)
 
-        def layered(b):   # 기본표가 일부러 겹쳐 둔 것(- = : 영상·오디오는 음량, 그 밖은 축소·확대)은 충돌이 아니다
+        def layered(b):   # 기본표가 일부러 겹쳐 둔 것(↑ ↓ - = : 영상·오디오는 음량, 그 밖은 파일 이동·축소·확대)은 충돌이 아니다
             return mine and VIDEO in (me.ctx, b.ctx) and key in self.default_keys(b.id)
 
         return [b.id for b in BY_ID.values()
