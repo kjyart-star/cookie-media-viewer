@@ -6,34 +6,34 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 env:
   GH_TOKEN: ${{ github.token }}
+  OLD: 0.2.21
+  NEW: 0.2.22
   CMV_TEST_HIDE: "1"
   ONEVIEW_NOAUDIO: "1"
   PYTHONUTF8: "1"
 
 jobs:
-  ab:         # 26 에서 묶은 파일(시험판에 올린 것)과 15 에서 묶은 파일을 번갈아 검수
-    strategy:
-      fail-fast: false
-      matrix:
-        n: [1, 2, 3]
+  update:     # 공개된 옛 버전(macOS 26 에서만 켜진다) → 릴리스에 올린 새 파일
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - run: |
-          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{a,b,mnt}
-          gh release download v0.2.22 -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U/da"
-          gh run download 53133120966 -R "$GITHUB_REPOSITORY" -n dmg -D "$U/db"
-          for k in a b; do
-            hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U/d$k"/*.dmg >/dev/null
-            ditto "$U/mnt/쿠키미디어 뷰어.app" "$U/$k/v.app"; hdiutil detach "$U/mnt" >/dev/null
-          done
-          for i in 1 2 3; do for k in a b; do
-            export ONEVIEW_SETTINGS_DIR="$U/set$k$i" ONEVIEW_THUMB_DIR="$U/th$k$i" ONEVIEW_CACHE_DIR="$U/ca$k$i"
-            "$U/$k/v.app/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
-            echo "RES $k $(grep -E '^합계' "$U/qa.log")"
-            grep -E "^FAIL" "$U/qa.log" | sed "s/^/RES $k /"
-          done; done
+          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
+          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
+          gh release download "v$OLD" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U"
+          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/*.dmg >/dev/null
+          A="$U/app/쿠키미디어 뷰어.app"
+          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
+          ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"; }
+          echo "전: $(ver)"; [ "$(ver)" = "$OLD" ]
+          CMV_UPDATE_URL="https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$NEW" CMV_OPEN=/usr/bin/true \
+            "$A/Contents/MacOS/CookieMediaViewer" --update-now 2>&1 | tail -8
+          for i in $(seq 1 30); do [ "$(ver 2>/dev/null)" = "$NEW" ] && break; sleep 2; done
+          sleep 5; echo "후: $(ver)"; [ "$(ver)" = "$NEW" ]
+          codesign --verify --deep --strict "$A" && echo "서명 정상"
+          echo "libmpv 최소 버전: $(otool -l "$A/Contents/Frameworks/libmpv.2.dylib" | awk '/minos/{print $2; exit}')"
+          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
+          grep -E "^FAIL|^합계" "$U/qa.log"
