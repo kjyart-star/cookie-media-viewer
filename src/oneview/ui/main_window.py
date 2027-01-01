@@ -50,7 +50,6 @@ ASPECT_IDS = {"source": "aspect_src", "16:9": "aspect_169", "4:3": "aspect_43", 
 CROP_IDS = {"none": "crop_none", "16:9": "crop_169", "4:3": "crop_43", "1:1": "crop_11",
             "2.35:1": "crop_235", "9:16": "crop_916"}
 RECENT_MAX = 10
-LEFT_MEMORY = "left_memory"   # 왼쪽 창을 모두 접기 직전에 켜져 있던 창("sidebar panel")
 POLICIES = ("always", "ask", "never")
 SUB_EXT = "*.srt *.ass *.ssa *.vtt *.sub *.smi *.idx"
 ALT_ARROW_NAV = sys.platform == "win32"   # Alt+←/→ = 뒤로·앞으로(맥의 ⌥←/→ 는 프레임 이동 등이라 그대로)
@@ -665,22 +664,12 @@ class MainWindow(QMainWindow):
         return not (self.sidebar_want or (self.mode == "viewer" and self.panel_want))
 
     def toggle_left_panes(self):
-        """보드·전체 화면·간략히 보기에서는 아무 일도 하지 않는다"""
+        """펼 때는 접기 전에 무엇이 켜져 있었든 폴더·파일 목록을 둘 다 편다(하나씩은 오른쪽 클릭·보기 메뉴).
+        보드·전체 화면·간략히 보기에서는 아무 일도 하지 않는다"""
         if self.mode != "board" and not self._floating and not self.isFullScreen():
-            if not self.left_collapsed():
-                was = [n for n, on in (("sidebar", self.sidebar_want), ("panel", self.panel_want)) if on]
-                self.cfg.setValue(LEFT_MEMORY, " ".join(was))
-                if self.sidebar_want:
-                    self.set_sidebar(False)
-                if self.panel_want:
-                    self.set_panel(False)
-            else:
-                was = str(self.cfg.value(LEFT_MEMORY, "") or "").split() or ["sidebar", "panel"]
-                self.cfg.remove(LEFT_MEMORY)
-                if "panel" in was:
-                    self.set_panel(True)
-                if "sidebar" in was or self.mode != "viewer":   # 썸네일 화면에서 눌렀는데 아무것도 안 나오면 안 된다
-                    self.set_sidebar(True)
+            on = self.left_collapsed()
+            self.set_panel(on)
+            self.set_sidebar(on)
         self._sync_left_button()    # 눌러서 뒤집힌 단추의 켜짐 표시를 되돌린다
 
     def _sync_left_button(self):
