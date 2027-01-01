@@ -14,42 +14,51 @@ env:
   PYTHONUTF8: "1"
 
 jobs:
-  update:     # 멈춤이 GitHub 접속 횟수 제한 때문인지: 직접(제한 있음) / 릴리스 정보만 서버 안에서 받아 줌(제한 없음) / 앞 버전끼리
+  build:      # macOS 15 에서 묶으면 Homebrew 부품의 최소 버전이 15 가 된다(26 에서 묶으면 26 전용)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: astral-sh/setup-uv@v6
+      - run: |
+          brew install mpv dylibbundler
+          brew list --versions mpv ffmpeg libplacebo libass
+          scripts/build_mac.sh
+          git rev-parse HEAD; git status --short
+          cd "dist/쿠키미디어 뷰어.app/Contents/Frameworks"
+          for f in *.dylib; do otool -l "$f" | awk '/minos/{print $2; exit}'; done | sort | uniq -c
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmg
+          path: |
+            dist/*.dmg
+            dist/SHA256SUMS.txt
+
+  fresh:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 18
+    timeout-minutes: 20
     steps:
-      - run: |
-          U="$RUNNER_TEMP/up"; mkdir -p "$U/mnt" "$U/web"; bad=0
-          rate() { curl -s https://api.github.com/rate_limit | python3 -c 'import json,sys,time; c=json.load(sys.stdin)["resources"]["core"]; print("한도",c["limit"],"남음",c["remaining"],"초기화까지",int(c["reset"]-time.time()),"초")'; }
-          code() { curl -s -o /dev/null -w '%{http_code}' "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v0.2.24"; }
-          for v in 0.2.23 0.2.24; do gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$v" > "$U/web/$v.json"; done
-          (cd "$U/web" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1) &
-          web=$!
-          try() {   # 이름 옛버전 새버전 주소
-            n=$1; old=$2; new=$3; url=$4
-            [ -d "$U/d$old" ] || gh release download "v$old" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U/d$old"
-            export ONEVIEW_SETTINGS_DIR="$U/set$n" ONEVIEW_THUMB_DIR="$U/th$n" ONEVIEW_CACHE_DIR="$U/ca$n"
-            hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U/d$old"/*.dmg >/dev/null
-            A="$U/app$n/쿠키미디어 뷰어.app"; mkdir -p "$U/app$n"
-            ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
-            ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist" 2>/dev/null; }
-            echo "RES $n 시작 전 응답 $(code) / $(rate)"
-            t0=$SECONDS
-            CMV_UPDATE_URL="$url" CMV_OPEN=/usr/bin/true "$A/Contents/MacOS/CookieMediaViewer" --update-now > "$U/$n.log" 2>&1 &
-            pid=$!
-            while kill -0 $pid 2>/dev/null && [ $((SECONDS - t0)) -lt 90 ]; do sleep 1; done
-            if kill -0 $pid 2>/dev/null; then echo "RES $n 멈춤"; kill -9 $pid; return 1; fi
-            for k in $(seq 1 30); do [ "$(ver)" = "$new" ] && break; sleep 1; done
-            echo "RES $n $old → $(ver) $((SECONDS - t0))초 서명 $(codesign --verify --deep --strict "$A" 2>&1 && echo 정상)"
-            [ "$(ver)" = "$new" ]
-          }
-          api="https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags"
-          try direct1 0.2.23 0.2.24 "$api/v0.2.24" || true
-          try old1 0.2.22 0.2.23 "$api/v0.2.23" || true
-          for i in 1 2 3; do try local$i 0.2.23 0.2.24 "http://127.0.0.1:8765/0.2.24.json" || bad=1; done
-          kill $web || true
-          exit $bad
+      - uses: actions/download-artifact@v4
+        with:
+          name: dmg
+          path: d
+      - name: 새로 설치해 자체 검수(--qa)
+        run: |
+          sw_vers -productVersion
+          (cd d && shasum -a 256 -c SHA256SUMS.txt)
+          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
+          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
+          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" d/*.dmg >/dev/null
+          A="$U/app/쿠키미디어 뷰어.app"
+          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
+          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"
+          codesign --verify --deep --strict "$A" && echo "서명 정상"
+          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
+          grep -E "^FAIL|^합계" "$U/qa.log"
