@@ -102,8 +102,6 @@ jobs:
         continue-on-error: true
         shell: pwsh
         timeout-minutes: 5
-        env:
-          QT_OPENGL: software
         run: |
           $env:PATH = "$PWD\build\libmpv;$env:PATH"
           uv run python scripts/leftshots.py build/leftshots
