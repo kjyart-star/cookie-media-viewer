@@ -1,0 +1,76 @@
+name: check-mac
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["ci/mac-check-base"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [pytest, cocoa, uicheck, board, app]
+    env:
+      PYTHONUTF8: "1"
+      PYTHONUNBUFFERED: "1"
+      CMV_TEST_HIDE: "1"
+      ONEVIEW_NOAUDIO: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+
+      - name: 준비(mpv·ffmpeg·파이썬)
+        run: |
+          brew install mpv ffmpeg dylibbundler
+          uv sync
+          mkdir -p "$RUNNER_TEMP/o"
+          for k in SETTINGS THUMB CACHE; do echo "ONEVIEW_${k}_DIR=$RUNNER_TEMP/o/$k" >> "$GITHUB_ENV"; done
+
+      - name: 검사용 영상·이미지
+        if: matrix.part != 'pytest' && matrix.part != 'cocoa'
+        run: uv run python scripts/make_testmedia.py "$RUNNER_TEMP/media"
+
+      - name: 단위 시험
+        if: matrix.part == 'pytest'
+        run: uv run pytest -q -ra
+
+      - name: 단위 시험(맥 창)
+        if: matrix.part == 'cocoa'
+        env:
+          QT_QPA_PLATFORM: cocoa
+        run: uv run pytest -q -ra tests/test_controls_resize.py tests/test_kind_filter.py tests/test_osd_place.py
+
+      - name: 화면 점검(uicheck)
+        if: matrix.part == 'uicheck'
+        run: |
+          mkdir -p out
+          uv run python scripts/uicheck.py "$RUNNER_TEMP/media" out 2>&1 | tee out/run.log
+          exit ${PIPESTATUS[0]}
+
+      - name: 보드 점검(boardtests)
+        if: matrix.part == 'board'
+        run: |
+          mkdir -p out
+          uv run python scripts/boardtests.py "$RUNNER_TEMP/media" out 2>&1 | tee out/run.log
+          exit ${PIPESTATUS[0]}
+
+      - name: 앱 묶기와 자체 검수(--qa)
+        if: matrix.part == 'app'
+        run: |
+          mkdir -p out
+          scripts/build_mac.sh
+          "dist/쿠키미디어 뷰어.app/Contents/MacOS/CookieMediaViewer" --qa "$RUNNER_TEMP/media" out 2>&1 | tee out/run.log
+          exit ${PIPESTATUS[0]}
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.part != 'pytest' && matrix.part != 'cocoa'
+        with:
+          name: mac-${{ matrix.part }}
+          path: out
+          if-no-files-found: ignore
