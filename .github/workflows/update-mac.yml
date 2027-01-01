@@ -16,28 +16,39 @@ env:
   PYTHONUTF8: "1"
 
 jobs:
-  update:     # 공개된 옛 버전을 설치하고 릴리스에 올린 새 파일로 업데이트
+  update:     # 업데이트를 여러 번: 멈추면 어디서 멈췄는지 기록
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
+        n: [1, 2]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 18
     steps:
       - run: |
-          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
-          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
+          U="$RUNNER_TEMP/up"; mkdir -p "$U/mnt"; bad=0
           gh release download "v$OLD" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U"
-          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/*.dmg >/dev/null
-          A="$U/app/쿠키미디어 뷰어.app"
-          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
-          ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"; }
-          echo "전: $(ver)"; [ "$(ver)" = "$OLD" ]
-          CMV_UPDATE_URL="https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$NEW" CMV_OPEN=/usr/bin/true \
-            "$A/Contents/MacOS/CookieMediaViewer" --update-now 2>&1 | tail -8
-          for i in $(seq 1 30); do [ "$(ver 2>/dev/null)" = "$NEW" ] && break; sleep 2; done
-          sleep 5; echo "후: $(ver)"; [ "$(ver)" = "$NEW" ]
-          codesign --verify --deep --strict "$A" && echo "서명 정상"
-          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 && c=0 || c=$?
-          echo "검수 종료코드 $c"
-          grep -E "^FAIL|^합계" "$U/qa.log"
+          for i in 1 2 3 4; do
+            export ONEVIEW_SETTINGS_DIR="$U/set$i" ONEVIEW_THUMB_DIR="$U/th$i" ONEVIEW_CACHE_DIR="$U/ca$i"
+            hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/*.dmg >/dev/null
+            A="$U/app$i/쿠키미디어 뷰어.app"; mkdir -p "$U/app$i"
+            ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
+            ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist" 2>/dev/null; }
+            t0=$SECONDS
+            CMV_UPDATE_URL="https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$NEW" CMV_OPEN=/usr/bin/true \
+              "$A/Contents/MacOS/CookieMediaViewer" --update-now > "$U/up$i.log" 2>&1 &
+            pid=$!
+            while kill -0 $pid 2>/dev/null && [ $((SECONDS - t0)) -lt 120 ]; do sleep 2; done
+            if kill -0 $pid 2>/dev/null; then
+              bad=1; echo "RES $i 멈춤: $((SECONDS - t0))초"
+              sed "s/^/LOG $i /" "$U/up$i.log" | tail -15
+              ps -axo pid,ppid,etime,stat,command | grep -iE "CookieMedia|hdiutil|diskimages|ditto|codesign|spctl" | grep -v grep | cut -c1-200 | sed "s/^/PS $i /"
+              sample $pid 3 -file "$U/s.txt" >/dev/null 2>&1 || true
+              grep -nE "^ +[+!:| ]*[0-9]+ " "$U/s.txt" | cut -c1-170 | head -90 | sed "s/^/SMP $i /"
+              kill -9 $pid || true
+            else
+              for k in $(seq 1 30); do [ "$(ver)" = "$NEW" ] && break; sleep 2; done
+              echo "RES $i $((SECONDS - t0))초 버전 $(ver)"; [ "$(ver)" = "$NEW" ] || { bad=1; sed "s/^/LOG $i /" "$U/up$i.log" | tail; }
+            fi
+          done
+          exit $bad
