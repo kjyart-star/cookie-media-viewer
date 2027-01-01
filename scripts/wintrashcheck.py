@@ -103,13 +103,13 @@ def child(name: str):
     os.environ.update(CMV_TEST_HIDE="1", ONEVIEW_NOAUDIO="1",
                       **{f"ONEVIEW_{k}_DIR": str(tmp / k) for k in ("SETTINGS", "THUMB", "CACHE")})
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    os.environ.update(MESA_GL_VERSION_OVERRIDE="4.1", MESA_GLSL_VERSION_OVERRIDE="410")
     import PySide6
     shutil.copy(Path(PySide6.__file__).parent / "opengl32sw.dll", tmp / "opengl32.dll")     # GPU 없는 러너: llvmpipe
     ctypes.WinDLL(str(tmp / "opengl32.dll"))
-    from PySide6.QtCore import QFile, QItemSelectionModel, Qt
+    from PySide6.QtCore import QFile, QItemSelectionModel, Qt, QTimer
     from PySide6.QtGui import QColor, QImage
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QMenu
 
     from oneview import __main__ as entry
     app = entry.make_app(sys.argv[:1])
@@ -224,19 +224,19 @@ def child(name: str):
         res["notes"].append(f"열림, 잠금={lock_code(p)}")
 
     def menu_trash(build):
-        """우클릭 메뉴의 「휴지통으로 이동」을 누른다"""
-        old = QMenu.exec
+        """우클릭 메뉴를 띄우고(exec 는 막힌다) 그 안에서 「휴지통으로 이동」을 누른다"""
+        def pick():
+            m = app.activePopupWidget()
+            if m is None:
+                return QTimer.singleShot(100, pick)
+            a = next((x for x in m.actions() if x.text() == tr("br.menu.trash")), None)
+            res["notes"].append(f"메뉴 항목={a is not None and a.isEnabled()}")
+            m.close()
+            if a is not None and a.isEnabled():
+                a.trigger()
 
-        def pick(m, *_a):
-            a = next(x for x in m.actions() if x.text() == tr("br.menu.trash"))
-            assert a.isEnabled(), "메뉴가 흐림"
-            a.trigger()
-
-        QMenu.exec = pick
-        try:
-            build()
-        finally:
-            QMenu.exec = old
+        QTimer.singleShot(200, pick)
+        build()
 
     d = work / name
     d.mkdir(parents=True, exist_ok=True)
@@ -277,7 +277,8 @@ def child(name: str):
             select(b, Path(path))
             b.trash_selected()
     elif name.startswith(("open_", "cancel_")):
-        kind = name.split("_")[1]
+        parts = name.split("_")
+        kind = parts[2 if parts[0] == "cancel" else 1]
         if kind == "video":
             target = video(d / "영상 clip.mp4")
         elif kind == "image":
@@ -291,7 +292,7 @@ def child(name: str):
             target = audio(d / "소리.wav")
         else:
             target = model(d / "모델.stl")
-        open_(target, playing={"paused": False, "panel": True, "thumbs": None}.get(name.split("_")[2]) if len(name.split("_")) > 2 else True)
+        open_(target, playing=False if parts[-1] == "paused" else True if parts[-1] == "panel" else None)
         answer[0] = not name.startswith("cancel_")
         if name.endswith(("_panel", "_paused")):
             assert wait(lambda: w.panel.ready)

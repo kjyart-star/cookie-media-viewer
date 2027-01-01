@@ -20,6 +20,7 @@ tmp = Path(tempfile.mkdtemp(prefix="winfs-"))
 os.environ.update(CMV_TEST_HIDE="0", ONEVIEW_NOAUDIO="1",
                   **{f"ONEVIEW_{k}_DIR": str(tmp / k) for k in ("SETTINGS", "THUMB", "CACHE")})
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+os.environ.update(MESA_GL_VERSION_OVERRIDE="4.1", MESA_GLSL_VERSION_OVERRIDE="410")
 import PySide6  # noqa: E402
 
 shutil.copy(Path(PySide6.__file__).parent / "opengl32sw.dll", tmp / "opengl32.dll")     # GPU 없는 러너: llvmpipe
