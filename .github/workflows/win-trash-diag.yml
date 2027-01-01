@@ -4,7 +4,7 @@ name: win-trash-diag
 on:
   push:
     branches: [fix/win-relaunch]
-    paths: [scripts/wintrashcheck.py, scripts/winfscheck.py, .github/workflows/win-trash-diag.yml]
+    paths: [src/oneview/**, scripts/wintrashcheck.py, scripts/winfscheck.py, .github/workflows/win-trash-diag.yml]
 
 permissions:
   contents: read

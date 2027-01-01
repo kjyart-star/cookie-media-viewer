@@ -143,6 +143,8 @@ class MainWindow(QMainWindow):
         self.mac_native_fs = False      # macOS: 네이티브 전체 화면(Space 애니메이션) 사용. 기본 끔 = 즉시 전체 화면(설정)
         self._fs_manual = False         # 맥 즉시 전체 화면 중(테두리 없는 창을 화면 전체에 맞춘 상태)
         self._fs_saved = None           # 즉시 전체 화면 직전의 창 상태(복원용)
+        self._fs_max = False            # Qt 전체 화면 직전에 최대화였는가
+        self._fs_qt_state = None        # Qt 전체 화면 직전의 saveGeometry(전체 화면 중에 끄면 이것을 저장)
         self._fs_on = False             # 전체 화면 UI 상태(영상·이미지만, 조작 막대는 겹쳐서 잠깐)
         self._fs_cursor = False         # 커서를 숨겨 둔 상태인가(override cursor 균형용)
         self._nav_win = None            # 마우스 뒤로·앞으로를 받는 창(QWindow)
@@ -750,10 +752,14 @@ class MainWindow(QMainWindow):
             self.set_always_on_top(True)
 
     def geometry_state(self):
-        """저장할 창 크기·위치. 간략히 보기·즉시 전체 화면이면 켜기 직전 것"""
+        """저장할 창 크기·위치. 간략히 보기·전체 화면이면 켜기 직전 것"""
         if self.compact.on:     # 다음에 켜면 보통 화면: 켜기 직전 창 크기
             return self.compact.saved["state_full"]
-        return self._fs_saved["state"] if self._fs_manual else self.saveGeometry()
+        if self._fs_manual:
+            return self._fs_saved["state"]
+        if self._fs_qt_state is not None and self.isFullScreen():
+            return self._fs_qt_state
+        return self.saveGeometry()
 
     def restore_geometry_state(self, g):
         self.restoreGeometry(g)
@@ -2573,15 +2579,24 @@ class MainWindow(QMainWindow):
         """창 자체를 전체 화면으로/되돌린다. 맥은 기본이 즉시 방식(Qt showFullScreen 은 항상 Space 전환 애니메이션이라 0.3~0.6초 걸리고 GUI 가 막힌다),
         설정에서 mac_native_fs 를 켜면 네이티브. 그 밖의 OS 는 Qt 전체 화면. 창이 있던 화면에서 전체 화면이 된다."""
         if (sys.platform != "darwin" or self.mac_native_fs) if enter else not self._fs_manual:
-            self.showFullScreen() if enter else self.showNormal()
+            if enter:
+                self._fs_qt_state = self.saveGeometry()
+                self.showFullScreen()
+            elif sys.platform == "darwin" and not self.mac_native_fs:    # 맥 초록 단추로 들어간 네이티브 전체 화면
+                self.showNormal()
+            else:       # showNormal 을 거치지 않고 바로 최대화로(작은 창이 한 번 보이지 않게)
+                state = self.windowState() & ~(Qt.WindowFullScreen | Qt.WindowMaximized)
+                self.setWindowState(state | Qt.WindowMaximized if self._fs_max else state)
+                self._fs_qt_state = None
             return
         h = self.windowHandle()
         if enter:
             scr = self.screen() or QApplication.primaryScreen()
             was_max = self.isMaximized()
+            state = self.saveGeometry()     # 최대화를 풀기 전: 전체 화면 중에 끄면 최대화까지 저장
             if was_max:
                 self.showNormal()      # 최대화 복원 크기를 geometry 로 기억하려고
-            self._fs_saved = {"state": self.saveGeometry(), "geo": self.geometry(), "max": was_max,
+            self._fs_saved = {"state": state, "geo": self.geometry(), "max": was_max,
                               "flags": h.flags(), "level": macfs.window_level(self)}
             self.setUpdatesEnabled(False)
             h.setFlags(h.flags() | Qt.FramelessWindowHint)
@@ -2746,6 +2761,8 @@ class MainWindow(QMainWindow):
         # 시스템이 직접 전체 화면을 끝낸 경우(맥 ⌃⌘F·초록 단추 등)에도 UI 를 되돌린다
         if e.type() != QEvent.WindowStateChange:
             return
+        if self.windowState() & Qt.WindowFullScreen and not e.oldState() & Qt.WindowFullScreen:    # 앱이든 시스템이든 들어갈 때
+            self._fs_max = bool(e.oldState() & Qt.WindowMaximized)
         if self._fs_on and not self.isFullScreen() and not self.isMinimized():
             QTimer.singleShot(0, lambda: self._fs_leave() if self._fs_on and not self.isFullScreen() else None)
         elif not self._fs_on and self.isFullScreen():
