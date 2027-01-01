@@ -92,6 +92,7 @@ QScrollBar:horizontal {{ background: transparent; height: 8px; }}
 QScrollBar::handle:horizontal {{ background: {LINE}; border-radius: 4px; min-width: 24px; }}
 
 QSplitter::handle {{ background: {LINE}; }}
+QTableView, QTreeWidget, QPlainTextEdit {{ background: {BG1}; }}
 QTableWidget {{ background: {BG1}; border: 1px solid {LINE}; gridline-color: {LINE}; }}
 QTableWidget::item:selected {{ background: {BG3}; color: {ACCENT}; }}
 QHeaderView::section {{ background: {BG2}; color: {FG_DIM}; border: none; padding: 4px 8px; }}
@@ -100,7 +101,7 @@ QLineEdit {{ background: {BG2}; border: 1px solid {LINE}; border-radius: 3px; pa
   selection-background-color: {ACCENT}; selection-color: #000; }}
 QLineEdit:focus {{ border-color: {ACCENT}; }}
 #browser {{ background: {BG0}; }}
-#browser QListView {{ background: {BG0}; border: none; outline: none; }}
+#browser QListView, #panelbrowser QListView {{ background: {BG0}; border: none; outline: none; }}
 #sidebar {{ background: {BG1}; border-right: 1px solid {LINE}; }}
 #sidebar[hot="true"] {{ border: 1px solid {ACCENT}; }}
 #browser QListWidget#sblist {{ background: {BG1}; border: none; outline: none; }}
