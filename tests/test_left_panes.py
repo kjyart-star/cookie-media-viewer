@@ -95,19 +95,35 @@ def test_click_hides_both_and_restores_widths(env):
 
 
 @pytest.mark.parametrize("only", ["sidebar", "panel"])
-def test_only_one_was_visible(env, only):
-    w, _, _ = env
+def test_expand_shows_both_even_if_one_was_visible(env, only):
+    w, media, _ = env
+    w.open_paths([media / "a.png"])
     w.set_sidebar(only == "sidebar")
     w.set_panel(only == "panel")
-    want = _shown(w)
     assert _lit(w)
     _click(w)
     assert _shown(w) == (False, False) and not _lit(w)
     _click(w)
-    assert _shown(w) == want and _lit(w)
+    assert _shown(w) == (True, True) and _lit(w) and min(_widths(w)) >= 160
+    end = time.time() + 10
+    while time.time() < end and "a.png" not in [i.name for i in w.panel.br.model.items]:
+        _pump()
+    assert "a.png" in [i.name for i in w.panel.br.model.items]      # 목록이 비어 있지 않다
 
 
-def test_no_memory_shows_both(env):
+def test_expand_after_sidebar_was_opened_alone(env):
+    """둘 다 접고 폴더만 따로 편 뒤 다시 접었다 펴도 파일 목록이 나온다"""
+    w, _, _ = env
+    _click(w)
+    AC.BY_ID["sidebar_toggle"].cb(w)
+    _pump()
+    assert _shown(w) == (True, False)
+    _click(w)
+    _click(w)
+    assert _shown(w) == (True, True) and _lit(w)
+
+
+def test_both_closed_one_by_one_then_expand(env):
     w, _, _ = env
     w.set_sidebar(False)
     assert _lit(w)
@@ -216,7 +232,7 @@ def test_mixed_with_single_toggles(env):
     _click(w)
     assert _shown(w) == (False, False) and not _lit(w)
     _click(w)
-    assert _shown(w) == (False, True) and _lit(w)
+    assert _shown(w) == (True, True) and _lit(w)
     _click(w)
     AC.BY_ID["sidebar_toggle"].cb(w)
     _pump()
