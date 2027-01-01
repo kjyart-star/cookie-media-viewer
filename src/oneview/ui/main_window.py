@@ -39,6 +39,7 @@ from .framegrab import FrameGrab
 from .movectl import MoveController
 from .overlay import SlotOverlay
 from .seqcachectl import SeqCacheController
+from .sidebar import R_PATH
 from .statuslayout import StatusLabel, StatusLayout
 from .update_ui import UpdateController
 from .settings import as_bool, as_float, as_int, make_settings
@@ -295,6 +296,7 @@ class MainWindow(QMainWindow):
         h.addWidget(self.btn_rename)
         h.addStretch(1)
         self._retranslate_modebar()
+        self._sync_modebar()        # 파일을 바로 열며 시작하면 화면 전환이 없어 여기서 표시를 맞춘다
 
     def _modebar_active(self) -> str:
         """지금 화면에 해당하는 전환 단추 키(현재 모드 self.mode 하나에서 읽는다)"""
@@ -907,7 +909,15 @@ class MainWindow(QMainWindow):
             self.browser.rename_selected()
 
     def browser_trash(self):
-        if self.mode == "browser":
+        side = self.browser.sidebar
+        if self.mode in ("browser", "viewer") and side.tree.hasFocus():     # 왼쪽 폴더에서 누르면 격자의 파일이 아니라 그 폴더
+            it = side._item(side.tree.currentIndex())
+            path = it.data(R_PATH) if it is not None else None
+            if not path or not places.is_dir(path) or side.is_protected(path):
+                self.say(tr("say.trash_nothing"))
+            else:
+                side.trash_folder(path)
+        elif self.mode == "browser":
             self.browser.trash_selected()
         elif self.mode == "viewer" and not self._floating and not self.isFullScreen():
             if self.panel.isHidden() or not self.panel.br.selected_items():

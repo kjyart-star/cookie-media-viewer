@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QApplication
 from oneview.ui import actions as AC, browser as B, fileops, macfs
 from oneview.ui.actions import KM
 from oneview.ui.main_window import MainWindow
+from oneview.ui.sidebar import R_PATH
 
 
 def _wait(cond, sec=10.0):
@@ -159,6 +160,27 @@ def test_key_on_thumbnails(env):
     _select(w.browser, "a.png")
     _press_trash(w, w.browser.view)
     assert c["trashed"] == ["a.png"]
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_key_on_sidebar_folder_takes_the_folder_not_the_grid(env, monkeypatch, protected):
+    w, media, c = env
+    w.show_browser(media)
+    _select(w.browser, "a.png")
+    side = w.browser.sidebar
+    assert _wait(lambda: side.tree.currentIndex().isValid())
+    assert side._item(side.tree.currentIndex()).data(R_PATH) == str(media)
+    monkeypatch.setattr(side.tree, "hasFocus", lambda: True)
+    if protected:
+        monkeypatch.setattr(side, "is_protected", lambda _p: True)
+    _press_trash(w, side.tree)
+    assert c["trashed"] == ([] if protected else ["media"])
+    assert bool(c["asked"]) != protected
+
+
+def test_viewer_tab_is_marked_from_the_start(env):
+    w, _media, _c = env
+    assert w.mode == "viewer" and w.mode_btns["viewer"].isChecked()
 
 
 def test_key_in_viewer_trashes_list_selection(env):
