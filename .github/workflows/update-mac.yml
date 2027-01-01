@@ -6,46 +6,34 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 env:
-  GH_TOKEN: ${{ github.token }}
   CMV_TEST_HIDE: "1"
   ONEVIEW_NOAUDIO: "1"
   PYTHONUTF8: "1"
 
 jobs:
-  crash:      # 자체 검수 중 비정상 종료: 어디서 죽는지 기록
+  crash:      # 검수 코드를 고친 main 을 묶어 자체 검수를 여러 번: 비정상 종료(139)가 없어야 한다
+    runs-on: macos-26
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+        n: [1, 2]
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: astral-sh/setup-uv@v6
       - run: |
-          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
-          gh run download 53148810117 -R "$GITHUB_REPOSITORY" -n dmg -D "$U/d"
-          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/d/*.dmg >/dev/null
-          A="$U/app/v.app"
-          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
-          for i in 1 2 3 4; do
+          brew install mpv dylibbundler
+          scripts/build_mac.sh > build.log 2>&1 || { tail -20 build.log; exit 1; }
+          U="$RUNNER_TEMP/up"; bad=0
+          for i in 1 2 3 4 5; do
             export ONEVIEW_SETTINGS_DIR="$U/set$i" ONEVIEW_THUMB_DIR="$U/th$i" ONEVIEW_CACHE_DIR="$U/ca$i"
-            PYTHONFAULTHANDLER=1 "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa$i.log" 2>&1 && c=0 || c=$?
-            echo "RES $i 종료코드 $c $(grep -E '^합계' "$U/qa$i.log" || true)"
-            if [ "$c" -gt 100 ]; then tail -12 "$U/qa$i.log" | sed "s/^/LOG $i /"; fi
+            mkdir -p "$U"
+            "dist/쿠키미디어 뷰어.app/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 && c=0 || c=$?
+            echo "RES $i 종료코드 $c $(grep -E '^합계' "$U/qa.log" || true)"
+            [ "$c" -le 100 ] || bad=1
           done
-          sleep 20
-          for f in ~/Library/Logs/DiagnosticReports/CookieMediaViewer*.ips; do
-            [ -f "$f" ] || continue
-            python3 - "$f" <<'PY'
-          import json, sys
-          d = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
-          im = d["usedImages"]
-          print("CRASH", d.get("exception"), d.get("asi"))
-          t = d["threads"][d["faultingThread"]]
-          print("CRASH thread", d["faultingThread"], t.get("name"), t.get("queue"))
-          for fr in t["frames"][:22]:
-              print("CRASH  ", im[fr["imageIndex"]].get("name"), fr.get("symbol"), fr.get("symbolLocation"))
-          PY
-          done
+          exit $bad
