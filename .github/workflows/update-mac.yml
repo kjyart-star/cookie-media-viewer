@@ -6,6 +6,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   GH_TOKEN: ${{ github.token }}
@@ -14,30 +15,7 @@ env:
   PYTHONUTF8: "1"
 
 jobs:
-  build:      # macOS 15 에서 묶으면 Homebrew 부품의 최소 버전이 15 가 된다(26 에서 묶으면 26 전용)
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: astral-sh/setup-uv@v6
-      - run: |
-          brew install mpv dylibbundler
-          brew list --versions mpv ffmpeg libplacebo libass
-          scripts/build_mac.sh
-          git rev-parse HEAD; git status --short
-          cd "dist/쿠키미디어 뷰어.app/Contents/Frameworks"
-          for f in *.dylib; do otool -l "$f" | awk '/minos/{print $2; exit}'; done | sort | uniq -c
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dmg
-          path: |
-            dist/*.dmg
-            dist/SHA256SUMS.txt
-
-  fresh:
-    needs: build
+  crash:      # 자체 검수 중 비정상 종료: 어디서 죽는지 기록
     strategy:
       fail-fast: false
       matrix:
@@ -45,20 +23,29 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dmg
-          path: d
-      - name: 새로 설치해 자체 검수(--qa)
-        run: |
-          sw_vers -productVersion
-          (cd d && shasum -a 256 -c SHA256SUMS.txt)
+      - run: |
           U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
-          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
-          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" d/*.dmg >/dev/null
-          A="$U/app/쿠키미디어 뷰어.app"
+          gh run download 53148810117 -R "$GITHUB_REPOSITORY" -n dmg -D "$U/d"
+          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/d/*.dmg >/dev/null
+          A="$U/app/v.app"
           ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
-          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"
-          codesign --verify --deep --strict "$A" && echo "서명 정상"
-          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
-          grep -E "^FAIL|^합계" "$U/qa.log"
+          for i in 1 2 3 4; do
+            export ONEVIEW_SETTINGS_DIR="$U/set$i" ONEVIEW_THUMB_DIR="$U/th$i" ONEVIEW_CACHE_DIR="$U/ca$i"
+            PYTHONFAULTHANDLER=1 "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa$i.log" 2>&1 && c=0 || c=$?
+            echo "RES $i 종료코드 $c $(grep -E '^합계' "$U/qa$i.log" || true)"
+            if [ "$c" -gt 100 ]; then tail -12 "$U/qa$i.log" | sed "s/^/LOG $i /"; fi
+          done
+          sleep 20
+          for f in ~/Library/Logs/DiagnosticReports/CookieMediaViewer*.ips; do
+            [ -f "$f" ] || continue
+            python3 - "$f" <<'PY'
+          import json, sys
+          d = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
+          im = d["usedImages"]
+          print("CRASH", d.get("exception"), d.get("asi"))
+          t = d["threads"][d["faultingThread"]]
+          print("CRASH thread", d["faultingThread"], t.get("name"), t.get("queue"))
+          for fr in t["frames"][:22]:
+              print("CRASH  ", im[fr["imageIndex"]].get("name"), fr.get("symbol"), fr.get("symbolLocation"))
+          PY
+          done
