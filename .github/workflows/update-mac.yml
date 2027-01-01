@@ -6,83 +6,34 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   GH_TOKEN: ${{ github.token }}
-  OLD: 0.2.21
-  NEW: 0.2.22
   CMV_TEST_HIDE: "1"
   ONEVIEW_NOAUDIO: "1"
   PYTHONUTF8: "1"
 
 jobs:
-  build:      # macOS 15 에서 묶으면 Homebrew 부품의 최소 버전이 15 가 된다(26 에서 묶으면 26 전용)
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: v0.2.22
-      - uses: astral-sh/setup-uv@v6
-      - run: |
-          brew install mpv dylibbundler
-          brew list --versions mpv ffmpeg libplacebo libass
-          scripts/build_mac.sh
-          git rev-parse HEAD; git status --short
-          cd "dist/쿠키미디어 뷰어.app/Contents/Frameworks"
-          for f in *.dylib; do otool -l "$f" | awk '/minos/{print $2; exit}'; done | sort | uniq -c
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dmg
-          path: |
-            dist/*.dmg
-            dist/SHA256SUMS.txt
-
-  fresh:
-    needs: build
+  ab:         # 26 에서 묶은 파일(시험판에 올린 것)과 15 에서 묶은 파일을 번갈아 검수
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dmg
-          path: d
-      - name: 새로 설치해 자체 검수(--qa)
-        run: |
-          sw_vers -productVersion
-          (cd d && shasum -a 256 -c SHA256SUMS.txt)
-          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
-          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
-          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" d/*.dmg >/dev/null
-          A="$U/app/쿠키미디어 뷰어.app"
-          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
-          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"
-          codesign --verify --deep --strict "$A" && echo "서명 정상"
-          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
-          tail -5 "$U/qa.log"; grep -E "^ *FAIL|통과 [0-9]+" "$U/qa.log"
-
-  update:     # 공개된 옛 버전은 macOS 26 에서만 켜진다
+        n: [1, 2, 3]
     runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
-      - name: 공개된 옛 버전을 설치하고 새 버전으로 업데이트
-        run: |
-          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
-          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
-          gh release download "v$OLD" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U"
-          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/*.dmg >/dev/null
-          A="$U/app/쿠키미디어 뷰어.app"
-          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
-          ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"; }
-          echo "전: $(ver)"; [ "$(ver)" = "$OLD" ]
-          CMV_UPDATE_URL="https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$NEW" CMV_OPEN=/usr/bin/true \
-            "$A/Contents/MacOS/CookieMediaViewer" --update-now 2>&1 | tail -8
-          for i in $(seq 1 30); do [ "$(ver 2>/dev/null)" = "$NEW" ] && break; sleep 2; done
-          sleep 5; echo "후: $(ver)"; [ "$(ver)" = "$NEW" ]
-          codesign --verify --deep --strict "$A" && echo "서명 정상"
-          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
-          grep -E "^ *FAIL|통과 [0-9]+" "$U/qa.log"
+      - run: |
+          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{a,b,mnt}
+          gh release download v0.2.22 -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U/da"
+          gh run download 53133120966 -R "$GITHUB_REPOSITORY" -n dmg -D "$U/db"
+          for k in a b; do
+            hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U/d$k"/*.dmg >/dev/null
+            ditto "$U/mnt/쿠키미디어 뷰어.app" "$U/$k/v.app"; hdiutil detach "$U/mnt" >/dev/null
+          done
+          for i in 1 2 3; do for k in a b; do
+            export ONEVIEW_SETTINGS_DIR="$U/set$k$i" ONEVIEW_THUMB_DIR="$U/th$k$i" ONEVIEW_CACHE_DIR="$U/ca$k$i"
+            "$U/$k/v.app/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
+            echo "RES $k $(grep -E '^합계' "$U/qa.log")"
+            grep -E "^FAIL" "$U/qa.log" | sed "s/^/RES $k /"
+          done; done
