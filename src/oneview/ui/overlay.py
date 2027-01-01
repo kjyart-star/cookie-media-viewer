@@ -1,6 +1,6 @@
 """캔버스 위에 얹는 투명 표시층: 슬롯 라벨(파일명·해상도·오프셋), 선택 테두리, 빈 슬롯 안내, 드롭 대상 강조.
 화면 표시(OSD): 음량·탐색·배속·재생/정지를 바꾸면 아이콘 + 막대 + 숫자를 OSD_MS 동안 보인다(전체 화면에서도 보임).
-음량·음소거는 오른쪽 위에 작게, 그 밖은 아래 재생 단추 위.
+음량·음소거·탐색은 오른쪽 위에 작게, 재생/정지는 화면 한가운데, 그 밖은 아래 재생 단추 위.
 마우스는 통과시키고 캔버스 캡처(스크린샷)에는 들어가지 않는다."""
 from __future__ import annotations
 
@@ -18,7 +18,8 @@ from .icons import icon
 from .i18n import tr
 
 OSD_MS = 1500   # 화면 표시(OSD)를 보이는 시간
-CORNER_KINDS = ("volume", "mute")    # 오른쪽 위에 작게 띄우는 것(그 밖은 재생 단추 위)
+CORNER_KINDS = ("volume", "mute", "seek_f", "seek_b")    # 오른쪽 위에 작게 띄우는 것
+CENTER_KINDS = ("play", "pause")     # 화면 한가운데(그 밖은 재생 단추 위)
 CORNER_SCALE = 0.8
 CORNER_MARGIN = 12.0
 
@@ -189,6 +190,11 @@ class SlotOverlay(QWidget):
             y = max(b.bottom() for b in hit) + 8.0
         return QRectF(x, max(4.0, min(y, self.height() - h - 4.0)), w, h)
 
+    def _osd_center(self, w: float, h: float) -> QRectF:
+        """화면 한가운데. 여러 개를 나란히 볼 때도 모두 함께 재생·정지하므로 화면 전체의 가운데"""
+        room = self.width() - getattr(self, "right_inset", 0)
+        return QRectF((room - w) / 2, (self.height() - h) / 2, w, h)
+
     def _subtitle_zones(self) -> list[tuple[float, float]]:
         """자막이 켜진 영상마다 자막이 놓이는 세로 구간(위젯 좌표). 두 줄까지를 자리로 본다(subtitles.mpv_options 의 720 기준 값)."""
         cv, d, out = self.canvas, self.canvas.devicePixelRatioF(), []
@@ -211,28 +217,28 @@ class SlotOverlay(QWidget):
         f1.setPixelSize(round(22 * k))
         f1.setBold(True)
         f2 = QFont(f1)
-        f2.setPixelSize(13)
+        f2.setPixelSize(11 if corner else 13)
         f2.setBold(False)
         m1, m2 = QFontMetrics(f1), QFontMetrics(f2)
         ic, bar_w, pad, gap = (round(v * k) for v in (34, 150, 18, 14))
-        tw = m1.horizontalAdvance(ev["text"])
-        sw = m2.horizontalAdvance(ev["sub"]) if ev["sub"] else 0
-        txt_w = max(tw, sw)
+        txt_w = m1.horizontalAdvance(ev["text"])
         if ev["frac"] is not None:
             txt_w = max(txt_w, round(44 * k))
-        w = pad * 2 + ic + (gap + bar_w if ev["frac"] is not None else 0) + (gap + txt_w if txt_w else 0)
-        if ev["frac"] is not None and w > self.width() - 8:   # 아주 좁은 창: 막대를 줄인다
-            cut = min(bar_w - 30, w - (self.width() - 8))
-            bar_w, w = bar_w - cut, w - cut
-        h = round(60 * k) if not ev["sub"] else 74
-        r = self._osd_corner(w, h) if corner else self._osd_place(w, h)
+        row = ic + (gap + bar_w if ev["frac"] is not None else 0) + (gap + txt_w if txt_w else 0)     # 첫 줄의 폭
+        if ev["frac"] is not None and row + pad * 2 > self.width() - 8:   # 아주 좁은 창: 막대를 줄인다
+            cut = min(bar_w - 30, row + pad * 2 - (self.width() - 8))
+            bar_w, row = bar_w - cut, row - cut
+        w = pad * 2 + max(row, m2.horizontalAdvance(ev["sub"]) if ev["sub"] else 0)
+        h = round((74 if ev["sub"] else 60) * k)
+        place = self._osd_corner if corner else self._osd_center if ev["kind"] in CENTER_KINDS else self._osd_place
+        r = place(w, h)
         self.osd_rect = r
         p.save()
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 170))
         p.drawRoundedRect(r, 12 * k, 12 * k)
-        x = r.left() + pad
-        cy = r.top() + (60 if ev["sub"] else h) / 2
+        x = r.left() + (w - row) / 2        # 둘째 줄이 더 길면 첫 줄도 가운데로
+        cy = r.top() + 60 * k / 2
         bh = 6 * k      # 막대 두께
         self._osd_icon(p, ev["kind"], QRectF(x, cy - ic / 2, ic, ic), ev.get("level", 1.0))
         x += ic + gap
@@ -250,7 +256,7 @@ class SlotOverlay(QWidget):
         if ev["sub"]:
             p.setFont(f2)
             p.setPen(QColor(200, 200, 200))
-            p.drawText(QRectF(r.left() + pad, r.bottom() - m2.height() - 8, w - pad * 2, m2.height()), Qt.AlignHCenter | Qt.AlignVCenter, ev["sub"])
+            p.drawText(QRectF(r.left() + pad, r.bottom() - m2.height() - 8 * k, w - pad * 2, m2.height()), Qt.AlignHCenter | Qt.AlignVCenter, ev["sub"])
         p.restore()
 
     def _pill(self, p: QPainter, x: float, y: float, text: str, selected: bool, right=False, maxw=None, slot=None):
