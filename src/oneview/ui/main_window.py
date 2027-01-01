@@ -913,7 +913,8 @@ class MainWindow(QMainWindow):
         if self.mode in ("browser", "viewer") and side.tree.hasFocus():     # 왼쪽 폴더에서 누르면 격자의 파일이 아니라 그 폴더
             it = side._item(side.tree.currentIndex())
             path = it.data(R_PATH) if it is not None else None
-            if not path or not places.is_dir(path) or side.is_protected(path):
+            # 보고 있는 폴더가 트리에 없으면(숨김 폴더 등) 윗 폴더가 강조된다: 고르지 않은 윗 폴더는 지우지 않는다
+            if not path or Path(path) != side._current or not places.is_dir(path) or side.is_protected(path):
                 self.say(tr("say.trash_nothing"))
             else:
                 side.trash_folder(path)

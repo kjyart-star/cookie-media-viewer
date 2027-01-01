@@ -11,7 +11,7 @@ from PySide6.QtGui import QColor, QImage, QKeySequence, QPixmap
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from oneview.ui import actions as AC, browser as B, fileops, macfs
+from oneview.ui import actions as AC, browser as B, fileops, macfs, places
 from oneview.ui.actions import KM
 from oneview.ui.main_window import MainWindow
 from oneview.ui.sidebar import R_PATH
@@ -162,20 +162,27 @@ def test_key_on_thumbnails(env):
     assert c["trashed"] == ["a.png"]
 
 
-@pytest.mark.parametrize("protected", [False, True])
-def test_key_on_sidebar_folder_takes_the_folder_not_the_grid(env, monkeypatch, protected):
+@pytest.mark.parametrize("case", ["folder", "protected", "parent"])
+def test_key_on_sidebar_folder_takes_the_folder_not_the_grid(env, monkeypatch, case):
     w, media, c = env
+    places.add_favorite(w.cfg, media)       # 임시 폴더는 숨김 폴더 아래라 트리에 안 나올 수 있다: 즐겨찾기 줄로 세운다
     w.show_browser(media)
     _select(w.browser, "a.png")
     side = w.browser.sidebar
-    assert _wait(lambda: side.tree.currentIndex().isValid())
-    assert side._item(side.tree.currentIndex()).data(R_PATH) == str(media)
+
+    def current():
+        it = side._item(side.tree.currentIndex())
+        return it and it.data(R_PATH)
+
+    assert _wait(lambda: current() == str(media)), current()
     monkeypatch.setattr(side.tree, "hasFocus", lambda: True)
-    if protected:
+    if case == "protected":
         monkeypatch.setattr(side, "is_protected", lambda _p: True)
+    elif case == "parent":      # 보고 있는 것은 트리에 없는 하위 폴더, 강조는 윗 폴더
+        side._current = media / ".hidden"
     _press_trash(w, side.tree)
-    assert c["trashed"] == ([] if protected else ["media"])
-    assert bool(c["asked"]) != protected
+    assert c["trashed"] == (["media"] if case == "folder" else [])
+    assert len(c["asked"]) == (1 if case == "folder" else 0)
 
 
 def test_viewer_tab_is_marked_from_the_start(env):
