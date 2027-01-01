@@ -8,57 +8,34 @@ permissions:
   contents: read
 
 env:
-  GH_TOKEN: ${{ github.token }}
   CMV_TEST_HIDE: "1"
   ONEVIEW_NOAUDIO: "1"
   PYTHONUTF8: "1"
+  PYTHONUNBUFFERED: "1"
 
 jobs:
-  build:      # macOS 15 에서 묶으면 Homebrew 부품의 최소 버전이 15 가 된다(26 에서 묶으면 26 전용)
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: astral-sh/setup-uv@v6
-      - run: |
-          brew install mpv dylibbundler
-          brew list --versions mpv ffmpeg libplacebo libass
-          scripts/build_mac.sh
-          git rev-parse HEAD; git status --short
-          cd "dist/쿠키미디어 뷰어.app/Contents/Frameworks"
-          for f in *.dylib; do otool -l "$f" | awk '/minos/{print $2; exit}'; done | sort | uniq -c
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dmg
-          path: |
-            dist/*.dmg
-            dist/SHA256SUMS.txt
-
-  fresh:
-    needs: build
+  compact:     # 간략히 보기 시험이 느려졌는지: 0.2.24 와 지금 main 을 같은 서버에서 번갈아
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dmg
-          path: d
-      - name: 새로 설치해 자체 검수(--qa)
-        run: |
-          sw_vers -productVersion
-          (cd d && shasum -a 256 -c SHA256SUMS.txt)
-          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
-          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
-          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" d/*.dmg >/dev/null
-          A="$U/app/쿠키미디어 뷰어.app"
-          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
-          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"
-          codesign --verify --deep --strict "$A" && echo "서명 정상"
-          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
-          grep -E "^FAIL|^합계" "$U/qa.log"
+      - uses: actions/checkout@v4
+        with: {ref: v0.2.24, path: old}
+      - uses: actions/checkout@v4
+        with: {ref: main, path: new}
+      - uses: astral-sh/setup-uv@v6
+      - run: |
+          brew install mpv ffmpeg
+          (cd old && uv sync -q); (cd new && uv sync -q)
+      - run: |
+          for i in 1 2; do for k in old new; do
+            T="$RUNNER_TEMP/$k$i"; mkdir -p "$T"
+            export ONEVIEW_SETTINGS_DIR="$T/s" ONEVIEW_THUMB_DIR="$T/t" ONEVIEW_CACHE_DIR="$T/c"
+            t0=$SECONDS
+            (cd $k && perl -e 'alarm 420; exec {$ARGV[0]} @ARGV' uv run pytest -q tests/test_compact.py > "$T/log" 2>&1) || true
+            echo "RES $k $i $((SECONDS - t0))초 $(grep -E '[0-9]+ (passed|failed|error)' "$T/log" | tail -1)"
+            grep -E "^(FAILED|ERROR)" "$T/log" | cut -c1-150 | sed "s/^/RES $k $i /" || true
+          done; done
