@@ -135,7 +135,7 @@ def path_checks(log=print) -> list[tuple[str, bool, str]]:
                 ok = wait(lambda: p.frame_count == frames)
             detail = f"size={p.size} frames={p.frame_count}"
         finally:
-            p.m.terminate()
+            p.free()        # m.terminate() 만 부르면 속성을 읽던 스레드가 끝난 mpv 를 건드려 죽는다
         results.append((name, ok, detail))
         log(("PASS" if ok else "FAIL"), name, detail)
 
@@ -1064,7 +1064,7 @@ class QA:
             p = Player(headless=True)
             env["libmpv"] = str(p.m.mpv_version)
             env["ffmpeg"] = str(p.m.ffmpeg_version)
-            p.m.terminate()
+            p.free()
         except Exception as ex:  # noqa: BLE001
             env["libmpv"] = f"오류: {ex}"
         return env
