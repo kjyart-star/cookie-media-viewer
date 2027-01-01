@@ -249,14 +249,15 @@ def playing(tmp_path, monkeypatch):
         return NS(source=e.path, has_media=True, frame_count=1 if e.kind == "image" else 100,
                   set_volume=lambda _v: None, set_mute=lambda _on: None, audio_only=False, title=e.path.name)
 
-    monkeypatch.setattr(w.canvas, "player", player)
-    monkeypatch.setattr(w.canvas, "players", lambda: [player()])
-    monkeypatch.setattr(w, "current_source", lambda: es[now[0]].path)
-    monkeypatch.setattr(w, "_neighbors", lambda _src: (es, now[0]))
-    monkeypatch.setattr(w, "_load_entries", lambda x, _slot: now.__setitem__(0, es.index(x[0])))
-    monkeypatch.setattr(w, "_status", lambda: None)
-    w.sync.set_volume(50)
-    yield w, lambda: es[now[0]].path.name, now
+    with monkeypatch.context() as mp:       # 창을 닫기 전에 흉내를 걷는다(닫으며 하는 세션 저장이 흉내 플레이어를 읽으면 창이 안 닫힌다)
+        mp.setattr(w.canvas, "player", player)
+        mp.setattr(w.canvas, "players", lambda: [player()])
+        mp.setattr(w, "current_source", lambda: es[now[0]].path)
+        mp.setattr(w, "_neighbors", lambda _src: (es, now[0]))
+        mp.setattr(w, "_load_entries", lambda x, _slot: now.__setitem__(0, es.index(x[0])))
+        mp.setattr(w, "_status", lambda: None)
+        w.sync.set_volume(50)
+        yield w, lambda: es[now[0]].path.name, now
     KM._idx = None
     w.close()
 
@@ -350,7 +351,7 @@ def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_pa
     view = w.panel.br.view
     row = lambda: view.currentIndex().row()
     QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, view.visualRect(w.panel.br.model.index(1)).center())
-    assert QApplication.focusWidget() is view and row() == 1
+    assert _wait(lambda: QApplication.focusWidget() is view) and row() == 1
     for mods in (Qt.NoModifier, Qt.KeypadModifier):      # 맥의 화살표는 KeypadModifier 가 붙어 온다
         QTest.keyClick(view, Qt.Key_Down, mods)
         assert (w.sync.volume, row()) == (45, 1)
