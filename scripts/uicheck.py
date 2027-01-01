@@ -456,7 +456,8 @@ cv.set_layout("single")
 cv.set_active_slot(0)
 ov = win.overlay
 check("오디오 열기: 영상 없는 소스로 판정", wait(lambda: cv.player(0) and cv.player(0).audio_only and cv.player(0).duration > 5))
-check("오디오 파형 준비", wait(lambda: ov.waves.get(cv.player(0).source) is not None, 20))
+check("오디오 파형 준비", wait(lambda: ov.waves.cover(cv.player(0).source) is not None
+                           and ov.waves.get(cv.player(0).source) is not None, 20))
 sync.pause_all()
 wr = waveform.layout(ov.audio_cells()[0][1])["wave"]
 

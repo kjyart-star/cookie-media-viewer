@@ -24,8 +24,13 @@ def clip_set(text: str):
     QGuiApplication.clipboard().setText(text)
 
 
-def trash(path) -> bool:
-    return bool(QFile.moveToTrash(str(path)))
+def trash(path):
+    """휴지통으로. 실패면 False, 성공이면 휴지통 안의 경로(모르면 True)"""
+    f = QFile(str(path))             # 인스턴스 함수는 성공하면 fileName 이 휴지통 안 경로로 바뀐다
+    if not f.moveToTrash():
+        return False
+    at = f.fileName()
+    return at if at and at != str(path) else True
 
 
 def ask_text(parent, title: str, label: str, text: str = "") -> str | None:
@@ -131,6 +136,30 @@ def trash_text(entries: list[tuple[str, int, bool]]) -> str:
 
 
 closed_for_trash = False     # 마지막 trash_paths 가 옮기기 전에 열어 둔 파일을 닫았는가(실패 안내에 쓴다)
+trashed_to: dict = {}        # 마지막 trash_paths: 원래 경로 -> 휴지통 안 경로(모르면 True)
+# 앱에서 되돌리기: 윈도우($I 정보 파일)·리눅스(.trashinfo)는 파일만 옮기면 휴지통에 찌꺼기가 남아 맥에서만 한다
+CAN_RESTORE = sys.platform == "darwin"
+
+
+def note_undo(widget, groups: list[list[Path]]):
+    """방금 휴지통으로 간 것을 그 창의 되돌리기 기록(ui/movectl)에 넣는다. groups = 항목별 원래 경로들"""
+    mover = getattr(widget.window(), "mover", None)
+    got = [[(p, trashed_to[p]) for p in g if p in trashed_to] for g in groups]
+    got = [g for g in got if g]
+    if mover is not None and got:
+        mover.note_trash(got)
+
+
+def trash_done_text(widget, n: int) -> str:
+    text = tr("fo.trash.done", n=n)
+    if not CAN_RESTORE:
+        return text + " · " + tr("fo.trash.restore_os")
+    from . import actions as AC
+
+    # 뷰어 화면의 같은 키는 좌우 뒤집기라 썸네일 화면에서만 안내한다
+    if getattr(widget.window(), "mode", None) == "browser" and (k := AC.KM.key_text("file_undo")):
+        text += " · " + tr("mv.undo_hint", key=k)
+    return text
 
 
 def _release(folders: list[Path]) -> bool:
@@ -172,8 +201,14 @@ def trash_paths(parent, paths: list[Path], text: str) -> tuple[list[Path], list[
     folders = [p for p in paths if p.is_dir()]
     closed_for_trash = bool(folders) and sys.platform == "win32" and _release(folders)
     ok, bad = [], []
+    trashed_to.clear()
     for p in paths:
-        (ok if trash(p) else bad).append(p)
+        at = trash(p)
+        if at:
+            ok.append(p)
+            trashed_to[p] = at
+        else:
+            bad.append(p)
     return ok, bad
 
 
