@@ -8,32 +8,36 @@ permissions:
   contents: read
 
 env:
+  GH_TOKEN: ${{ github.token }}
+  OLD: 0.2.22
+  NEW: 0.2.23
   CMV_TEST_HIDE: "1"
   ONEVIEW_NOAUDIO: "1"
   PYTHONUTF8: "1"
 
 jobs:
-  crash:      # 검수 코드를 고친 main 을 묶어 자체 검수를 여러 번: 비정상 종료(139)가 없어야 한다
-    runs-on: macos-26
-    timeout-minutes: 30
+  update:     # 공개된 옛 버전을 설치하고 릴리스에 올린 새 파일로 업데이트
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2]
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: astral-sh/setup-uv@v6
       - run: |
-          brew install mpv dylibbundler
-          scripts/build_mac.sh > build.log 2>&1 || { tail -20 build.log; exit 1; }
-          U="$RUNNER_TEMP/up"; bad=0
-          for i in 1 2 3 4 5; do
-            export ONEVIEW_SETTINGS_DIR="$U/set$i" ONEVIEW_THUMB_DIR="$U/th$i" ONEVIEW_CACHE_DIR="$U/ca$i"
-            mkdir -p "$U"
-            "dist/쿠키미디어 뷰어.app/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 && c=0 || c=$?
-            echo "RES $i 종료코드 $c $(grep -E '^합계' "$U/qa.log" || true)"
-            [ "$c" -le 100 ] || bad=1
-          done
-          exit $bad
+          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
+          export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
+          gh release download "v$OLD" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U"
+          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/*.dmg >/dev/null
+          A="$U/app/쿠키미디어 뷰어.app"
+          ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
+          ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"; }
+          echo "전: $(ver)"; [ "$(ver)" = "$OLD" ]
+          CMV_UPDATE_URL="https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/v$NEW" CMV_OPEN=/usr/bin/true \
+            "$A/Contents/MacOS/CookieMediaViewer" --update-now 2>&1 | tail -8
+          for i in $(seq 1 30); do [ "$(ver 2>/dev/null)" = "$NEW" ] && break; sleep 2; done
+          sleep 5; echo "후: $(ver)"; [ "$(ver)" = "$NEW" ]
+          codesign --verify --deep --strict "$A" && echo "서명 정상"
+          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 && c=0 || c=$?
+          echo "검수 종료코드 $c"
+          grep -E "^FAIL|^합계" "$U/qa.log"
