@@ -1,12 +1,25 @@
 """OS 별 기본 단축키 표: 표 항목이 실제 동작이고, 같은 문맥에서 키가 겹치지 않고, 시스템 예약 조합을 안 쓴다."""
 import itertools
 import json
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace as NS
 
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("CMV_TEST_HIDE", "1")
 import pytest
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QEvent, QSettings, Qt
+from PySide6.QtGui import QKeyEvent
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
+from oneview.media import classify
 from oneview.ui import actions as AC
 from oneview.ui import keytables
+from oneview.ui.actions import KM
+from oneview.ui.entries import Entry
+from oneview.ui.main_window import MainWindow
 
 RESERVED_MAC = {"Ctrl+Q", "Ctrl+H", "Ctrl+M", "Ctrl+Tab", "Ctrl+Space", "Ctrl+Shift+3", "Ctrl+Shift+4", "Ctrl+Shift+5",
                 "Ctrl+Alt+H"}
@@ -14,8 +27,9 @@ COMMON = {"Space", "Up", "Down", "Left", "Right", "Esc", "Return", "Enter", "Tab
           "Backspace", "Delete"}
 
 
-# 영상·오디오에서는 -/= 가 음량(영상 키가 먼저), 이미지·시퀀스에서는 축소/확대 — 의도된 겹침
-VIDEO_OVERRIDES = {"=": {"vol_up", "zoom_in"}, "-": {"vol_down", "zoom_out"}}
+# 영상·오디오에서는 ↑/↓ -/= 가 음량(영상 키가 먼저), 이미지·시퀀스에서는 파일 이동·축소/확대 — 의도된 겹침
+VIDEO_OVERRIDES = {"=": {"vol_up", "zoom_in"}, "-": {"vol_down", "zoom_out"},
+                   "Up": {"vol_up", "file_prev"}, "Down": {"vol_down", "file_next"}}
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
@@ -125,7 +139,7 @@ def _look(km):
 @pytest.mark.parametrize("preset", AC.PRESETS)
 @pytest.mark.parametrize("kind", ["video", "audio", "image", "sequence"])
 def test_arrows_and_minus_equal_by_kind(os_name, preset, kind, monkeypatch):
-    """↑/↓ = 이전/다음 파일(모든 종류). - = + 키패드 = 영상·소리는 음량, 이미지·시퀀스는 축소/확대. Ctrl(⌘)+-/= 는 언제나 축소/확대"""
+    """↑/↓ = 영상·소리는 음량, 이미지·시퀀스는 이전/다음 파일. PgUp/PgDn 은 언제나 파일. - = + 키패드 = 영상·소리는 음량, 이미지·시퀀스는 축소/확대. Ctrl(⌘)+-/= 는 언제나 축소/확대"""
     monkeypatch.setattr(AC, "KEY_OS", os_name)
     monkeypatch.setattr(AC, "IS_MAC", os_name == "mac")
     km = AC.KeyMap()
@@ -134,8 +148,9 @@ def test_arrows_and_minus_equal_by_kind(os_name, preset, kind, monkeypatch):
     none, shift, pad, ctrl = Qt.NoModifier, Qt.ShiftModifier, Qt.KeypadModifier, Qt.ControlModifier
     sound = kind in ("video", "audio")
     up, down = ("vol_up", "vol_down") if sound else ("zoom_in", "zoom_out")
-    assert look(Qt.Key_Up, none, kind) == "file_prev" and look(Qt.Key_Down, none, kind) == "file_next"
-    assert look(Qt.Key_Up, pad, kind) == "file_prev"                       # 맥 방향키에는 키패드 표시가 붙는다
+    arrows = ("vol_up", "vol_down") if sound else ("file_prev", "file_next")
+    assert (look(Qt.Key_Up, none, kind), look(Qt.Key_Down, none, kind)) == arrows
+    assert look(Qt.Key_Up, pad, kind) == arrows[0]                         # 맥 방향키에는 키패드 표시가 붙는다
     assert look(Qt.Key_PageUp, none, kind) == "file_prev" and look(Qt.Key_PageDown, none, kind) == "file_next"
     for key, mods in ((Qt.Key_Equal, none), (Qt.Key_Plus, shift), (Qt.Key_Plus, pad), (Qt.Key_Plus, none)):
         assert look(key, mods, kind) == up, (key, mods)
@@ -158,6 +173,9 @@ def test_default_layering_is_not_a_conflict(os_name, preset, monkeypatch):
         for k in km.keys(aid):
             assert km.conflicts(aid, k) == [], (aid, k)
     assert set(km.conflicts("mute", "=")) == {"vol_up", "zoom_in"}
+    assert set(km.conflicts("mute", "Up")) == {"vol_up", "file_prev"}
+    # 대표 키(풍선): 음량은 ↑/↓, 파일은 PageUp/PageDown
+    assert [km.first_key(a) for a in ("vol_up", "vol_down", "file_prev", "file_next")] == ["↑", "↓", "PageUp", "PageDown"]
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
@@ -173,33 +191,198 @@ def test_user_key_beats_new_default(os_name, monkeypatch, tmp_path):
     km = AC.KeyMap()
     km.load(cfg)
     assert km.lookup(["-"], False, sound=True).id == "mute"
-    assert km.keys("vol_down") == ["Shift+Down"] and km.keys("vol_up") == ["=", "Shift+Up"]
+    assert km.keys("vol_down") == ["Down", "Shift+Down"] and km.keys("vol_up") == ["Up", "Shift+Up", "="]
     assert km.keys("file_prev") == ["PgUp", "Up"]
     km.reset("mute")
-    assert km.keys("vol_down") == ["-", "Shift+Down"]
+    assert km.keys("vol_down") == ["Down", "Shift+Down", "-"]
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
 def test_saved_volume_change_is_kept(os_name, monkeypatch, tmp_path):
-    """사용자가 직접 바꾼 음량 키(예: 옛 ↑)는 그대로 존중한다"""
+    """사용자가 직접 바꾼 음량 키(예: = 와 F9)는 그대로 존중하고, 안 바꾼 쪽만 새 기본값(↓)을 따른다"""
     monkeypatch.setattr(AC, "KEY_OS", os_name)
     cfg = QSettings(str(tmp_path / "k.ini"), QSettings.IniFormat)
-    cfg.setValue("keymap", json.dumps({"preset": "potplayer", "over": {"potplayer": {"vol_up": ["Up", "F9"]}}}))
+    cfg.setValue("keymap", json.dumps({"preset": "potplayer", "over": {"potplayer": {"vol_up": ["=", "F9"]}}}))
     km = AC.KeyMap()
     km.load(cfg)
-    assert km.lookup(["Up"], False, sound=True).id == "vol_up" and km.lookup(["Up"], False).id == "file_prev"
-    assert km.lookup(["Down"], False, sound=True).id == "file_next"
+    assert km.keys("vol_up") == ["=", "F9"]
+    assert km.lookup(["Up"], False, sound=True).id == "file_prev" and km.lookup(["Down"], False, sound=True).id == "vol_down"
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
-def test_up_down_user_override_wins(os_name, monkeypatch):
-    """사용자가 ↑ 를 다른 동작에 주면 파일 이동에서는 빠진다. 음량 키를 바꾸면 = 는 확대만."""
+def test_up_down_user_override_wins(os_name, monkeypatch, tmp_path):
+    """사용자가 ↑ 를 다른 동작에 주면 파일 이동·음량에서 빠진다. 사용자가 정한 키 3개는 저장·읽기에서 잘리지 않는다."""
     monkeypatch.setattr(AC, "KEY_OS", os_name)
     km = AC.KeyMap()
     km.take("mute", "Up")
-    assert "Up" not in km.keys("file_prev")
+    assert "Up" not in km.keys("file_prev") and "Up" not in km.keys("vol_up")
     assert km.lookup(["Up"], False, sound=True).id == "mute"
     km2 = AC.KeyMap()
     km2.set_keys("vol_up", ["Ctrl+Up"])
     assert km2.lookup(["="], False, sound=True).id == "zoom_in"
+    assert km2.lookup(["Up"], False, sound=True).id == "file_prev"
     assert km2.lookup(["Ctrl+Up"], False, sound=True).id == "vol_up"
+    km3 = AC.KeyMap()
+    km3.set_keys("vol_up", ["Up", "F9", "="])
+    cfg = QSettings(str(tmp_path / "k.ini"), QSettings.IniFormat)
+    km3.save(cfg)
+    km4 = AC.KeyMap()
+    km4.load(cfg)
+    assert km4.keys("vol_up") == ["Up", "F9", "="]
+
+
+@pytest.fixture
+def playing(tmp_path, monkeypatch):
+    """실제 창에 키 이벤트를 보낸다. offscreen 에는 GL 이 없어 칸에 파일이 안 올라가므로 플레이어만 흉내 낸다:
+    목록을 열면(_load_entries) 지금 파일이 바뀐다. step_entry·vol_step·키 찾기는 진짜."""
+    QApplication.instance() or QApplication([])
+    for k in ("SETTINGS", "THUMB", "CACHE"):
+        monkeypatch.setenv(f"ONEVIEW_{k}_DIR", str(tmp_path / k.lower()))
+    w = MainWindow()
+    w.show()
+    w.show_viewer()
+    es = [Entry(Path(f"/m/{n}"), classify(Path(n))) for n in ("a.png", "b.mp4", "c.mp4", "d.mp3", "e.png")]
+    now = [1]
+
+    def player(_slot=0):
+        e = es[now[0]]
+        return NS(source=e.path, has_media=True, frame_count=1 if e.kind == "image" else 100,
+                  set_volume=lambda _v: None, set_mute=lambda _on: None, audio_only=False, title=e.path.name)
+
+    monkeypatch.setattr(w.canvas, "player", player)
+    monkeypatch.setattr(w.canvas, "players", lambda: [player()])
+    monkeypatch.setattr(w, "current_source", lambda: es[now[0]].path)
+    monkeypatch.setattr(w, "_neighbors", lambda _src: (es, now[0]))
+    monkeypatch.setattr(w, "_load_entries", lambda x, _slot: now.__setitem__(0, es.index(x[0])))
+    monkeypatch.setattr(w, "_status", lambda: None)
+    w.sync.set_volume(50)
+    yield w, lambda: es[now[0]].path.name, now
+    KM._idx = None
+    w.close()
+
+
+def _key(w, key, repeat=False):
+    QApplication.sendEvent(w, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, "", repeat))
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_arrow_key_events(os_name, playing, monkeypatch):
+    w, name, now = playing
+    monkeypatch.setattr(AC, "KEY_OS", os_name)
+    monkeypatch.setattr(AC, "IS_MAC", os_name == "mac")
+    KM._idx = None
+    # 영상: ↑/↓ = 음량, 꾹 눌러도 파일 그대로
+    _key(w, Qt.Key_Up)
+    assert (w.sync.volume, name()) == (55, "b.mp4")
+    _key(w, Qt.Key_Down)
+    for _ in range(3):
+        _key(w, Qt.Key_Down, repeat=True)
+    assert (w.sync.volume, name()) == (35, "b.mp4")
+    # PgDn/PgUp = 파일
+    _key(w, Qt.Key_PageDown)
+    assert (w.sync.volume, name()) == (35, "c.mp4")
+    _key(w, Qt.Key_PageUp)
+    assert name() == "b.mp4"
+    # 소리 파일도 음량
+    now[0] = 3
+    _key(w, Qt.Key_Up)
+    assert (w.sync.volume, name()) == (40, "d.mp3")
+    # 이미지: ↑/↓ = 파일, 음량 그대로. PgUp/PgDn 도 파일
+    now[0] = 4
+    _key(w, Qt.Key_Down)
+    assert (w.sync.volume, name()) == (40, "a.png")
+    _key(w, Qt.Key_Up)
+    assert (w.sync.volume, name()) == (40, "e.png")
+    _key(w, Qt.Key_PageDown)
+    assert name() == "a.png"
+    _key(w, Qt.Key_PageUp)
+    assert name() == "e.png"
+    # 영상에서 PgDn 으로 이미지에 오면 그 뒤 ↑/↓ 는 파일
+    now[0] = 3
+    _key(w, Qt.Key_PageDown)
+    _key(w, Qt.Key_Up)
+    assert (w.sync.volume, name()) == (40, "d.mp3")
+    # 이미지에서 ↓ 꾹 누르는 중에 영상이 열려도 음량이 아니라 계속 넘긴다
+    now[0] = 0
+    _key(w, Qt.Key_Down)
+    assert name() == "b.mp4"
+    _key(w, Qt.Key_Down, repeat=True)
+    w._step_flush()
+    assert (w.sync.volume, name()) == (40, "c.mp4")
+    # 새로 누르면 다시 음량
+    _key(w, Qt.Key_Down)
+    assert (w.sync.volume, name()) == (35, "c.mp4")
+
+
+def _wait(cond, sec=10):
+    end = time.time() + sec
+    while time.time() < end and not cond():
+        QApplication.processEvents()
+        time.sleep(0.005)
+    return cond()
+
+
+@pytest.mark.parametrize("os_name", ["win", "mac"])
+def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_path):
+    """목록에서 영상을 한 번 클릭해 열면 포커스가 목록에 남는다: 그래도 ↑/↓ 는 음량, 이미지면 목록 이동"""
+    QApplication.instance() or QApplication([])
+    for k in ("SETTINGS", "THUMB", "CACHE"):
+        monkeypatch.setenv(f"ONEVIEW_{k}_DIR", str(tmp_path / k.lower()))
+    monkeypatch.setattr(AC, "KEY_OS", os_name)
+    monkeypatch.setattr(AC, "IS_MAC", os_name == "mac")
+    KM._idx = None
+    w = MainWindow()
+    w.show()
+    w.show_viewer()
+    sound = [True]      # offscreen 에는 GL 이 없어 칸에 파일이 안 올라간다: 「지금 보는 것이 영상인가」만 흉내
+    monkeypatch.setattr(w, "_active_has_sound", lambda: sound[0] and w.mode == "viewer")
+    w.sync.set_volume(50)
+    media = tmp_path / "m"
+    media.mkdir()
+    for n in ("b.mp4", "c.mp4", "f.mp4"):
+        (media / n).write_bytes(b"0")
+    monkeypatch.setattr(w, "_load_entries", lambda x, _slot: None)
+    w.set_panel(True)
+    w.panel.set_folder(media)
+    w.panel.br.set_view_mode("list", save=False)
+    assert _wait(lambda: len(w.panel.br.model.items) == 3)
+    w.activateWindow()
+    view = w.panel.br.view
+    row = lambda: view.currentIndex().row()
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, view.visualRect(w.panel.br.model.index(1)).center())
+    assert QApplication.focusWidget() is view and row() == 1
+    for mods in (Qt.NoModifier, Qt.KeypadModifier):      # 맥의 화살표는 KeypadModifier 가 붙어 온다
+        QTest.keyClick(view, Qt.Key_Down, mods)
+        assert (w.sync.volume, row()) == (45, 1)
+        QTest.keyClick(view, Qt.Key_Up, mods)
+        assert (w.sync.volume, row()) == (50, 1)
+    tree = w.browser.sidebar.tree
+    w.set_sidebar(True)
+    tree.setFocus()
+    QTest.keyClick(tree, Qt.Key_Down)
+    assert w.sync.volume == 45
+    view.setFocus()
+    # 사용자가 ↓ 를 다른 동작에 줬으면 따른다
+    saved = dict(KM.over[KM.preset])
+    try:
+        KM.set_keys("vol_down", ["F9"])
+        KM.set_keys("file_next", ["PgDown"])
+        QTest.keyClick(view, Qt.Key_Down)
+        assert (w.sync.volume, row()) == (45, 2)
+    finally:
+        KM.over[KM.preset] = saved
+        KM._idx = None
+    # 이미지를 보는 중: 목록 선택만 옮긴다
+    sound[0] = False
+    view.setCurrentIndex(w.panel.br.model.index(1))
+    QTest.keyClick(view, Qt.Key_Down)
+    assert (w.sync.volume, row()) == (45, 2)
+    # 썸네일 화면: 영상을 열어 둔 채라도 목록 이동 그대로
+    sound[0] = True
+    w.show_browser_screen()
+    view.setFocus()
+    view.setCurrentIndex(w.panel.br.model.index(0))
+    QTest.keyClick(view, Qt.Key_Down)
+    assert w.sync.volume == 45
+    KM._idx = None
+    w.close()

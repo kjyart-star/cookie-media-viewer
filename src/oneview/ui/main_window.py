@@ -575,6 +575,15 @@ class MainWindow(QMainWindow):
         b.slotDropped.connect(self.load_into_slot)
         b.folderChanged.connect(lambda _f: self._update_title())
         b.folderChanged.connect(self._nav_folder_changed)
+        b.folderChanged.connect(self._browser_rescanned)            # 썸네일 화면의 파일 목록은 격자를 따른다
+        b.sortChanged.connect(self._sync_panel_folder)
+        b.search.textChanged.connect(lambda _t: self._sync_panel_folder())
+        b.leftPanesRequested.connect(self.toggle_left_panes)
+        b.b_sidebar.customContextMenuRequested.connect(lambda _p: self._left_menu(b.b_sidebar, below=True))
+        self.panel.userMoved.connect(self._panel_moved)
+        self._vol_views = (self.panel.br.view, b.sidebar.tree)      # 여기 포커스가 있어도 영상·소리의 ↑↓ 는 음량
+        for v in self._vol_views:
+            v.installEventFilter(self)
         b.boardRequested.connect(self.send_to_board)
         b.seqPrefsChanged.connect(self.panel.br.refresh_seq_prefs)   # 시퀀스 묶기·펼치기: 브라우저 <-> 패널이 같은 폴더를 같이 다시 나열
         self.panel.br.seqPrefsChanged.connect(b.refresh_seq_prefs)
@@ -660,8 +669,8 @@ class MainWindow(QMainWindow):
 
     # ---- 왼쪽 창 모두 접기/펴기(조작 막대의 b_panel) ----
     def left_collapsed(self) -> bool:
-        """지금 화면에서 보일 왼쪽 창이 하나도 없는가(썸네일 화면에는 사이드바만 있다)"""
-        return not (self.sidebar_want or (self.mode == "viewer" and self.panel_want))
+        """지금 화면에서 보일 왼쪽 창이 하나도 없는가(보드에는 파일 목록이 없다)"""
+        return not (self.sidebar_want or (self.mode != "board" and self.panel_want))
 
     def toggle_left_panes(self):
         """펼 때는 접기 전에 무엇이 켜져 있었든 폴더·파일 목록을 둘 다 편다(하나씩은 오른쪽 클릭·보기 메뉴).
@@ -676,10 +685,11 @@ class MainWindow(QMainWindow):
         """켜짐 = 왼쪽 창이 하나라도 있음"""
         on = not self.left_collapsed()
         self.controls.b_panel.setChecked(on)
+        self.browser.b_sidebar.setChecked(on)
         if self.model_view is not None:
             self.model_view.tools["left"].setChecked(on)
 
-    def _left_menu(self, button: QToolButton):
+    def _left_menu(self, button: QToolButton, below: bool = False):
         """왼쪽 창 단추 오른쪽 클릭: 하나씩 접고 편다(보기 메뉴와 같은 동작)"""
         m = QMenu(self)
         m.setToolTipsVisible(True)
@@ -687,7 +697,8 @@ class MainWindow(QMainWindow):
         m.addAction(self.act_panel)
         m.setAttribute(Qt.WA_DeleteOnClose)
         self._left_popup = m
-        m.popup(button.mapToGlobal(QPoint(0, -m.sizeHint().height())))     # 단추가 화면 아래라서 위로
+        y = button.height() if below else -m.sizeHint().height()     # 조작 막대 단추는 화면 아래라서 위로
+        m.popup(button.mapToGlobal(QPoint(0, y)))
 
     def _split_moved(self, _pos, _idx):
         """손잡이를 끌어 폭을 바꾼다. 사이드바를 끝까지 끌면 접힌 것으로 본다(단추·Tab·F7 로 다시 편다)."""
@@ -907,8 +918,8 @@ class MainWindow(QMainWindow):
                 self.say(tr("say.trash_nothing"))
             else:
                 side.trash_folder(path)
-        elif self.mode == "browser":
-            self.browser.trash_selected()
+        elif self.mode == "browser":    # 파일 목록을 눌러 거기 포커스가 있으면 그 목록의 선택(격자의 것을 잘못 지우지 않게)
+            (self.panel.br if self.panel.br.view.hasFocus() else self.browser).trash_selected()
         elif self.mode == "viewer" and not self._floating and not self.isFullScreen():
             if self.panel.isHidden() or not self.panel.br.selected_items():
                 self.say(tr("say.trash_nothing"))
@@ -1055,7 +1066,7 @@ class MainWindow(QMainWindow):
             return
         self.mode = "viewer"
         self.stack.setCurrentWidget(self.canvas if self.model_path is None else self.model_view)
-        self.panel.setVisible(self.panel_want and not self._floating)
+        self.panel.setVisible(self._panel_shown())
         self.controls.setVisible(not self._floating and self.model_path is None)
         self._focus_viewer()
         self._mode_changed()
@@ -1272,10 +1283,11 @@ class MainWindow(QMainWindow):
         self.mode = "browser"
         self._from_board = False
         self.stack.setCurrentWidget(self.browser)
-        self.panel.setVisible(False)
+        self.panel.setVisible(self._panel_shown())
         self.controls.setVisible(False)
         if folder is not None:
             self.browser.show_folder(folder, select)
+        self._sync_panel_folder()
         self.browser.view.setFocus()
         self._mode_changed()
 
@@ -1468,6 +1480,31 @@ class MainWindow(QMainWindow):
         self.panel.br.set_sort(b.sort_key, b.sort_desc)
         self.panel.set_folder(b.folder)
         self.panel.br.search.setText(b.search.text())   # 폴더를 옮기면 검색이 비워지므로 그 뒤에
+
+    def _sync_panel_folder(self):
+        """썸네일 화면: 파일 목록을 격자의 폴더·정렬·검색에 맞춘다. 목록이 안 보이면 폴더를 읽지 않는다"""
+        b, p = self.browser, self.panel.br
+        if self.mode != "browser" or self.panel.isHidden() or b.folder is None:
+            return
+        if p.folder != b.folder:
+            self._panel_follow_browser()
+            return
+        if (p.sort_key, p.sort_desc) != (b.sort_key, b.sort_desc):
+            p.set_sort(b.sort_key, b.sort_desc)
+        p.search.setText(b.search.text())
+
+    def _browser_rescanned(self, folder):
+        """격자가 같은 폴더를 다시 읽으면(새로 고침 등) 목록도 다시 읽는다"""
+        if (self.mode == "browser" and not self.panel.isHidden() and self.panel.folder == folder
+                and self.browser._loading and self.panel.ready):
+            self.panel.br.reload()
+        self._sync_panel_folder()
+
+    def _panel_moved(self, folder):
+        """썸네일 화면에서 파일 목록의 폴더를 옮기면 격자도 간다(같은 폴더면 아무것도 안 해 되먹임이 끊긴다)"""
+        if self.mode == "browser" and not self.panel.isHidden() and folder != self.browser.folder:
+            self.browser.navigate(folder)
+            self.browser.view.setFocus()
 
     def open_from_browser(self, e: Entry):
         """썸네일을 열면 뷰어로. 뷰어의 이전/다음 파일은 브라우저의 현재 정렬·검색 순서를 따른다."""
@@ -1783,6 +1820,8 @@ class MainWindow(QMainWindow):
     # ================= 표시 갱신 =================
     def eventFilter(self, obj, ev):
         if self._floating and self._fs_event(obj, ev):
+            return True
+        if ev.type() == QEvent.KeyPress and obj in self._vol_views and self._left_volume_key(obj, ev):
             return True
         if obj is self._nav_win:
             return self._nav_event(ev)
@@ -2504,10 +2543,15 @@ class MainWindow(QMainWindow):
         self.act_labels.setChecked(bool(on))
         self.overlay.update()
 
+    def _panel_shown(self) -> bool:
+        """파일 목록은 뷰어·썸네일 화면에 보인다(보드·전체 화면·간략히 보기에서는 숨김)"""
+        return self.panel_want and self.mode != "board" and not self._floating
+
     def set_panel(self, on: bool):
-        """파일 목록 패널. 썸네일 브라우저·보드 화면에서는 가리고(격자가 그 역할), 뷰어로 돌아오면 원래대로"""
+        """파일 목록 패널. 보드 화면에서는 가리고, 뷰어·썸네일로 돌아오면 원래대로"""
         self.panel_want = bool(on)
-        self.panel.setVisible(bool(on) and self.mode == "viewer" and not self.compact.on)
+        self.panel.setVisible(self._panel_shown())
+        self._sync_panel_folder()
         self._layout_split()
         self.act_panel.setChecked(bool(on))
 
@@ -2589,6 +2633,8 @@ class MainWindow(QMainWindow):
         if self.model_view is not None:
             self.model_view.set_immersive(False)
         self.overlay.update()
+        self.panel.setVisible(self._panel_shown())   # 전체 화면 중에 화면(보드·썸네일·뷰어)이 바뀌었을 수 있다
+        self._sync_panel_folder()
         self._layout_split(fullscreen=False)
         self._lift_subs()
         self._focus_viewer()
@@ -2943,6 +2989,20 @@ class MainWindow(QMainWindow):
                 (self.mode == "board" and not self._board_key_ok(a)) or (self._in_3d() and not self._model_key_ok(a)):
             return None
         return a
+
+    _vol_views = ()     # __init__ 에서 목록·트리를 넣기 전에도 eventFilter 가 불린다
+
+    def _left_volume_key(self, view, e) -> bool:
+        """뷰어에서 영상·소리를 볼 때 왼쪽 목록·폴더 트리의 수식키 없는 ↑↓ 가 음량 키면 목록 대신 창이 받는다.
+        이름 칸에 쓰는 중(포커스가 편집기)이면 건드리지 않는다"""
+        if (self.mode != "viewer" or QApplication.focusWidget() is not view or e.modifiers() & ~Qt.KeypadModifier
+                or e.key() not in (Qt.Key_Up, Qt.Key_Down)):
+            return False
+        a = self._key_action(e)
+        if a is None or a.id not in ("vol_up", "vol_down"):     # 이미지이거나 사용자가 다른 동작에 준 키
+            return False
+        self.keyPressEvent(e)
+        return True
 
     def keyPressEvent(self, e):
         a = self._key_action(e)

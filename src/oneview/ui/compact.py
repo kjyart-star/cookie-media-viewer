@@ -214,7 +214,7 @@ class CompactView(QObject):
         w.menuBar().show()
         w.modebar.show()
         w.statusbar.show()
-        w.panel.setVisible(w.panel_want and w.mode == "viewer")
+        w.panel.setVisible(w._panel_shown())
         w.restoreGeometry(sv["state"])
         w.setGeometry(sv["geo"])
         if sv["max"]:

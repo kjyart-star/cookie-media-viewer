@@ -88,7 +88,7 @@ GUI 스레드는 mpv 코어를 동기로 기다리지 않는다: `Player.m` 은 
 
 - `actions.ACTIONS`: `A(id, 메뉴경로, "키 키", lambda w: …, frame="프레임 검토 키", ctx=ANY|STILL|MOTION, check=None|"toggle"|묶음)` 한 줄이 동작 하나. `Sep(메뉴)` 구분선, `Sub(경로, 채움 메서드)` 동적 하위 메뉴. 메뉴 경로가 `None` 이면 풍선·도움말 전용.
 - `ui/keytables.py`: OS 별 기본 키표 `WIN`·`MAC`(+프레임 검토 덮어쓰기 `WIN_FRAME`·`MAC_FRAME`). `actions.KEY_OS`/`IS_MAC`(점검용 `CMV_KEYOS`)·`table_keys(os, id, preset)`·`preset_label(p)`. `A(id, 메뉴경로, cb, ctx=…)` 에는 키를 적지 않는다.
-- `actions.KM`(KeyMap): `keys(id)` `set_keys(id, [..])` `reset(id)` `reset_all()` `set_preset(name)` `conflicts(id, key)` `take(id, key)` `lookup(키 문자열들, still)`; 변경은 `changed` 신호, 저장은 `save(cfg)`(QSettings `keymap` JSON). `keys` 는 사용자가 다른 동작에 새로 준 키를 안 바꾼 동작의 기본 키에서 뺀다. `lookup` 은 `+` 에 걸린 동작이 없으면 `=` 로 찾는다. `conflicts` 는 기본표의 의도된 겹침(`-` `=`: 영상·오디오는 음량, 그 밖은 축소·확대)을 충돌로 치지 않는다.
+- `actions.KM`(KeyMap): `keys(id)` `set_keys(id, [..])` `reset(id)` `reset_all()` `set_preset(name)` `conflicts(id, key)` `take(id, key)` `lookup(키 문자열들, still)`; 변경은 `changed` 신호, 저장은 `save(cfg)`(QSettings `keymap` JSON). `keys` 는 사용자가 다른 동작에 새로 준 키를 안 바꾼 동작의 기본 키에서 뺀다. `lookup` 은 `+` 에 걸린 동작이 없으면 `=` 로 찾는다. `conflicts` 는 기본표의 의도된 겹침(`↑` `↓` `-` `=`: 영상·오디오는 음량, 그 밖은 파일 이동·축소·확대)을 충돌로 치지 않는다.
 - `actions.tip(id)` → 「이름 — 설명 (현재 키)」 풍선 HTML. `actions.event_key(e)` 는 한글 입력기 상태에서도 물리 키로 되돌린다.
 - `i18n.tr("키", 값=…)`, `i18n.set_language("auto"|"ko"|"en")`. 동작 문구는 `act.<id>`(이름) · `act.<id>.d`(설명).
 - `MainWindow.set_language(setting)` 는 메뉴를 다시 만들고 버튼·풍선·목록 머리를 즉시 갱신한다. `show_settings()` `show_key_settings()`.

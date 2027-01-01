@@ -21,9 +21,11 @@ class FilePanel(QWidget):
     compareRequested = Signal(list)        # [Entry]
     boardRequested = Signal(list)          # [Entry]
     slotOpenRequested = Signal(int, list)  # (슬롯 0~3, [Entry])
+    userMoved = Signal(object)             # 패널에서 폴더를 옮겼다(set_folder 로 맞춘 것은 빼고)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._setting = False
         self.setObjectName("panel")
         self.br = Browser(compact=True)
         v = QVBoxLayout(self)
@@ -35,6 +37,7 @@ class FilePanel(QWidget):
         self.br.compareRequested.connect(self.compareRequested)
         self.br.boardRequested.connect(self.boardRequested)
         self.br.slotOpenRequested.connect(self.slotOpenRequested)
+        self.br.folderChanged.connect(lambda f: None if self._setting else self.userMoved.emit(f))
 
     # ---- 메인 창이 쓰는 인터페이스 ----
     @property
@@ -63,7 +66,11 @@ class FilePanel(QWidget):
 
     def set_folder(self, folder, entries=None):
         """그 폴더로 이동(같은 폴더를 5초 안에 이미 나열했으면 다시 나열하지 않음). entries 는 호환용으로 무시."""
-        self.br.show_folder(Path(folder))
+        self._setting = True
+        try:
+            self.br.show_folder(Path(folder))
+        finally:
+            self._setting = False
 
     def clear_list(self):
         self.br.clear_view()

@@ -49,8 +49,8 @@ WIN = {
     "sub_scale_up": "Alt+Shift+Up",
     "sub_pos_up": "Ctrl+Alt+Up",
     "sub_pos_down": "Ctrl+Alt+Down",
-    "vol_up": "= Shift+Up",       # 영상·오디오만. 이미지·시퀀스의 = 는 확대(zoom_in). + 는 = 와 같다
-    "vol_down": "- Shift+Down",
+    "vol_up": "Up Shift+Up =",    # 영상·오디오만. 이미지·시퀀스의 ↑ 는 이전 파일, = 는 확대. + 는 = 와 같다
+    "vol_down": "Down Shift+Down -",
     "file_prev": "PgUp Up",
     "file_next": "PgDown Down",
     "chapter_next": "Ctrl+PgDown",
@@ -213,8 +213,8 @@ MAC = {
     "sub_scale_up": "Alt+Shift+Up",
     "sub_pos_up": "Ctrl+Alt+Up",
     "sub_pos_down": "Ctrl+Alt+Down",
-    "vol_up": "= Shift+Up",       # 영상·오디오만. 이미지·시퀀스의 = 는 확대(zoom_in). + 는 = 와 같다
-    "vol_down": "- Shift+Down",
+    "vol_up": "Up Shift+Up =",    # 영상·오디오만. 이미지·시퀀스의 ↑ 는 이전 파일, = 는 확대. + 는 = 와 같다
+    "vol_down": "Down Shift+Down -",
     "file_prev": "PgUp Up",
     "file_next": "PgDown Down",
     "chapter_next": "Ctrl+Alt+Right",
