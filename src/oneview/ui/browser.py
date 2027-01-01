@@ -23,7 +23,7 @@ from PySide6.QtCore import (
     QRunnable, QSize, Qt, QTimer, QUrl, Signal,
 )
 from PySide6.QtGui import (
-    QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QImageReader, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap,
+    QBrush, QColor, QDrag, QFont, QFontMetrics, QGuiApplication, QImageReader, QKeySequence, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap,
     QShortcut, QStandardItem, QStandardItemModel,
 )
 from PySide6.QtWidgets import (
@@ -749,6 +749,53 @@ class ThumbDelegate(QStyledItemDelegate):
 
 
 # ================= 보기 =================
+DRAG_SIDE = 72      # 끌 때 따라오는 그림의 긴 변(논리 px)
+DRAG_GAP = 12       # 커서와 그림 사이
+
+
+def drag_pixmap(item, count: int, mgr, dpr: float) -> QPixmap:
+    """끌기 그림: 썸네일(아직 없으면 종류 아이콘)을 작고 약간 투명하게, 여러 개면 개수 배지"""
+    thumb = None if item.kind == "folder" else mgr.pixmap(item.req.key)
+    if thumb is not None and not thumb.isNull():
+        s = DRAG_SIDE / max(thumb.width(), thumb.height())
+        size = QSize(max(1, round(thumb.width() * s)), max(1, round(thumb.height() * s)))
+    else:
+        thumb, size = None, QSize(DRAG_SIDE, DRAG_SIDE)
+    out = QPixmap(size * dpr)
+    out.setDevicePixelRatio(dpr)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(0.8)
+    box = QRectF(0, 0, size.width(), size.height())
+    if thumb is not None:
+        p.drawPixmap(box, thumb, QRectF(thumb.rect()))
+    elif item.kind == "folder":
+        draw_folder(p, box)
+    else:
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.BG2))
+        p.drawRoundedRect(box, 6, 6)
+        badge_icon(item.kind).paint(p, box.adjusted(20, 20, -20, -20).toRect())
+    if count > 1:
+        p.setOpacity(1.0)
+        f = QFont(p.font())
+        f.setPixelSize(12)
+        f.setBold(True)
+        p.setFont(f)
+        text = str(count)
+        w = max(20, QFontMetrics(f).horizontalAdvance(text) + 10)
+        badge = QRectF(max(0, size.width() - w - 2), 2, min(w, size.width()), min(20, size.height()))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.ACCENT))
+        p.drawRoundedRect(badge, badge.height() / 2, badge.height() / 2)
+        p.setPen(QColor("#1a1a1a"))
+        p.drawText(badge, Qt.AlignCenter, text)
+    p.end()
+    return out
+
+
 class GridView(QListView):
     activatedItem = Signal(object)
     upRequested = Signal()
@@ -758,9 +805,22 @@ class GridView(QListView):
     enterPressed = Signal()        # Enter(수식 키 없이): 2개 이상 골라 놓았으면 비교, 아니면 열기는 브라우저가 정한다
 
     def startDrag(self, actions):
+        """Qt 기본 동작과 같되, 따라오는 그림만 작게 만들어 커서 오른쪽 아래에 둔다(놓을 폴더를 가리지 않게)"""
+        ix = [i for i in self.selectedIndexes() if i.flags() & Qt.ItemIsDragEnabled]
+        if not ix:
+            return
+        cur = self.currentIndex()
+        lead = cur if cur in ix else ix[0]
+        drag = QDrag(self)
+        drag.setMimeData(self.model().mimeData(ix))
+        drag.setPixmap(drag_pixmap(lead.data(Qt.UserRole), len(ix), self.itemDelegate().mgr, self.devicePixelRatioF()))
+        drag.setHotSpot(QPoint(-DRAG_GAP, -DRAG_GAP))
+        default = self.defaultDropAction()
+        if not actions & default:
+            default = Qt.CopyAction if actions & Qt.CopyAction else Qt.IgnoreAction
         self.dragState.emit(True)
         try:
-            super().startDrag(actions)
+            drag.exec(actions, default)
         finally:
             self.dragState.emit(False)
 

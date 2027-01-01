@@ -669,6 +669,7 @@ STR: dict[str, str] = {
     "fo.trash.why.long": "パスが長すぎるためゴミ箱に入れられません。",
     "fo.trash.why.busy": "他のプログラムが使用中か、権限がありません。",
     "fo.trash.closed": "開いていたファイルは閉じました。",
+    "say.trash_nothing": "削除する項目がありません。左のファイルリストで選んでください。",
     "fo.copied": "パスをコピーしました",
     "act.browser_toggle": "サムネイルブラウザ",
     "act.browser_toggle.d": "現在のフォルダーをサムネイルのグリッドに広げます。グリッドからビューアに戻ることもできます。",

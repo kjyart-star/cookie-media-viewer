@@ -1,9 +1,10 @@
 """캔버스 위에 얹는 투명 표시층: 슬롯 라벨(파일명·해상도·오프셋), 선택 테두리, 빈 슬롯 안내, 드롭 대상 강조.
 화면 표시(OSD): 음량·탐색·배속·재생/정지를 바꾸면 아이콘 + 막대 + 숫자를 OSD_MS 동안 보인다(전체 화면에서도 보임).
+음량·음소거는 오른쪽 위에 작게, 그 밖은 아래 재생 단추 위.
 마우스는 통과시키고 캔버스 캡처(스크린샷)에는 들어가지 않는다."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
@@ -17,6 +18,9 @@ from .icons import icon
 from .i18n import tr
 
 OSD_MS = 1500   # 화면 표시(OSD)를 보이는 시간
+CORNER_KINDS = ("volume", "mute")    # 오른쪽 위에 작게 띄우는 것(그 밖은 재생 단추 위)
+CORNER_SCALE = 0.8
+CORNER_MARGIN = 12.0
 
 
 class SlotOverlay(QWidget):
@@ -153,6 +157,38 @@ class SlotOverlay(QWidget):
                 bottom = top - 8.0
         return QRectF(x, max(4.0, bottom - h), w, h)
 
+    def _safe_top(self) -> float:
+        """노치·제목 줄이 오버레이 윗부분을 가리는 높이"""
+        h = self.window().windowHandle()
+        if h is None or not hasattr(h, "safeAreaMargins"):
+            return 0.0
+        return max(0.0, h.safeAreaMargins().top() - self.mapTo(self.window(), QPoint(0, 0)).y())
+
+    def _top_subtitle_zones(self) -> list[tuple[float, float]]:
+        """화면 위에 놓이는 보조 자막(두 줄)의 세로 구간"""
+        cv, d, out = self.canvas, self.canvas.devicePixelRatioF(), []
+        for i, (_x, y, _w, h) in cv.source_rects().items():
+            p = cv.player(i)
+            if p is None or not p.sub_shown or not any(t["secondary"] for t in p.tracks("sub")):
+                continue
+            top = y + h * subtitles.PREFS["sec_pos"] / 100
+            out.append((top / d, (top + h * 2 * 1.3 * subtitles.PREFS["size"] * subtitles.PREFS["scale"] / 720) / d))
+        return out
+
+    def _osd_corner(self, w: float, h: float) -> QRectF:
+        """오른쪽 위. 이름표·캐시 표시·자막과 겹치면 그 아래로."""
+        room = self.width() - getattr(self, "right_inset", 0)
+        x = max(4.0, room - w - CORNER_MARGIN)
+        y = CORNER_MARGIN + self._safe_top()
+        blocks = [r for _s, r in self._new]
+        blocks += [QRectF(0, a, self.width(), b - a) for a, b in self._subtitle_zones() + self._top_subtitle_zones()]
+        while True:
+            hit = [b for b in blocks if b.intersects(QRectF(x, y, w, h))]
+            if not hit:
+                break
+            y = max(b.bottom() for b in hit) + 8.0
+        return QRectF(x, max(4.0, min(y, self.height() - h - 4.0)), w, h)
+
     def _subtitle_zones(self) -> list[tuple[float, float]]:
         """자막이 켜진 영상마다 자막이 놓이는 세로 구간(위젯 좌표). 두 줄까지를 자리로 본다(subtitles.mpv_options 의 720 기준 값)."""
         cv, d, out = self.canvas, self.canvas.devicePixelRatioF(), []
@@ -169,41 +205,44 @@ class SlotOverlay(QWidget):
         ev = self.osd_event
         if not ev or not (self.osd or ev.get("force")):
             return
+        corner = ev["kind"] in CORNER_KINDS
+        k = CORNER_SCALE if corner else 1.0
         f1 = QFont(self.font())
-        f1.setPixelSize(22)
+        f1.setPixelSize(round(22 * k))
         f1.setBold(True)
         f2 = QFont(f1)
         f2.setPixelSize(13)
         f2.setBold(False)
         m1, m2 = QFontMetrics(f1), QFontMetrics(f2)
-        ic, bar_w, pad, gap = 34, 150, 18, 14
+        ic, bar_w, pad, gap = (round(v * k) for v in (34, 150, 18, 14))
         tw = m1.horizontalAdvance(ev["text"])
         sw = m2.horizontalAdvance(ev["sub"]) if ev["sub"] else 0
         txt_w = max(tw, sw)
         if ev["frac"] is not None:
-            txt_w = max(txt_w, 44)
+            txt_w = max(txt_w, round(44 * k))
         w = pad * 2 + ic + (gap + bar_w if ev["frac"] is not None else 0) + (gap + txt_w if txt_w else 0)
         if ev["frac"] is not None and w > self.width() - 8:   # 아주 좁은 창: 막대를 줄인다
             cut = min(bar_w - 30, w - (self.width() - 8))
             bar_w, w = bar_w - cut, w - cut
-        h = 60 if not ev["sub"] else 74
-        r = self._osd_place(w, h)
+        h = round(60 * k) if not ev["sub"] else 74
+        r = self._osd_corner(w, h) if corner else self._osd_place(w, h)
         self.osd_rect = r
         p.save()
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(0, 0, 0, 170))
-        p.drawRoundedRect(r, 12, 12)
+        p.drawRoundedRect(r, 12 * k, 12 * k)
         x = r.left() + pad
         cy = r.top() + (60 if ev["sub"] else h) / 2
+        bh = 6 * k      # 막대 두께
         self._osd_icon(p, ev["kind"], QRectF(x, cy - ic / 2, ic, ic), ev.get("level", 1.0))
         x += ic + gap
         if ev["frac"] is not None:
             fr = max(0.0, min(1.0, ev["frac"]))
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(255, 255, 255, 60))
-            p.drawRoundedRect(QRectF(x, cy - 3, bar_w, 6), 3, 3)
+            p.drawRoundedRect(QRectF(x, cy - bh / 2, bar_w, bh), bh / 2, bh / 2)
             p.setBrush(QColor(theme.ACCENT))
-            p.drawRoundedRect(QRectF(x, cy - 3, max(6.0, bar_w * fr) if fr > 0 else 0.0, 6), 3, 3)
+            p.drawRoundedRect(QRectF(x, cy - bh / 2, max(bh, bar_w * fr) if fr > 0 else 0.0, bh), bh / 2, bh / 2)
             x += bar_w + gap
         p.setFont(f1)
         p.setPen(QColor(255, 255, 255))

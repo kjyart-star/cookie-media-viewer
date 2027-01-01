@@ -909,6 +909,11 @@ class MainWindow(QMainWindow):
     def browser_trash(self):
         if self.mode == "browser":
             self.browser.trash_selected()
+        elif self.mode == "viewer" and not self._floating and not self.isFullScreen():
+            if self.panel.isHidden() or not self.panel.br.selected_items():
+                self.say(tr("say.trash_nothing"))
+            else:
+                self.panel.br.trash_selected()
 
     def browser_call(self, name: str):
         """썸네일 화면의 탐색 동작(새로 고침·숨김 보기·경로 입력·탭)을 이름으로 부른다"""
@@ -2598,25 +2603,13 @@ class MainWindow(QMainWindow):
         if (sys.platform != "darwin" or self.mac_native_fs) if enter else not self._fs_manual:
             if enter:
                 self._fs_qt_state = self.saveGeometry()
-                if sys.platform == "win32":
-                    self._fs_place_win = winfs.capture(int(self.winId())) if self.isMaximized() else None
+                self._remember_place()
                 self.showFullScreen()
             elif sys.platform == "darwin" and not self.mac_native_fs:    # 맥 초록 단추로 들어간 네이티브 전체 화면
                 self.showNormal()
             else:       # showNormal 을 거치지 않고 바로 최대화로(작은 창이 한 번 보이지 않게)
                 state = self.windowState() & ~(Qt.WindowFullScreen | Qt.WindowMaximized)
-                if self._fs_max and self._fs_place_win:
-                    # Qt 는 보통 크기로 한 번 옮긴 뒤 최대화한다: 그 이동을 최대화 자리로 바꾸고, 끝나면 보통 자리를 되돌려 놓는다
-                    self._fs_hold, placement = self._fs_place_win
-                    self.setUpdatesEnabled(False)
-                    try:
-                        self.setWindowState(state | Qt.WindowMaximized)
-                    finally:
-                        self._fs_hold, self._fs_place_win = None, None
-                        winfs.restore_placement(int(self.winId()), placement)
-                        self.setUpdatesEnabled(True)
-                else:
-                    self.setWindowState(state | Qt.WindowMaximized if self._fs_max else state)
+                self.setWindowState(state | Qt.WindowMaximized if self._fs_max else state)
                 self._fs_qt_state = None
             return
         h = self.windowHandle()
@@ -2654,6 +2647,28 @@ class MainWindow(QMainWindow):
                 self.showMaximized()
             self.setUpdatesEnabled(True)
             self.activateWindow()      # 창 틀을 되돌리면 맥이 키 입력 대상을 떼어 낸다 -> 다시 붙여야 Enter 등 단축키가 이어진다
+
+    def _remember_place(self):
+        """윈도우: 최대화해 있는 동안의 창 자리를 적어 둔다(전체 화면에서 곧장 그 자리로 돌아오려고)"""
+        if sys.platform != "win32" or self.isFullScreen() or self.isMinimized() or not self.isVisible():
+            return
+        self._fs_place_win = winfs.capture(int(self.winId())) if self.isMaximized() else None
+
+    if sys.platform == "win32":
+        def setWindowState(self, state):  # noqa: N802
+            """전체 화면 → 최대화: Qt 는 보통 크기로 한 번 옮긴 뒤 최대화한다. 그 이동을 최대화 자리로 바꾸고,
+            끝나면 「최대화를 풀면 갈 자리」를 되돌려 놓는다(작은 창이 한 번 보이지 않게)."""
+            place = getattr(self, "_fs_place_win", None)
+            if not (place and self.isFullScreen() and state & Qt.WindowMaximized and not state & Qt.WindowFullScreen):
+                return super().setWindowState(state)
+            self._fs_hold, placement = place
+            self.setUpdatesEnabled(False)
+            try:
+                super().setWindowState(state)
+            finally:
+                self._fs_hold = None
+                winfs.restore_placement(int(self.winId()), placement)
+                self.setUpdatesEnabled(True)
 
     def _fs_app_state(self, state):
         """즉시 전체 화면 중 다른 앱으로 전환(⌘Tab)하면 창 레벨을 내려 그 앱이 보이게, 돌아오면 다시 올린다"""
@@ -2793,6 +2808,8 @@ class MainWindow(QMainWindow):
             return
         if self.windowState() & Qt.WindowFullScreen and not e.oldState() & Qt.WindowFullScreen:    # 앱이든 시스템이든 들어갈 때
             self._fs_max = bool(e.oldState() & Qt.WindowMaximized)
+        if sys.platform == "win32":
+            QTimer.singleShot(0, self._remember_place)
         if self._fs_on and not self.isFullScreen() and not self.isMinimized():
             QTimer.singleShot(0, lambda: self._fs_leave() if self._fs_on and not self.isFullScreen() else None)
         elif not self._fs_on and self.isFullScreen():
@@ -2915,6 +2932,10 @@ class MainWindow(QMainWindow):
         if a is None and self.mode == "viewer" and self.panel.isVisible():   # 파일 패널이 떠 있으면 「숨김 보기」 키도 듣는다
             b = KM.lookup(AC.event_strings(k, e.modifiers()), False, browser=True)
             if b is not None and b.id == "browser_hidden":
+                return b
+        if a is None and self.mode == "viewer" and not self._floating and not self.isFullScreen():   # 왼쪽 목록의 선택을 휴지통으로(3D 도)
+            b = KM.lookup(AC.event_strings(k, e.modifiers()), False, browser=True)
+            if b is not None and b.id == "browser_trash":
                 return b
         if a is None or a.cb is None or (a.id == "frame_copy" and self.mode != "viewer") or \
                 (self.mode == "browser" and not self._browser_key_ok(a)) or \

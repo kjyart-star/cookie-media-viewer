@@ -669,6 +669,7 @@ STR: dict[str, str] = {
     "fo.trash.why.long": "路径过长,无法移到废纸篓。",
     "fo.trash.why.busy": "其他程序正在使用,或没有权限。",
     "fo.trash.closed": "已打开的文件已关闭。",
+    "say.trash_nothing": "没有可删除的项目,请在左侧文件列表中选择。",
     "fo.copied": "已复制路径",
     "act.browser_toggle": "缩略图浏览器",
     "act.browser_toggle.d": "将当前文件夹展开为缩略图网格，或从网格返回查看器。",

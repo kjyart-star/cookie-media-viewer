@@ -1,4 +1,5 @@
-"""화면 표시(OSD)는 화면 아래 가운데(재생 단추 바로 위). 채널 보기 안내·전체 화면 조작 막대 위, 작은 창에서도 안에."""
+"""화면 표시(OSD)는 화면 아래 가운데(재생 단추 바로 위). 채널 보기 안내·전체 화면 조작 막대 위, 작은 창에서도 안에.
+음량·음소거만 오른쪽 위에 작게."""
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -8,6 +9,7 @@ from PySide6.QtCore import QPoint, QRectF
 from PySide6.QtGui import QImage, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
+from oneview.ui import i18n
 from oneview.ui.main_window import MainWindow
 
 
@@ -36,7 +38,7 @@ def _drawn(app, ov, *osd):
     """OSD 가 있을 때와 없을 때의 그림 차이 = OSD 가 칠해진 사각형"""
     ov.hide_osd()
     a = _pixels(ov)
-    ov.show_osd(*(osd or ("volume", "55%", 0.55)))
+    ov.show_osd(*(osd or ("speed", "2x")))
     b = _pixels(ov)
     app.processEvents()
     ys = [y for y in range(a.height()) if a.constScanLine(y).tobytes() != b.constScanLine(y).tobytes()]
@@ -53,7 +55,7 @@ def _draw(app, w, *osd):
 def test_bottom_center_above_play_button(win):
     app, w = win
     ov = w.overlay
-    for osd in (("pause", ""), ("volume", "55%", 0.55), ("speed", "2x"), ("seek_f", "+5s", 0.3, "0:05 / 1:00"), ("loop_one", "반복")):
+    for osd in (("pause", ""), ("speed", "2x"), ("seek_f", "+5s", 0.3, "0:05 / 1:00"), ("loop_one", "반복")):
         r = _draw(app, w, *osd)
         assert ov.height() - 20 <= r.bottom() <= ov.height() - 4, (osd, r, ov.height())
         play = w.controls.b_play
@@ -113,3 +115,39 @@ def test_above_subtitles(win, monkeypatch):
     assert w.overlay._osd_place(300, 60).bottom() <= top - 4
     _P.sub_shown = False
     assert w.overlay._osd_place(300, 60).bottom() >= h - 20
+
+
+VOLUME = (("volume", "55%", 0.55), ("mute", "음소거", 0.0))
+
+
+@pytest.mark.parametrize("osd", VOLUME)
+def test_volume_is_small_at_top_right(win, osd):
+    app, w = win
+    ov = w.overlay
+    r = _draw(app, w, *osd)
+    assert abs(r.right() - (ov.width() - 12)) <= 2 and abs(r.top() - 12) <= 2, (r, ov.width())
+    assert 46 <= r.height() <= 50 and r == r.intersected(QRectF(ov.rect())), r
+    assert _draw(app, w, "speed", "2x").height() >= 58      # 다른 표시의 크기는 그대로
+
+
+@pytest.mark.parametrize("lang", ["ko", "en", "ja", "zh"])
+def test_volume_fits_a_tiny_view(win, lang):
+    app, w = win
+    i18n.set_language(lang)
+    try:
+        w.overlay.resize(230, 120)
+        r = _drawn(app, w.overlay, "mute", i18n.tr("osd.muted"), 0.0)
+        assert r.left() >= 0 and r.right() <= 230 and r.top() >= 0 and r.bottom() <= 120, r
+    finally:
+        i18n.set_language("ko")
+
+
+def test_volume_goes_below_a_label_at_top_right(win):
+    app, w = win
+    w.overlay.setGeometry(w.canvas.rect())
+    label = QRectF(w.overlay.width() - 200, 8, 192, 20)
+    w.overlay._new = [(None, label)]
+    r = w.overlay._osd_corner(240, 48)
+    assert r.top() >= label.bottom() + 4 and abs(r.right() - (w.overlay.width() - 12)) <= 1, r
+    w.overlay._new = [(0, QRectF(8, 8, 100, 20))]
+    assert w.overlay._osd_corner(240, 48).top() == 12

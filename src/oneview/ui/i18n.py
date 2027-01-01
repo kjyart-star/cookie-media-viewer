@@ -809,6 +809,7 @@ STR: dict[str, tuple[str, str]] = {
     "fo.trash.why.long": ("경로가 너무 길어 휴지통으로 옮길 수 없습니다.", "The path is too long for the Trash."),
     "fo.trash.why.busy": ("다른 프로그램에서 쓰는 중이거나 권한이 없습니다.", "It is in use by another program, or you lack permission."),
     "fo.trash.closed": ("열어 둔 파일은 닫았습니다.", "The open file was closed."),
+    "say.trash_nothing": ("지울 항목이 없습니다. 왼쪽 파일 목록에서 고르세요.", "Nothing to delete. Select an item in the file list."),
     "fo.copied": ("경로를 복사함", "Path copied"),
     "act.browser_toggle": ("썸네일 브라우저", "Thumbnail Browser"),
     "act.browser_toggle.d": ("지금 폴더를 썸네일 격자로 펼치거나, 격자에서 뷰어로 돌아갑니다.", "Spread this folder out as a thumbnail grid, or go back to the viewer."),
