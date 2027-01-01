@@ -2333,7 +2333,7 @@ class Browser(QWidget):
                 info.append((it.name, 0, it.kind == "folder"))
         ok, bad = fileops.trash_paths(self, paths, fileops.trash_text(info))
         if bad:
-            self.notice.emit(tr("fo.trash.fail", name=disp(bad[0].name)))
+            self.notice.emit(fileops.fail_text(bad[0]))
         if not ok:
             return False
         for it in sel:

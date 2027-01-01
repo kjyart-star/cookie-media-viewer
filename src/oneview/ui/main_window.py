@@ -32,7 +32,7 @@ from .board import Board
 from .boardtabs import BoardTabs
 from .browser import ITEMS_MIME, Browser, entries_from_mime, reveal, kind_ok
 from .entries import Entry, folder_prefs, list_entries, seq_id, seq_label, next_playable
-from . import seqfps, shellmenu, submenu, thumbs
+from . import seqfps, shellmenu, submenu, thumbs, winfs
 from .. import player as player_mod, subtitles
 from .filepanel import MIME, FilePanel
 from .framegrab import FrameGrab
@@ -145,6 +145,8 @@ class MainWindow(QMainWindow):
         self._fs_saved = None           # 즉시 전체 화면 직전의 창 상태(복원용)
         self._fs_max = False            # Qt 전체 화면 직전에 최대화였는가
         self._fs_qt_state = None        # Qt 전체 화면 직전의 saveGeometry(전체 화면 중에 끄면 이것을 저장)
+        self._fs_place_win = None       # 윈도우: 최대화에서 들어갈 때의 (창 자리, 창 배치)
+        self._fs_hold = None            # 윈도우: 나오는 동안 창을 이 자리에 붙들어 둔다
         self._fs_on = False             # 전체 화면 UI 상태(영상·이미지만, 조작 막대는 겹쳐서 잠깐)
         self._fs_cursor = False         # 커서를 숨겨 둔 상태인가(override cursor 균형용)
         self._nav_win = None            # 마우스 뒤로·앞으로를 받는 창(QWindow)
@@ -736,6 +738,8 @@ class MainWindow(QMainWindow):
 
     if sys.platform == "win32":
         def nativeEvent(self, event_type, message):
+            if self._fs_hold is not None:
+                winfs.hold(event_type, int(message), self._fs_hold)
             if device_changed(event_type, int(message)):
                 places.recheck()
             back = app_command_nav(event_type, int(message))
@@ -916,12 +920,9 @@ class MainWindow(QMainWindow):
             w.browser.set_show_hidden(on)        # 이미 같은 상태면 아무것도 하지 않는다
             w.panel.br.set_show_hidden(on)
 
-    def _paths_gone(self, paths: list):
-        """이름이 바뀌었거나 휴지통으로 간 경로들: 그 파일(시퀀스는 그 프레임·폴더 안의 것)을 열어 둔 슬롯은 비워 안전하게 닫는다."""
-        gone = [Path(x) for x in paths]
-        if self.model_path is not None and any(self.model_path == g or g in self.model_path.parents for g in gone):
-            self._leave_model()
-            self._slots_changed()
+    def _open_under(self, gone: list) -> tuple[bool, list]:
+        """gone(파일·폴더) 아래의 것을 열어 둔 곳: (3D 화면인가, [칸 번호])"""
+        model = self.model_path is not None and any(self.model_path == g or g in self.model_path.parents for g in gone)
 
         def hit(src) -> bool:
             if isinstance(src, Sequence):
@@ -930,10 +931,26 @@ class MainWindow(QMainWindow):
             q = Path(src)
             return any(q == g or g in q.parents for g in gone)
 
-        for i in range(MAX_SLOTS):
-            p = self.canvas.player(i)
-            if p is not None and p.source is not None and hit(p.source):
-                self.clear_slot(i)
+        players = [self.canvas.player(i) for i in range(MAX_SLOTS)]
+        return model, [i for i, p in enumerate(players) if p is not None and p.source is not None and hit(p.source)]
+
+    def _close_open(self, model: bool, slots: list):
+        if model:
+            self._leave_model()
+            self._slots_changed()
+        for i in slots:
+            self.clear_slot(i)
+
+    def release_under(self, folders: list) -> bool:
+        """휴지통으로 옮기기 직전(윈도우): folders 안의 파일을 열어 두었으면 닫는다. 닫았으면 True"""
+        model, slots = self._open_under(folders)
+        self._close_open(model, slots)
+        return model or bool(slots)
+
+    def _paths_gone(self, paths: list):
+        """이름이 바뀌었거나 휴지통으로 간 경로들: 그 파일(시퀀스는 그 프레임·폴더 안의 것)을 열어 둔 슬롯은 비워 안전하게 닫는다."""
+        gone = [Path(x) for x in paths]
+        self._close_open(*self._open_under(gone))
         if self.panel.folder is not None and any(self.panel.folder == g or g in self.panel.folder.parents for g in gone):
             self.panel.clear_list()
         elif self.panel.folder is not None:
@@ -2581,12 +2598,25 @@ class MainWindow(QMainWindow):
         if (sys.platform != "darwin" or self.mac_native_fs) if enter else not self._fs_manual:
             if enter:
                 self._fs_qt_state = self.saveGeometry()
+                if sys.platform == "win32":
+                    self._fs_place_win = winfs.capture(int(self.winId())) if self.isMaximized() else None
                 self.showFullScreen()
             elif sys.platform == "darwin" and not self.mac_native_fs:    # 맥 초록 단추로 들어간 네이티브 전체 화면
                 self.showNormal()
             else:       # showNormal 을 거치지 않고 바로 최대화로(작은 창이 한 번 보이지 않게)
                 state = self.windowState() & ~(Qt.WindowFullScreen | Qt.WindowMaximized)
-                self.setWindowState(state | Qt.WindowMaximized if self._fs_max else state)
+                if self._fs_max and self._fs_place_win:
+                    # Qt 는 보통 크기로 한 번 옮긴 뒤 최대화한다: 그 이동을 최대화 자리로 바꾸고, 끝나면 보통 자리를 되돌려 놓는다
+                    self._fs_hold, placement = self._fs_place_win
+                    self.setUpdatesEnabled(False)
+                    try:
+                        self.setWindowState(state | Qt.WindowMaximized)
+                    finally:
+                        self._fs_hold, self._fs_place_win = None, None
+                        winfs.restore_placement(int(self.winId()), placement)
+                        self.setUpdatesEnabled(True)
+                else:
+                    self.setWindowState(state | Qt.WindowMaximized if self._fs_max else state)
                 self._fs_qt_state = None
             return
         h = self.windowHandle()

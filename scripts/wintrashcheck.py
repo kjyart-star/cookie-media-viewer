@@ -36,7 +36,7 @@ CASES = {
     "open_video_thumbs": "ok", "open_video_panel": "ok", "open_video_paused": "ok", "open_image_thumbs": "ok",
     "open_image_panel": "ok", "open_seq_thumbs": "ok", "open_audio_thumbs": "ok", "open_model_thumbs": "ok",
     "switched_panel": "ok", "thumbs_busy": "ok", "thumbs_done": "ok",
-    "folder_sub": "ok", "folder_tree_expanded": "ok", "folder_current": "ok", "folder_with_open_file": "ok",
+    "folder_busy": "ok", "folder_sub": "ok", "folder_tree_expanded": "ok", "folder_current": "ok", "folder_with_open_file": "ok",
     "nobin_subst": "keep", "nobin_unc": "keep",
     "key_grid": "ok", "key_tree_focus": "any", "menu_thumb": "ok", "menu_panel": "ok", "menu_tree": "ok",
     "cancel_open_video": "cancel",
@@ -110,6 +110,7 @@ def child(name: str):
     from PySide6.QtCore import QFile, QItemSelectionModel, Qt, QTimer
     from PySide6.QtGui import QColor, QImage
     from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QMenu
 
     from oneview import __main__ as entry
     app = entry.make_app(sys.argv[:1])
@@ -214,7 +215,8 @@ def child(name: str):
         if p.suffix == ".stl":
             assert wait(lambda: w.model_view is not None and w.model_view.model is not None), "3D 를 못 열었다"
         else:
-            assert wait(lambda: any(x is not None and x.has_media for x in w.canvas.players())), \
+            ready = (lambda x: x.source is not None) if p.suffix == ".wav" else (lambda x: x.has_media)      # 소리는 화면이 없다
+            assert wait(lambda: any(x is not None and ready(x) for x in w.canvas.players())), \
                 f"뷰어가 못 열었다(GL={w.canvas._ready})"
         if playing is True:
             w.sync.play()
@@ -226,7 +228,7 @@ def child(name: str):
     def menu_trash(build):
         """우클릭 메뉴를 띄우고(exec 는 막힌다) 그 안에서 「휴지통으로 이동」을 누른다"""
         def pick():
-            m = app.activePopupWidget()
+            m = next((x for x in app.allWidgets() if isinstance(x, QMenu) and x.isVisible() and x.actions()), None)
             if m is None:
                 return QTimer.singleShot(100, pick)
             a = next((x for x in m.actions() if x.text() == tr("br.menu.trash")), None)
@@ -328,7 +330,13 @@ def child(name: str):
         video(sub / "v.mp4", 48)
         image(sub / "i.png")
         target = sub
-        if name == "folder_sub":
+        if name == "folder_busy":
+            for i in range(24):
+                video(sub / f"v{i:02d}.mp4", 48)
+            show(sub)
+            pump(0.2)
+            b.sidebar.trash_folder(sub)
+        elif name == "folder_sub":
             show(d)
             pump(2)
             select(b, sub)

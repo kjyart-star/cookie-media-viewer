@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QFile
@@ -129,11 +130,47 @@ def trash_text(entries: list[tuple[str, int, bool]]) -> str:
     return text
 
 
+closed_for_trash = False     # 마지막 trash_paths 가 옮기기 전에 열어 둔 파일을 닫았는가(실패 안내에 쓴다)
+
+
+def _release(folders: list[Path]) -> bool:
+    """윈도우는 열린 파일이 든 폴더를 옮기지 못한다: 옮기기 전에 모든 창에서 그 안의 파일을 닫는다"""
+    from . import windows
+
+    return any([w.release_under(folders) for w in windows.all_windows()])
+
+
+def _no_bin(path: Path) -> bool:
+    """윈도우의 휴지통 없는 위치: 네트워크 경로·네트워크 드라이브·subst 드라이브"""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    s = os.path.abspath(str(path))
+    if s.startswith("\\\\"):
+        return True
+    drive = os.path.splitdrive(s)[0]
+    kernel = ctypes.windll.kernel32
+    target = ctypes.create_unicode_buffer(1024)
+    kernel.QueryDosDeviceW(drive, target, 1024)
+    return kernel.GetDriveTypeW(drive + "\\") == 4 or target.value.startswith("\\??\\")
+
+
+def fail_text(path: Path) -> str:
+    """옮기지 못했다는 안내 + 짐작할 수 있는 까닭. 영구 삭제는 하지 않는다."""
+    why = "nobin" if _no_bin(path) else "long" if sys.platform == "win32" and len(str(path)) >= 260 else "busy"
+    text = tr("fo.trash.fail", name=disp(Path(path).name)) + " — " + tr(f"fo.trash.why.{why}")
+    return text + " " + tr("fo.trash.closed") if closed_for_trash else text
+
+
 def trash_paths(parent, paths: list[Path], text: str) -> tuple[list[Path], list[Path]]:
     """확인 뒤 휴지통으로 옮긴다. (옮긴 경로들, 못 옮긴 경로들). 취소하면 둘 다 빈 목록."""
+    global closed_for_trash
     paths = [Path(p) for p in paths]
     if not paths or not confirm(parent, tr("fo.trash.title"), text, tr("fo.trash.ok")):
         return [], []
+    folders = [p for p in paths if p.is_dir()]
+    closed_for_trash = bool(folders) and sys.platform == "win32" and _release(folders)
     ok, bad = [], []
     for p in paths:
         (ok if trash(p) else bad).append(p)

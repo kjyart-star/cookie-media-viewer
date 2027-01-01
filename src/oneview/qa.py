@@ -177,6 +177,20 @@ class QA:
         self.results.append({"name": name, "ok": True, "detail": why, "skipped": True, "gl": True})
         self.log("SKIP", name, why)
 
+    def trash_check(self):
+        """설치본에서 휴지통이 되는가(CI 에서만, 임시 파일). 옮긴 것을 확인하고 되살린다."""
+        from PySide6.QtCore import QFile
+
+        p = Path(tempfile.mkdtemp(prefix="cmv-qa-trash-")) / "휴지통 시험.txt"
+        p.write_text("x")
+        f = QFile(str(p))
+        moved = f.moveToTrash()
+        there = Path(f.fileName())
+        ok = moved and not p.exists() and there.exists()
+        if ok:
+            os.replace(there, p)
+        self.check("휴지통으로 옮기고 되살림", ok and p.exists(), f"{moved} {f.errorString()}")
+
     # ---- 도구 ----
     def pump(self, ms):
         end = time.time() + ms / 1000
@@ -1161,6 +1175,8 @@ def run_installed(app, args: list[str]) -> int:
         qa.board(br)
         qa.language()
         qa.shortcut()
+        if os.environ.get("CMV_QA_TRASH") and sys.platform == "win32":
+            qa.trash_check()
         if prefs_mode == "set":
             qa.prefs_set()
         win.close()

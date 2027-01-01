@@ -842,7 +842,7 @@ class Sidebar(QWidget):
             self.rescan(old.parent)
             self.fsChanged.emit("trash", old, None)
         elif bad:
-            fileops.warn(self, tr("fo.trash.fail", name=disp(old.name)))
+            fileops.warn(self, fileops.fail_text(old))
 
     def rescan(self, path):
         """이미 펼쳐 읽은 같은 경로의 항목들(여러 구역에 있을 수 있다)의 하위 폴더를 다시 읽는다"""
