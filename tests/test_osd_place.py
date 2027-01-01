@@ -1,5 +1,5 @@
 """화면 표시(OSD)는 화면 아래 가운데(재생 단추 바로 위). 채널 보기 안내·전체 화면 조작 막대 위, 작은 창에서도 안에.
-음량·음소거만 오른쪽 위에 작게."""
+음량·음소거·탐색은 오른쪽 위에 작게, 재생/정지는 화면 한가운데."""
 import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -55,7 +55,7 @@ def _draw(app, w, *osd):
 def test_bottom_center_above_play_button(win):
     app, w = win
     ov = w.overlay
-    for osd in (("pause", ""), ("speed", "2x"), ("seek_f", "+5s", 0.3, "0:05 / 1:00"), ("loop_one", "반복")):
+    for osd in (("speed", "2x"), ("loop_one", "반복"), ("camera", "저장", None, "a_long_file_name_0001.png")):
         r = _draw(app, w, *osd)
         assert ov.height() - 20 <= r.bottom() <= ov.height() - 4, (osd, r, ov.height())
         play = w.controls.b_play
@@ -115,6 +115,40 @@ def test_above_subtitles(win, monkeypatch):
     assert w.overlay._osd_place(300, 60).bottom() <= top - 4
     _P.sub_shown = False
     assert w.overlay._osd_place(300, 60).bottom() >= h - 20
+
+
+@pytest.mark.parametrize("kind", ["play", "pause"])
+def test_play_pause_at_the_center(win, kind):
+    app, w = win
+    ov = w.overlay
+    for size in (None, (230, 120)):
+        if size:
+            ov.resize(*size)
+        else:
+            ov.setGeometry(w.canvas.rect())
+        r = _drawn(app, ov, kind, "")
+        assert abs(r.center().x() - ov.width() / 2) <= 2 and abs(r.center().y() - ov.height() / 2) <= 2, (r, ov.size())
+    ov.setGeometry(w.canvas.rect())
+    ov.right_inset = 300                     # 「자막 설정」 패널이 열려 있으면 남은 화면의 가운데
+    assert abs(_drawn(app, ov, kind, "").center().x() - (ov.width() - 300) / 2) <= 2
+    ov.right_inset = 0
+
+
+SEEK = (("seek_f", "+5초", 0.3, "00:00:05 / 00:01:00"), ("seek_b", "-5초", 0.0, "00:00:00 / 00:00:06"))
+
+
+@pytest.mark.parametrize("osd", SEEK)
+def test_seek_is_small_at_top_right(win, osd):
+    app, w = win
+    ov = w.overlay
+    r = _draw(app, w, *osd)
+    assert abs(r.right() - (ov.width() - 12)) <= 2 and abs(r.top() - 12) <= 2, (r, ov.width())
+    assert 57 <= r.height() <= 61, r
+    vol = _draw(app, w, "volume", "55%", 0.55)
+    assert abs(r.width() - vol.width()) <= 12, (r, vol)      # 글자 오른쪽이 넓게 비지 않는다
+    ov.resize(230, 120)
+    r = _drawn(app, ov, *osd)
+    assert r.left() >= 0 and r.right() <= 230 and r.top() >= 0 and r.bottom() <= 120, r
 
 
 VOLUME = (("volume", "55%", 0.55), ("mute", "음소거", 0.0))
