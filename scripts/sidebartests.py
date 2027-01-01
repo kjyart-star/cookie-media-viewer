@@ -225,7 +225,18 @@ def run(ctx: dict):
         check("사이드바: 메인 창 가로 스플리터의 맨 왼쪽(Browser 밖)", sp.widget(0) is sb and b.split is None and sb.parent() is sp)
         QTest.keyClick(b.view, Qt.Key_Tab)
         pump(200)
-        check("사이드바: Tab 으로 숨김(메뉴·단추 체크 동기)", not sb.isVisible() and not win.act_sidebar.isChecked() and not b.b_sidebar.isChecked())
+        # 단추의 켜짐 = 왼쪽 두 칸 중 하나라도 있음: 사이드바를 숨겨도 파일 목록이 켜져 있으면 켜짐, 둘 다 꺼지면 꺼짐
+        check("사이드바: Tab 으로 숨김(메뉴·단추 체크 동기)",
+              not sb.isVisible() and not win.act_sidebar.isChecked() and b.b_sidebar.isChecked() == win.panel_want,
+              f"사이드바={sb.isVisible()} 단추={b.b_sidebar.isChecked()} 목록={win.panel_want}")
+        panel0, lit = win.panel_want, []
+        for on in (True, False):
+            win.set_panel(on)
+            pump(100)
+            lit.append(b.b_sidebar.isChecked())
+        win.set_panel(panel0)
+        pump(100)
+        check("사이드바: 숨긴 채 목록이 켜지면 단추 켜짐, 둘 다 꺼지면 꺼짐", lit == [True, False], str(lit))
         QTest.keyClick(b.view, Qt.Key_F7)
         pump(200)
         check("사이드바: F7 도 접기/펴기(Tab 과 같음)", sb.isVisible() and win.act_sidebar.isChecked() and b.b_sidebar.isChecked())

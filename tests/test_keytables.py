@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from oneview.media import classify
 from oneview.ui import actions as AC
-from oneview.ui import keytables
+from oneview.ui import i18n, keytables
 from oneview.ui.actions import KM
 from oneview.ui.entries import Entry
 from oneview.ui.main_window import MainWindow
@@ -231,6 +231,14 @@ def test_up_down_user_override_wins(os_name, monkeypatch, tmp_path):
     assert km4.keys("vol_up") == ["Up", "F9", "="]
 
 
+@pytest.fixture(autouse=True)
+def _keep_language():
+    """창을 만들면 화면 언어가 시스템 언어로 바뀐다: 다음 시험(글자 폭을 재는 것)에 남지 않게 되돌린다"""
+    was = i18n.setting()
+    yield
+    i18n.set_language(was)
+
+
 @pytest.fixture
 def playing(tmp_path, monkeypatch):
     """실제 창에 키 이벤트를 보낸다. offscreen 에는 GL 이 없어 칸에 파일이 안 올라가므로 플레이어만 흉내 낸다:
@@ -249,14 +257,15 @@ def playing(tmp_path, monkeypatch):
         return NS(source=e.path, has_media=True, frame_count=1 if e.kind == "image" else 100,
                   set_volume=lambda _v: None, set_mute=lambda _on: None, audio_only=False, title=e.path.name)
 
-    monkeypatch.setattr(w.canvas, "player", player)
-    monkeypatch.setattr(w.canvas, "players", lambda: [player()])
-    monkeypatch.setattr(w, "current_source", lambda: es[now[0]].path)
-    monkeypatch.setattr(w, "_neighbors", lambda _src: (es, now[0]))
-    monkeypatch.setattr(w, "_load_entries", lambda x, _slot: now.__setitem__(0, es.index(x[0])))
-    monkeypatch.setattr(w, "_status", lambda: None)
-    w.sync.set_volume(50)
-    yield w, lambda: es[now[0]].path.name, now
+    with monkeypatch.context() as mp:       # 창을 닫기 전에 흉내를 걷는다(닫으며 하는 세션 저장이 흉내 플레이어를 읽으면 창이 안 닫힌다)
+        mp.setattr(w.canvas, "player", player)
+        mp.setattr(w.canvas, "players", lambda: [player()])
+        mp.setattr(w, "current_source", lambda: es[now[0]].path)
+        mp.setattr(w, "_neighbors", lambda _src: (es, now[0]))
+        mp.setattr(w, "_load_entries", lambda x, _slot: now.__setitem__(0, es.index(x[0])))
+        mp.setattr(w, "_status", lambda: None)
+        w.sync.set_volume(50)
+        yield w, lambda: es[now[0]].path.name, now
     KM._idx = None
     w.close()
 
@@ -323,7 +332,7 @@ def _wait(cond, sec=10):
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
-def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_path):
+def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_path, request):
     """목록에서 영상을 한 번 클릭해 열면 포커스가 목록에 남는다: 그래도 ↑/↓ 는 음량, 이미지면 목록 이동"""
     QApplication.instance() or QApplication([])
     for k in ("SETTINGS", "THUMB", "CACHE"):
@@ -332,9 +341,10 @@ def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_pa
     monkeypatch.setattr(AC, "IS_MAC", os_name == "mac")
     KM._idx = None
     w = MainWindow()
+    request.addfinalizer(lambda: (setattr(KM, "_idx", None), w.close()))     # 실패해도 창이 다음 시험에 남지 않게
     w.show()
     w.show_viewer()
-    sound = [True]      # offscreen 에는 GL 이 없어 칸에 파일이 안 올라간다: 「지금 보는 것이 영상인가」만 흉내
+    sound = [True]     # offscreen 에는 GL 이 없어 칸에 파일이 안 올라간다: 「지금 보는 것이 영상인가」만 흉내
     monkeypatch.setattr(w, "_active_has_sound", lambda: sound[0] and w.mode == "viewer")
     w.sync.set_volume(50)
     media = tmp_path / "m"
@@ -350,7 +360,7 @@ def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_pa
     view = w.panel.br.view
     row = lambda: view.currentIndex().row()
     QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, view.visualRect(w.panel.br.model.index(1)).center())
-    assert QApplication.focusWidget() is view and row() == 1
+    assert w.focusWidget() is view and row() == 1
     for mods in (Qt.NoModifier, Qt.KeypadModifier):      # 맥의 화살표는 KeypadModifier 가 붙어 온다
         QTest.keyClick(view, Qt.Key_Down, mods)
         assert (w.sync.volume, row()) == (45, 1)
@@ -384,5 +394,3 @@ def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_pa
     view.setCurrentIndex(w.panel.br.model.index(0))
     QTest.keyClick(view, Qt.Key_Down)
     assert w.sync.volume == 45
-    KM._idx = None
-    w.close()

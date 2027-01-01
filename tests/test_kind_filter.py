@@ -156,7 +156,8 @@ def test_seq_mode_hides_buttons_and_restores(env, variant):
             assert b.slider.isHidden() and b.lbl_size.isHidden() and b.chk_names.isHidden(), width
         b.set_seq_only(False)
         settle()
-        assert not b.kindw.isHidden() and not b.chk_seq.isHidden() and _on(b) == ["video"]
+        assert not b.kindw.isHidden() and not b.chk_seq.isHidden() and _on(b) == ["video"], \
+            (language(), b.topw.width(), b.barw.sizeHint().width())
         assert _kinds(b) == ["folder", "seq", "video"]
 
 
