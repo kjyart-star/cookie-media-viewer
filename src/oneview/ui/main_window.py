@@ -2659,8 +2659,9 @@ class MainWindow(QMainWindow):
             """전체 화면 → 최대화: Qt 는 보통 크기로 한 번 옮긴 뒤 최대화한다. 그 이동을 최대화 자리로 바꾸고,
             끝나면 「최대화를 풀면 갈 자리」를 되돌려 놓는다(작은 창이 한 번 보이지 않게)."""
             place = getattr(self, "_fs_place_win", None)
-            if not (place and self.isFullScreen() and state & Qt.WindowMaximized and not state & Qt.WindowFullScreen):
+            if not (place and self.isFullScreen() and self._fs_max and not state & (Qt.WindowFullScreen | Qt.WindowMinimized)):
                 return super().setWindowState(state)
+            state |= Qt.WindowMaximized     # 전체 화면 중에는 최대화 표시가 빠질 수 있어 들어가기 전 값을 쓴다
             self._fs_hold, placement = place
             self.setUpdatesEnabled(False)
             try:
