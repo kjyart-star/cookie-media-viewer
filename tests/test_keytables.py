@@ -324,7 +324,7 @@ def _wait(cond, sec=10):
 
 
 @pytest.mark.parametrize("os_name", ["win", "mac"])
-def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_path):
+def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_path, request):
     """목록에서 영상을 한 번 클릭해 열면 포커스가 목록에 남는다: 그래도 ↑/↓ 는 음량, 이미지면 목록 이동"""
     QApplication.instance() or QApplication([])
     for k in ("SETTINGS", "THUMB", "CACHE"):
@@ -333,9 +333,10 @@ def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_pa
     monkeypatch.setattr(AC, "IS_MAC", os_name == "mac")
     KM._idx = None
     w = MainWindow()
+    request.addfinalizer(lambda: (setattr(KM, "_idx", None), w.close()))     # 실패해도 창이 다음 시험에 남지 않게
     w.show()
     w.show_viewer()
-    sound = [True]      # offscreen 에는 GL 이 없어 칸에 파일이 안 올라간다: 「지금 보는 것이 영상인가」만 흉내
+    sound = [True]     # offscreen 에는 GL 이 없어 칸에 파일이 안 올라간다: 「지금 보는 것이 영상인가」만 흉내
     monkeypatch.setattr(w, "_active_has_sound", lambda: sound[0] and w.mode == "viewer")
     w.sync.set_volume(50)
     media = tmp_path / "m"
@@ -351,7 +352,7 @@ def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_pa
     view = w.panel.br.view
     row = lambda: view.currentIndex().row()
     QTest.mouseClick(view.viewport(), Qt.LeftButton, Qt.NoModifier, view.visualRect(w.panel.br.model.index(1)).center())
-    assert _wait(lambda: QApplication.focusWidget() is view) and row() == 1
+    assert w.focusWidget() is view and row() == 1
     for mods in (Qt.NoModifier, Qt.KeypadModifier):      # 맥의 화살표는 KeypadModifier 가 붙어 온다
         QTest.keyClick(view, Qt.Key_Down, mods)
         assert (w.sync.volume, row()) == (45, 1)
@@ -385,5 +386,3 @@ def test_arrows_are_volume_after_click_in_file_list(os_name, monkeypatch, tmp_pa
     view.setCurrentIndex(w.panel.br.model.index(0))
     QTest.keyClick(view, Qt.Key_Down)
     assert w.sync.volume == 45
-    KM._idx = None
-    w.close()

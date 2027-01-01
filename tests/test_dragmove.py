@@ -341,7 +341,9 @@ def test_same_name_dialog(env, monkeypatch, label):
     asked = []
     _press(label, apply_all=label != "취소", log=asked)
     env.onto("ai", "a.png", "b.png", "c.png")
-    assert _wait(lambda: asked) and len(asked) == 1 and hashes(env.media) == before
+    assert _wait(lambda: asked) and len(asked) == 1
+    env.settle()          # 묻는 창이 뜬 순간은 옮기기 도중이다(클릭 뒤에야 작업 스레드가 돈다): mover.job 이 끝날 때까지 기다린다
+    assert hashes(env.media) == before
     got = sorted(os.listdir(env.media / "ai"))
     if label == "둘 다 유지":
         assert got == ["a 2.png", "a.png", "b 2.png", "b.png", "c.png"]

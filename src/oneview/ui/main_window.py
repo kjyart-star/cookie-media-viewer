@@ -2995,7 +2995,7 @@ class MainWindow(QMainWindow):
     def _left_volume_key(self, view, e) -> bool:
         """뷰어에서 영상·소리를 볼 때 왼쪽 목록·폴더 트리의 수식키 없는 ↑↓ 가 음량 키면 목록 대신 창이 받는다.
         이름 칸에 쓰는 중(포커스가 편집기)이면 건드리지 않는다"""
-        if (self.mode != "viewer" or QApplication.focusWidget() is not view or e.modifiers() & ~Qt.KeypadModifier
+        if (self.mode != "viewer" or self.focusWidget() is not view or e.modifiers() & ~Qt.KeypadModifier
                 or e.key() not in (Qt.Key_Up, Qt.Key_Down)):
             return False
         a = self._key_action(e)
