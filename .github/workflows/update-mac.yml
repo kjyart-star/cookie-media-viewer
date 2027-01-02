@@ -9,56 +9,39 @@ permissions:
 
 env:
   GH_TOKEN: ${{ github.token }}
+  OLD: 0.2.25
+  NEW: 0.2.26
   CMV_TEST_HIDE: "1"
   ONEVIEW_NOAUDIO: "1"
   PYTHONUTF8: "1"
 
 jobs:
-  build:      # macOS 15 에서 묶으면 Homebrew 부품의 최소 버전이 15 가 된다(26 에서 묶으면 26 전용)
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: astral-sh/setup-uv@v6
-      - run: |
-          brew install mpv dylibbundler
-          brew list --versions mpv ffmpeg libplacebo libass
-          scripts/build_mac.sh
-          git rev-parse HEAD; git status --short
-          cd "dist/쿠키미디어 뷰어.app/Contents/Frameworks"
-          for f in *.dylib; do otool -l "$f" | awk '/minos/{print $2; exit}'; done | sort | uniq -c
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dmg
-          path: |
-            dist/*.dmg
-            dist/SHA256SUMS.txt
-
-  fresh:
-    needs: build
+  update:     # 공개된 옛 버전 → 릴리스에 올린 새 파일. 릴리스 정보는 토큰으로 받아 로컬로 준다(접속 한도 60회를 피함)
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: dmg
-          path: d
-      - name: 새로 설치해 자체 검수(--qa)
-        run: |
-          sw_vers -productVersion
-          (cd d && shasum -a 256 -c SHA256SUMS.txt)
-          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt}
+      - run: |
+          U="$RUNNER_TEMP/up"; mkdir -p "$U"/{app,mnt,web}
           export ONEVIEW_SETTINGS_DIR="$U/set" ONEVIEW_THUMB_DIR="$U/th" ONEVIEW_CACHE_DIR="$U/ca"
-          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" d/*.dmg >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$NEW" > "$U/web/new.json"
+          (cd "$U/web" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1) &
+          web=$!
+          gh release download "v$OLD" -R "$GITHUB_REPOSITORY" -p '*.dmg' -D "$U"
+          hdiutil attach -nobrowse -readonly -mountpoint "$U/mnt" "$U"/*.dmg >/dev/null
           A="$U/app/쿠키미디어 뷰어.app"
           ditto "$U/mnt/쿠키미디어 뷰어.app" "$A"; hdiutil detach "$U/mnt" >/dev/null
-          /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"
+          ver() { /usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A/Contents/Info.plist"; }
+          echo "전: $(ver)"; [ "$(ver)" = "$OLD" ]
+          CMV_UPDATE_URL="http://127.0.0.1:8765/new.json" CMV_OPEN=/usr/bin/true \
+            perl -e 'alarm 180; exec {$ARGV[0]} @ARGV' "$A/Contents/MacOS/CookieMediaViewer" --update-now 2>&1 | tail -8 || true
+          for i in $(seq 1 30); do [ "$(ver 2>/dev/null)" = "$NEW" ] && break; sleep 2; done
+          sleep 5; echo "후: $(ver)"; [ "$(ver)" = "$NEW" ]
           codesign --verify --deep --strict "$A" && echo "서명 정상"
-          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 || true
+          "$A/Contents/MacOS/CookieMediaViewer" --qa > "$U/qa.log" 2>&1 && c=0 || c=$?
+          echo "검수 종료코드 $c"
           grep -E "^FAIL|^합계" "$U/qa.log"
+          kill $web || true
